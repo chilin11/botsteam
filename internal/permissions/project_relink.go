@@ -28,7 +28,7 @@ func (b *Broker) InvalidateProjectBinding(projectIDs ...string) {
 		if projects[run.ProjectID] {
 			runs[run.RunID] = true
 			delete(b.runs, token)
-			delete(b.desktopGrants, run.RunID)
+			delete(b.runGrants, run.RunID)
 		}
 	}
 	for key := range b.oneShots {
@@ -47,16 +47,11 @@ func (b *Broker) InvalidateProjectBinding(projectIDs ...string) {
 			delete(b.claims, path)
 		}
 	}
-	var cancelled []Request
+
 	for _, e := range b.requests {
 		if projects[e.request.ProjectID] && e.request.Status == "pending" {
-			e.request.Status = "cancelled"
-			e.decision <- false
-			cancelled = append(cancelled, e.request)
+			e.finishLocked("cancelled")
 		}
 	}
 	b.mu.Unlock()
-	for _, r := range cancelled {
-		b.record(r)
-	}
 }

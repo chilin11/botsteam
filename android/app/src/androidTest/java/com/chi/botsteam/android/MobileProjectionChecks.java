@@ -168,7 +168,33 @@ final class MobileProjectionChecks {
         check(p.tokens.isEmpty(), "Reset baseline retained a number");
         check(state.inspectionRun(obj("id", "a", "status", "running", "run_id", "new")) == null, "Fresh run inherited old speed");
     }
+    static void steerFollowup() {
+        ChatState state = new ChatState("p");
+        JSONObject child = obj("id", "child", "project_id", "p", "conversation_id", "c", "parent_id", "root", "assigned_employee_id", "ui", "status", "completed");
+        JSONObject other = obj("id", "other", "project_id", "p", "conversation_id", "another", "status", "completed");
+        state.tasks(new JSONArray().put(task("root", "running", 1)).put(child).put(other));
+        state.event(event(1, "root", "steer_queued", obj("id", "change", "message", "Style")));
+        JSONObject copy = obj("id", "change", "employee_id", "ui", "recipient_task_id", "child", "recipient_steer_id", "copy");
+        state.event(event(5, "child", "task_completed", obj("reply", "done", "steer_reports", obj("copy", "pending"))));
+        state.event(event(6, "other", "task_completed", obj("reply", "not in this chat")));
+        JSONObject receipt = obj("id", 3, "task_id", "root", "run_id", "run_child", "type", "steer_recipient_delivered", "payload", copy.toString());
+        state.event(receipt); state.event(receipt); state.event(event(2, "root", "steer_recipient_queued", copy));
+        SteerState.Recipient r = state.steering.entries.get("change").recipients.get("child");
+        check(r.report(state, "root").equals("pending") && r.report(state, "other").isEmpty(), "Out-of-order or cross-scope receipt");
+        ChatCatchup window = new ChatCatchup("p|c:c", 1);
+        check(!window.update(state, "c", "", false) && !window.matches("p|c:another"), "Premature or cross-chat catch-up");
+        window.replayed(6); window.replayed(8);
+        state.event(event(7, "root", "task_completed", obj("reply", "live")));
+        check(window.update(state,"c","",false) && window.completed == 1 && window.reports == 1 && window.pending == 1, "Wrong catch-up boundary");
+        r.run = "replaced"; check(r.report(state,"root").isEmpty(), "Stale run credited"); r.run = "run_child";
+        r.copy = "other"; check(r.report(state,"root").isEmpty(), "Cross-copy credit"); r.copy = "copy";
+        state.runs.get("child:run_child").steerReports = obj("copy", "verified");
+        check(r.report(state,"root").isEmpty(), "Unknown state became verification");
+        state.runs.get("child:run_child").steerReports = null;
+        check(r.report(state,"root").isEmpty(), "Legacy delivery became implementation");
+    }
     static void run(Activity activity) {
+        steerFollowup();
         runProgress();
         providerEvents();
         memberTimeline();

@@ -111,6 +111,10 @@ func TestMemoryRefsAuthFeedbackAndPiConflict(t *testing.T) {
 		}
 		return w
 	}
+	bad := call("runtime/tool", `{"name":"memory_save","call_id":"invalid","args":{"title":"title","content":"PRIVATE_BODY","summary":"Bad. Second."}}`, true, 400)
+	if obj := memoryObject(t, bad.Body.String()); obj["code"] != "invalid_input" || obj["reason"] != "summary_invalid" || obj["field"] != "summary" || strings.Contains(bad.Body.String(), "PRIVATE_BODY") {
+		t.Fatal(bad.Body.String())
+	}
 	w := call("runtime/tool", `{"name":"memory_save","call_id":"s","args":{"title":"title","content":"PRIVATE_BODY"}}`, true, 200)
 	var result struct{ ID, Code string }
 	if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Code != "created" {
@@ -151,4 +155,34 @@ func TestMemoryRefsAuthFeedbackAndPiConflict(t *testing.T) {
 		}
 	}
 	call(feedback, strings.Replace(payload, `"revision":1`, `"revision":2`, 1), false, 409)
+}
+
+func TestRuntimeMemoryListErrorProjection(t *testing.T) {
+	srv, s, req := setupTestServer(t)
+	ctx := t.Context()
+	task := core.Task{ID: "list-owner", ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "directory"}
+	if err := s.CreateTask(ctx, &task); err != nil {
+		t.Fatal(err)
+	}
+	broker := permissions.New(time.Second, nil)
+	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: t.TempDir()})
+	token, cleanup := broker.Register(ctx, permissions.Run{RunID: "list-run", TaskID: task.ID, ProjectID: task.ProjectID, EmployeeID: task.AssignedEmployeeID, Root: t.TempDir()})
+	defer cleanup()
+	check := func(args string, status int, code, reason, message string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"name":"memory_list","call_id":"list-%d","args":%s}`, status, args)
+		r := req("POST", "/api/runtime/tool", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		obj := memoryObject(t, w.Body.String())
+		if w.Code != status || len(obj) != 3 || obj["code"] != code || obj["reason"] != reason || obj["error"] != message {
+			t.Fatal(w.Code, obj)
+		}
+	}
+	check(`{"employee_id":"PRIVATE"}`, 400, "invalid_input", "invalid_request", "invalid memory request")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(`{}`, 503, "unavailable", "memory_unavailable", "memory service unavailable")
 }

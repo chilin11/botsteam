@@ -78,6 +78,7 @@ test('project composer callback writes the conversation API before any global pr
   const app=fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
   const callback=app.slice(app.indexOf('saveModel: async (employee,provider,model,thinking)'));
   assert.match(callback,/if\(currentView\.type===\"project\"\)\{await conversationsUI\.saveModel\(employee\.id,[^\n]+return;\}/);
+  assert.match(callback,/data\.thinking_level!==thinking/,'direct chat model change must confirm thinking_level readback');
   assert.match(app,/const employee = composerControls\?\.employee\(\)/,'context capacity uses the same scoped employee');
 });
 

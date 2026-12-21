@@ -62,26 +62,27 @@ const (
 
 // Employee is a persistent bot profile with specific role, level, model, and thinking configuration.
 type Employee struct {
-	ID                 string    `json:"id"`
-	Name               string    `json:"name"`
-	Role               string    `json:"role"` // e.g. "leader", "backend", "frontend", "reviewer"
-	Avatar             string    `json:"avatar"`
-	TaskLevel          string    `json:"task_level"`               // e.g. "senior", "mid", "junior"
-	ProviderID         string    `json:"provider_id"`              // provider name in Pi models.json or CPA gateway
-	ModelID            string    `json:"model_id"`                 // model identifier
-	Disabled           bool      `json:"-"`                        // explicit local opt-out, independent of model configuration
-	ThinkingLevel      string    `json:"thinking_level"`           // off, minimal, low, medium, high, xhigh, max
-	FastMode           bool      `json:"fast_mode"`                // OpenAI Responses priority tier (service_tier: "priority")
-	Instructions       string    `json:"instructions"`             // system prompt guidance
-	DispatchFocus      string    `json:"dispatch_focus,omitempty"` // coordinator-visible routing guidance, independent of private instructions
-	FallbackProviderID string    `json:"fallback_provider_id"`     // backup model of this same Bot; empty pair disables
-	FallbackModelID    string    `json:"fallback_model_id"`        // used once per task after a provider/model failure
-	FallbackFastMode   bool      `json:"fallback_fast_mode"`       // GPT Fast mode for the fallback model only
-	AutoCompact        bool      `json:"auto_compact"`
-	CompactThreshold   int       `json:"compact_threshold"`
-	ToolCapabilities   []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                    string    `json:"id"`
+	Name                  string    `json:"name"`
+	Role                  string    `json:"role"` // e.g. "leader", "backend", "frontend", "reviewer"
+	Avatar                string    `json:"avatar"`
+	TaskLevel             string    `json:"task_level"`               // e.g. "senior", "mid", "junior"
+	ProviderID            string    `json:"provider_id"`              // provider name in Pi models.json or CPA gateway
+	ModelID               string    `json:"model_id"`                 // model identifier
+	Disabled              bool      `json:"-"`                        // explicit local opt-out, independent of model configuration
+	ThinkingLevel         string    `json:"thinking_level"`           // off, minimal, low, medium, high, xhigh, max
+	FastMode              bool      `json:"fast_mode"`                // OpenAI Responses priority tier (service_tier: "priority")
+	Instructions          string    `json:"instructions"`             // system prompt guidance
+	DispatchFocus         string    `json:"dispatch_focus,omitempty"` // coordinator-visible routing guidance, independent of private instructions
+	FallbackProviderID    string    `json:"fallback_provider_id"`     // backup model of this same Bot; empty pair disables
+	FallbackModelID       string    `json:"fallback_model_id"`        // used once per task after a provider/model failure
+	FallbackThinkingLevel string    `json:"fallback_thinking_level"`
+	FallbackFastMode      bool      `json:"fallback_fast_mode"` // GPT Fast mode for the fallback model only
+	AutoCompact           bool      `json:"auto_compact"`
+	CompactThreshold      int       `json:"compact_threshold"`
+	ToolCapabilities      []string  `json:"tool_capabilities"` // nil preserves legacy defaults; empty disables all groups
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 const MaxDispatchFocusBytes = 480
@@ -209,6 +210,9 @@ type Workflow struct {
 
 // Task represents a durable unit of engineering work.
 type Task struct {
+	Persist            bool             `json:"persist,omitempty"`
+	PlanFirst          bool             `json:"plan_first,omitempty"`
+	PlanState          string           `json:"plan_state,omitempty"`
 	ID                 string           `json:"id"`
 	ProjectID          string           `json:"project_id"`
 	ParentID           string           `json:"parent_id,omitempty"` // empty if root task
@@ -301,8 +305,18 @@ type MemoryMatch struct {
 	MatchedTerms []string `json:"matched_terms"`
 }
 
+type MemoryPinTier string
+
+const (
+	MemoryPinNone    MemoryPinTier = ""
+	MemoryPinTitle   MemoryPinTier = "title"
+	MemoryPinSummary MemoryPinTier = "summary"
+)
+
 // MemoryEntry represents a scoped knowledge record (role experience, project facts, or task context).
 type MemoryEntry struct {
+	Summary           string             `json:"summary"`
+	PinTier           MemoryPinTier      `json:"pin_tier"`
 	ID                string             `json:"id"`
 	EmployeeID        string             `json:"employee_id,omitempty"` // populated when scope is employee
 	ProjectID         string             `json:"project_id,omitempty"`  // populated when scope is project

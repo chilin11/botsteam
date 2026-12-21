@@ -326,7 +326,8 @@
     }
     init() {
       if (window.BotsTeamNativeBrowser?.supported()) {
-        this.nativeBrowser = new window.BotsTeamNativeBrowser({ api: this.options.api, context: () => this.options.browserContext?.() || { project_id: this.options.project()?.id || "" }, slot: () => this.el("preview-native-slot"), text: (zh,en) => this.text(zh,en), visible: () => this.el("files-drawer").classList.contains("open") && this.tab === "preview", onState: state => this.nativeState(state) });
+        this.nativeBrowser = new window.BotsTeamNativeBrowser({ api: this.options.api, context: () => this.options.browserContext?.() || { project_id: this.options.project()?.id || "" }, slot: () => this.el("preview-native-slot"), text: (zh,en) => this.text(zh,en), visible: () => this.el("files-drawer").classList.contains("open") && this.tab === "preview", onState: state => this.nativeState(state),
+          pickContext: this.options.pickContext || null, onElementPicked: this.options.elementPicked || null });
         this.nativeBrowser.init();
       }
       for (const tab of ["preview", "files", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
@@ -343,7 +344,7 @@
       });
       this.el("btn-preview-source")?.addEventListener("click", () => { if (this.previewPath) { this.select("files"); this.options.openFile(this.previewPath); } });
       if (window.BotsTeamPreviewServices && this.el("preview-services")) {
-        this.services = new window.BotsTeamPreviewServices({ api: this.options.api, project: () => this.options.project(), isRemote: project => !!window.BotsTeamWorkspace?.isRemote(project), text: (zh, en) => this.text(zh, en), files: () => this.filesLoaded ? this.files : null, navigate: url => this.navigate(url), notice: (message, error) => this.options.notice(message, error), onLayout: () => this.nativeBrowser?.schedule?.() });
+        this.services = new window.BotsTeamPreviewServices({ api: this.options.api, project: () => this.options.project(), workspace: () => this.options.workspace?.() || null, isRemote: project => !!window.BotsTeamWorkspace?.isRemote(project), text: (zh, en) => this.text(zh, en), files: () => this.filesLoaded ? this.files : null, navigate: url => this.navigate(url), notice: (message, error) => this.options.notice(message, error), onLayout: () => this.nativeBrowser?.schedule?.() });
         this.services.mount(this.el("preview-services"), this.el("btn-preview-services"));
       }
       this.localize();
@@ -389,8 +390,24 @@
       this.services?.render();
     }
     open() { if (this.options.layout) this.options.layout.setOpen(true); else { this.el("files-drawer").classList.add("open"); this.el("btn-context-files").setAttribute("aria-expanded", "true"); } } revealBrowser() { if (this.nativeBrowser) { this.open(); this.select("preview"); this.nativeBrowser.schedule?.(); } } // shows this chat's page; never navigates
+    // Element picker hooks for the app: context() -> { draftKey, canSend, navigation, reason? };
+    // handler(sample, { draftKey, navigation, scope }) -> ReviewComments.addElement() result.
+    setPickContext(fn) { this.nativeBrowser?.setPickContext(fn); }
+    onElementPicked(fn) { this.nativeBrowser?.onElementPicked(fn); }
+    cancelPick() { this.nativeBrowser?.cancelPick(); }
+    // A draft element chip was clicked: show this chat's page; say so if it moved on.
+    revealElement(item) {
+      if (!this.nativeBrowser) return false;
+      this.revealBrowser();
+      let current = "";
+      try { const url = new URL(this.nativeBrowser.state?.url || ""); current = url.origin + url.pathname; } catch { /* no page */ }
+      const same = !!item?.sample?.page_url && current === item.sample.page_url;
+      if (!same) this.options.notice(this.text("页面已变化，无法定位；发送内容按采样时为准。", "The page has changed and the element can't be located; the message uses the sampled data."));
+      return same;
+    }
     select(tab, persist = true) {
       if (!["preview", "files", "member"].includes(tab)) tab = "preview";
+      if (tab !== "preview") this.nativeBrowser?.cancelPick();
       this.tab = tab; this.options.syncMemberStream?.();
       if (persist) this.options.layout?.selectTab(tab);
       for (const key of ["preview", "files", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
@@ -409,6 +426,26 @@
       if (this.options.layout) this.options.layout.setOpen(!!project && this.options.layout.opened, false);
       else if (project) this.open();
       this.syncBrowserContext();
+    }
+    // The conversation's workspace selection changed: a local preview from the
+    // old workspace must not stay on screen as if it were the new one's.
+    workspaceChanged() {
+      this.sequence++; this.files = new Set(); this.filesLoaded = false; this.filesVersion = (this.filesVersion || 0) + 1;
+      if (this.previewPath && !isWebUrl(this.previewPath)) {
+        this.previewPath = ""; this.el("preview-path").textContent = "";
+        if (this.el("browser-url-input")) this.el("browser-url-input").value = "";
+        this.el("preview-frame").src = "about:blank"; this.el("preview-frame").hidden = true; this.el("preview-empty").hidden = false;
+        if (this.nativeBrowser && this.nativeFileURL) { this.nativeFileURL = ""; this.nativeBrowser.action("navigate", { url: "about:blank" })?.catch?.(() => {}); }
+      }
+      this.services?.reset();
+    }
+    // Host file actions (Finder/open/download) only name project + path; they
+    // cannot carry a workspace selection, so they are refused for a separate workspace.
+    hostFileBlocked() {
+      const ws = this.options.workspace?.(), view = ws?.viewState();
+      if (!view || !view.selector && !view.blocked && !view.pending) return false;
+      this.options.notice(view.blocked ? ws.blockedText(view) : ws.reason(view.selector ? "desktop_selector_unavailable" : "status_pending"), true);
+      return true;
     }
     getProjectDevUrl() {
       if (!this.projectID) return "";
@@ -472,6 +509,7 @@
       } catch (error) { if (current()) this.options.notice(error.message, true); }
     }
     revealFile(rawPath) {
+      if (this.hostFileBlocked()) return { error: this.options.workspace().reason("desktop_selector_unavailable") };
       return window.BotsTeamFileActions.reveal(this, localPath(rawPath, window.BotsTeamWorkspace.root(this.options.project())));
     }
     async openFileMenu(rawPath) {
@@ -485,6 +523,7 @@
         const action = choice?.action;
         if (!current()) return;
         if (action === "preview") return await this.openArtifact(path);
+        if (action === "copy-full" && this.hostFileBlocked()) return;
         if (action === "copy-full" || action === "copy-relative") {
           const text = action !== "copy-full" || !root ? path : /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root) ? `${root.replace(/\//g, "\\").replace(/\\+$/, "")}\\${path.replace(/\//g, "\\")}` : `${root.replace(/\/$/, "")}/${path}`;
           if (!navigator.clipboard?.writeText) throw new Error(this.text("无法访问剪贴板", "Clipboard unavailable"));
@@ -493,6 +532,7 @@
           return;
         }
         if (action !== "reveal" && action !== "open") return;
+        if (this.hostFileBlocked()) return;
         if (remote) this.options.notice(this.text(`正在从 SSH 主机下载 ${path} 到本机…`, `Downloading ${path} from the SSH host to this computer…`));
         const result = await bridge.fileAction.postMessage({ project_id: project.id, path, action, remote });
         if (remote && current()) this.options.notice(this.text(`已下载到本机缓存：${result?.name || path}`, `Downloaded to this computer: ${result?.name || path}`));
@@ -508,10 +548,18 @@
     }
     async previewFile(path, select = true) {
       const project = this.options.project(); if (!project || !localPath(path)) return;
-      const sequence = ++this.sequence;
+      let sequence = ++this.sequence;
+      const ws = this.options.workspace?.(), view = ws ? await ws.ready() : null;
+      if (ws) {
+        if (sequence !== this.sequence || project.id !== this.options.project()?.id || view.stale || view.projectID !== project.id) return;
+        const unusable = ws.unusable(view);
+        if (unusable) { this.options.notice(ws.reason(unusable), true); return; }
+        sequence = ++this.sequence;
+      }
+      const token = ws ? ws.token() : "", scoped = view?.selector ? window.BotsTeamSessionWorkspace.query(view.selector) : "";
       try {
-        const response = await this.options.api(`/api/preview?project_id=${encodeURIComponent(project.id)}&path=${encodeURIComponent(path)}`), data = await response.json();
-        if (sequence !== this.sequence || project.id !== this.options.project()?.id) return;
+        const response = await this.options.api(`/api/preview?project_id=${encodeURIComponent(project.id)}&path=${encodeURIComponent(path)}${scoped}`), data = await response.json();
+        if (sequence !== this.sequence || project.id !== this.options.project()?.id || ws && token !== ws.token()) return;
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         if (!data.url?.startsWith("/preview/")) throw new Error("Invalid preview URL");
         this.previewPath = path; this.el("preview-path").textContent = path;
@@ -667,7 +715,9 @@
       const planWork = this.options.planWork?.(taskID);
       const reply=this.options.reply?.(task.id),todos=this.options.todos?.(task.id)||null;
       const sources=window.BotsTeamMemberDetail?.briefSources(task,this.options.task,id=>{const member=this.options.employee?.(id);return member && (this.options.employeeDisplayName?.(member)||member.name);});
-      const canContinue = window.BotsTeamTargets?.available(emp) !== false, parentTask=task.parent_id?this.options.task?.(task.parent_id):null,stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,canContinue,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id,sources]);
+      const canContinue = window.BotsTeamTargets?.available(emp) !== false, parentTask=task.parent_id?this.options.task?.(task.parent_id):null;
+      const timing=!mainScope&&task.parent_id?this.options.phaseTimings?.(task,parentTask)||null:null; // plan-first members only
+      const stamp=JSON.stringify([projectID,task.id,task.status,task.phase,task.control,task.title,task.description,task.acceptance,task.result_summary,reply,todos,english,name,emp?.role,canContinue,planWork,parentTask?.title,parentTask?.project_id,parentTask?.conversation_id,sources,timing]);
       if(this.memberView?.stamp===stamp){this.renderTrace(task);return;}
       const previous = this.memberView?.scope === scope ? this.memberView : null;
       if (previous) this.memberScroll?.begin(scope);
@@ -744,8 +794,9 @@
       }
       if (!detail && (task.result_summary || !["running","pending"].includes(task.status))) root.appendChild(deliveryCard);
       const open = this.memberView?.scope === scope ? this.memberView.open : {};
-      const detailRefs = detail?.render(root, {task, reply, todos, english, brief: showBrief ? briefBody : null, trace, delivery: deliveryUI ? {show:(...args)=>deliveries.push(args)} : null, open, localPath,
-        renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openTurn?.(path, task.id, task.project_id)});
+      const phases = timing ? window.BotsTeamPhaseTimings?.render(timing, english) : null;
+      const detailRefs = detail?.render(root, {task, reply, todos, english, phases, brief: showBrief ? briefBody : null, trace, delivery: deliveryUI ? {show:(...args)=>deliveries.push(args)} : null, open, localPath,
+        renderMessage: (el, markdown) => renderMessage(el, markdown, this.messageOptions(english)), openDiff: path => this.options.openTurn?.(path, task.id, task.project_id), reviewAll: this.options.reviewTurn ? () => this.options.reviewTurn(task.id, task.project_id) : null});
 
       // Recovery actions only; live Bot/round stop belongs to the chat/composer.
       const stopped = ["cancelled", "interrupted", "failed"].includes(task.status);

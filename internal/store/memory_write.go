@@ -49,6 +49,9 @@ var ErrMemoryDenied = errors.New("memory mutation not permitted")
 var ErrMemoryInput = errors.New("invalid memory request")
 
 type MemoryConflict struct {
+	Tier            string        `json:"tier,omitempty"`
+	Limit           int           `json:"limit,omitempty"`
+	Count           int           `json:"count,omitempty"`
 	Reason          string        `json:"reason"`
 	CurrentRevision int           `json:"current_revision,omitempty"`
 	Editor          *MemoryEditor `json:"editor,omitempty"`
@@ -62,7 +65,7 @@ func (c *MemoryConflict) Is(target error) bool {
 func (c *MemoryConflict) MemoryConflictReason() string { return c.Reason }
 
 // Only a recorded editor on this exact, authorized revision is trustworthy.
-func conflictTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reason string) error {
+func conflictTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reason string) *MemoryConflict {
 	c := &MemoryConflict{Reason: reason}
 	if m == nil {
 		return c
@@ -76,6 +79,8 @@ func conflictTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reason str
 }
 
 type memoryWrite struct {
+	options   BotMemoryOptions
+	metadata  *MemoryWriteResult
 	editor    *MemoryEditor
 	duplicate bool
 }
@@ -92,7 +97,10 @@ func (s *Store) memoryTransaction(ctx context.Context, fn func(*sql.Tx) (MemoryW
 	if err != nil {
 		return MemoryWriteResult{}, err
 	}
-	if err = tx.Commit(); err != nil {
+	if result.Event == nil {
+		return result, tx.Commit()
+	}
+	if err = s.commitEvents(ctx, tx, result.Event.TaskID); err != nil {
 		return MemoryWriteResult{}, err
 	}
 	return result, nil
@@ -188,7 +196,7 @@ func (s *Store) SaveBotMemory(ctx context.Context, t *core.Task, m core.MemoryEn
 	return s.SaveBotMemoryForRun(ctx, t, "", m)
 }
 
-func (s *Store) SaveBotMemoryForRun(ctx context.Context, t *core.Task, runID string, m core.MemoryEntry) (MemoryWriteResult, error) {
+func (s *Store) SaveBotMemoryForRun(ctx context.Context, t *core.Task, runID string, m core.MemoryEntry, options ...BotMemoryOptions) (MemoryWriteResult, error) {
 	if t == nil || m.Source != "bot" || m.ID != "" || m.SourceTaskID != t.ID || m.ProjectID != t.ProjectID || m.Scope == core.ScopeEmployee && m.EmployeeID != t.AssignedEmployeeID {
 		return MemoryWriteResult{}, ErrMemoryDenied
 	}
@@ -196,15 +204,34 @@ func (s *Store) SaveBotMemoryForRun(ctx context.Context, t *core.Task, runID str
 		if err := checkMemoryCaller(ctx, tx, t); err != nil {
 			return MemoryWriteResult{}, err
 		}
-		result, err := insertMemoryTx(ctx, tx, m, &MemoryEditor{Type: "bot", EmployeeID: t.AssignedEmployeeID})
+		if len(options) > 1 {
+			return MemoryWriteResult{}, ErrMemoryInput
+		}
+		var opts BotMemoryOptions
+		if len(options) == 1 {
+			opts = options[0]
+		}
+		result, err := insertMemoryTx(ctx, tx, m, &MemoryEditor{Type: "bot", EmployeeID: t.AssignedEmployeeID}, opts)
 		if err != nil {
 			return result, err
 		}
 		return writeMemoryEvent(ctx, tx, t.ID, runID, "memory_recorded", result)
 	})
 }
-func insertMemoryTx(ctx context.Context, tx *sql.Tx, m core.MemoryEntry, editor *MemoryEditor) (MemoryWriteResult, error) {
-	aliases, err := normalizeMemoryAliases(m.Aliases)
+func insertMemoryTx(ctx context.Context, tx *sql.Tx, m core.MemoryEntry, editor *MemoryEditor, opts BotMemoryOptions) (MemoryWriteResult, error) {
+	if m.ReplacesID == "" && m.ExpectedRevision != 0 {
+		return MemoryWriteResult{}, ErrMemoryInput
+	}
+	if err := validateTierRequest(m.Scope, opts.PinTier, false); err != nil {
+		return MemoryWriteResult{}, err
+	}
+	if opts.PinTier != nil {
+		m.PinTier = *opts.PinTier
+	}
+	if opts.Summary != nil {
+		m.Summary = *opts.Summary
+	}
+	aliases, err := normalizeWriteAliases(m.Aliases)
 	if err != nil {
 		return MemoryWriteResult{}, errors.Join(ErrMemoryInput, err)
 	}
@@ -212,9 +239,12 @@ func insertMemoryTx(ctx context.Context, tx *sql.Tx, m core.MemoryEntry, editor 
 	if err := validateMemory(&m); err != nil {
 		return MemoryWriteResult{}, errors.Join(ErrMemoryInput, err)
 	}
-	write := memoryWrite{editor: editor}
+	write := memoryWrite{editor: editor, options: opts}
 	if err := saveMemoryTx(ctx, tx, &m, false, &write); err != nil {
 		return MemoryWriteResult{}, err
+	}
+	if write.metadata != nil {
+		return *write.metadata, nil
 	}
 	if write.duplicate {
 		return memoryResult(m, "", nil), nil
@@ -257,8 +287,9 @@ func (s *Store) ForgetBotMemoryForRun(ctx context.Context, t *core.Task, runID s
 		if m.Revision != revision {
 			return MemoryWriteResult{}, conflictTx(ctx, tx, m, "revision_mismatch")
 		}
+		m.PinTier = core.MemoryPinNone
 		m.Verification, m.Revision, m.UpdatedAt = core.VerificationStale, revision+1, time.Now().UTC()
-		result, err := tx.ExecContext(ctx, `UPDATE memories SET verification='stale',revision=?,updated_at=? WHERE id=? AND revision=? AND source='bot' AND verification IN ('recorded','candidate')`, m.Revision, m.UpdatedAt, m.ID, revision)
+		result, err := tx.ExecContext(ctx, `UPDATE memories SET verification='stale',pin_tier='',revision=?,updated_at=? WHERE id=? AND revision=? AND source='bot' AND verification IN ('recorded','candidate')`, m.Revision, m.UpdatedAt, m.ID, revision)
 		if err != nil {
 			return MemoryWriteResult{}, err
 		}

@@ -60,7 +60,7 @@ app.whenReady().then(async()=>{
     const contrasts=[],overflows=[];for(const item of graph.items.values()){
       const bounds=item.button.getBoundingClientRect(),bg=luminance(getComputedStyle(item.button).backgroundColor);
       for(const part of [item.name,item.title,item.status]){const fg=luminance(getComputedStyle(part).color);contrasts.push((Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05));const rect=part.getBoundingClientRect();if(rect.bottom>bounds.bottom||rect.right>bounds.right)overflows.push(item.button.dataset.taskId);}
-      for(const part of [item.clock,item.strip,...item.strip.children].filter(part=>part.checkVisibility())){const rect=part.getBoundingClientRect();if(rect.bottom>bounds.bottom+.5||rect.right>bounds.right+.5||rect.left<bounds.left-.5)overflows.push(item.button.dataset.taskId+':telemetry');}
+      for(const part of [item.clock,item.strip,...item.strip.children].filter(part=>part.checkVisibility())){const rect=part.getBoundingClientRect();if(rect.bottom>bounds.bottom+.5||rect.right>bounds.right+.5||rect.left<bounds.left-.5||part.scrollWidth>part.clientWidth+1)overflows.push(item.button.dataset.taskId+':telemetry');}
     }
     return {minTextContrast:Math.min(...contrasts),overflows,dashed:getComputedStyle(graph.svg.querySelector('.is-delegation .team-structure-edge')).strokeDasharray,solid:getComputedStyle(graph.svg.querySelector('.is-dependency .team-structure-edge')).strokeDasharray};
   })()`);

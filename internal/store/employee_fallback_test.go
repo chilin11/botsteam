@@ -32,6 +32,7 @@ func TestEmployeeFallbackModelMigrationRunsOnce(t *testing.T) {
 		ALTER TABLE employees DROP COLUMN fallback_provider_id;
 		ALTER TABLE employees DROP COLUMN fallback_model_id;
 		ALTER TABLE employees DROP COLUMN fallback_fast_mode;
+ ALTER TABLE employees DROP COLUMN fallback_thinking_level;
 		DROP TABLE data_migrations;`); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func TestEmployeeFallbackModelMigrationRunsOnce(t *testing.T) {
 		"bot_tester":     {"", "", false}, // target has no configured model
 	} {
 		got := get(id)
-		if got.FallbackProviderID != want[0] || got.FallbackModelID != want[1] || got.FallbackFastMode != want[2] {
+		if got.FallbackThinkingLevel != "" || got.FallbackProviderID != want[0] || got.FallbackModelID != want[1] || got.FallbackFastMode != want[2] {
 			t.Fatalf("%s migrated to %q/%q fast=%t, want %v", id, got.FallbackProviderID, got.FallbackModelID, got.FallbackFastMode, want)
 		}
 	}
@@ -66,7 +67,9 @@ func TestEmployeeFallbackModelMigrationRunsOnce(t *testing.T) {
 		t.Fatalf("legacy column not cleared: %d %v", legacy, err)
 	}
 	// Recorded: a later legacy value (e.g. written by a downgraded build) is never reconverted.
-	if _, err := s.db.Exec(`UPDATE employees SET fallback_employee_id='bot_architect', fallback_provider_id='', fallback_model_id='' WHERE id='bot_reviewer'`); err != nil {
+	if _, err := s.db.Exec(`UPDATE employees SET fallback_employee_id='bot_architect', fallback_provider_id='', fallback_model_id='' WHERE id='bot_reviewer';
+ UPDATE employees SET thinking_level='high' WHERE id='bot_researcher';
+ ALTER TABLE employees DROP COLUMN fallback_thinking_level;`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -74,6 +77,9 @@ func TestEmployeeFallbackModelMigrationRunsOnce(t *testing.T) {
 	}
 	s = open()
 	defer s.Close()
+	if got := get("bot_researcher"); got.ThinkingLevel != "high" || got.FallbackThinkingLevel != "" || got.FallbackModelID != "opus" {
+		t.Fatalf("upgrading an existing fallback copied primary preferences: %+v", got)
+	}
 	if got := get("bot_reviewer"); got.FallbackProviderID != "" {
 		t.Fatalf("migration ran twice: %+v", got)
 	}
@@ -95,19 +101,20 @@ func TestEmployeeFallbackModelValidation(t *testing.T) {
 			t.Fatalf("%v accepted: %v", bad, err)
 		}
 	}
+	emp.FallbackThinkingLevel = "low"
 	emp.FallbackProviderID, emp.FallbackModelID, emp.FallbackFastMode = "claude", "opus", true
 	if err := s.UpsertEmployee(ctx, emp); err != nil { // the Coordinator may have one too
 		t.Fatal(err)
 	}
 	got, _ := s.GetEmployee(ctx, "bot_leader")
-	if got.FallbackProviderID != "claude" || got.FallbackModelID != "opus" || !got.FallbackFastMode || !got.HasFallbackModel() {
+	if got.FallbackThinkingLevel != "low" || got.FallbackProviderID != "claude" || got.FallbackModelID != "opus" || !got.FallbackFastMode || !got.HasFallbackModel() {
 		t.Fatalf("round trip: %+v", got)
 	}
 	got.FallbackProviderID, got.FallbackModelID = "", ""
 	if err := s.UpsertEmployee(ctx, got); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = s.GetEmployee(ctx, "bot_leader"); got.HasFallbackModel() || got.FallbackFastMode {
+	if got, _ = s.GetEmployee(ctx, "bot_leader"); got.HasFallbackModel() || got.FallbackFastMode || got.FallbackThinkingLevel != "" {
 		t.Fatalf("off kept state: %+v", got)
 	}
 }

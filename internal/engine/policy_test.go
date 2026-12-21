@@ -41,6 +41,39 @@ func TestSystemPromptHasConstantPrefixAndRoleLast(t *testing.T) {
 	}
 }
 
+// A process-only prompt lets models hand in minimal work; the quality bar must
+// reach every Pi Bot (ACP keeps its runtime's own prompt) and separate report
+// brevity from the deliverable.
+func TestCraftQualityBarReachesEveryPiBot(t *testing.T) {
+	emp := &core.Employee{Name: "前端", Role: "frontend", TaskLevel: "senior"}
+	for _, prompt := range []string{systemPrompt(emp, false), systemPrompt(emp, true)} {
+		for _, rule := range []string{"Deliver the request at its full scope", "Brevity applies to your reports, never to the deliverable", "Never weaken tests", "Avoid templated defaults", "Type checks and tests do not prove a UI works", "If a step failed or was skipped, say so first"} {
+			if !strings.Contains(prompt, rule) {
+				t.Fatal("missing craft rule:", rule)
+			}
+		}
+	}
+}
+
+func TestBotNamesStaySeparateFromLevelsAcrossRuntimes(t *testing.T) {
+	for _, name := range []string{"前端", "我的 UI 搭档"} {
+		emp := &core.Employee{Name: name, Role: "frontend", TaskLevel: "senior"}
+		for _, prompt := range []string{systemPrompt(emp, false), acpRunSystem(emp, false), acpRunSystem(emp, true)} {
+			if !strings.Contains(prompt, name) || strings.Contains(prompt, "高级"+name) || strings.Contains(prompt, "senior "+name) {
+				t.Errorf("configured name %q was lost or decorated", name)
+			}
+		}
+	}
+	lead := &core.Employee{Name: "协调", Role: "leader", TaskLevel: "senior"}
+	for _, prompt := range []string{systemPrompt(lead, true), acpCoordinatorSystem(lead, false), acpCoordinatorSystem(lead, true)} {
+		for _, rule := range []string{"roster's name field", "Never add a level or job title", "old name from history"} {
+			if !strings.Contains(prompt, rule) {
+				t.Errorf("missing coordinator naming rule %q", rule)
+			}
+		}
+	}
+}
+
 func TestCoordinatorRoutesByRemainingWork(t *testing.T) {
 	for _, rule := range []string{
 		"one lookup settles the request", "one specialist keeping diagnosis, change and check together",
@@ -183,5 +216,16 @@ func TestReviewGateAuditsEvidenceCoverage(t *testing.T) {
 		if !strings.Contains(reviewGateBrief, rule) {
 			t.Fatal("missing review evidence rule:", rule)
 		}
+	}
+}
+
+func TestExplorerPolicy(t *testing.T) {
+	for _, phrase := range []string{"Explorer", "read_only=true", `required_tools=["files"]`, "Pi or controlled SSH MCP, never local ACP", "personally read", "unverified items", "Keep the user's model"} {
+		if !strings.Contains(leaderPolicy, phrase) {
+			t.Fatal(phrase)
+		}
+	}
+	if strings.Contains(basePolicy+leaderPolicy+knowledgePolicy, "repo_map") {
+		t.Fatal("deferred tool injected")
 	}
 }

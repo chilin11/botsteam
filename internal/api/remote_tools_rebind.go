@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"botsteam/internal/remotessh"
+	"botsteam/internal/runlog"
 )
 
 // Automatic recovery of a RUNNING SSH Run after its connection was lost.
@@ -39,6 +40,7 @@ type remoteToolBinding struct {
 	tools  *remotessh.ToolRun
 	fence  string
 	closed bool
+	logs   map[string]runlog.Owner
 }
 
 func (b *remoteToolBinding) current() *remotessh.ToolRun {
@@ -59,6 +61,7 @@ func (b *remoteToolBinding) close() *remotessh.ToolRun {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
+	b.logs = nil
 	return b.tools
 }
 
@@ -136,6 +139,7 @@ func (s *Server) rebindRemoteTools(ctx context.Context, b *remoteToolBinding) er
 		return err
 	}
 	old.Forget()
+	b.logs = nil
 	b.tools, b.fence = next, fence
 	log.Printf("remote run %s: tool session moved to reconnected SSH connection (epoch %d)", b.runID, status.Epoch)
 	return nil

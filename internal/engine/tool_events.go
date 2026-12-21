@@ -9,7 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-func activityRedact(value string) string { return permissions.RedactAuditText(value) }
+func activityRedact(value string) string {
+	if strings.Contains(strings.ToLower(value), "btlog://") {
+		return "[private run log]"
+	}
+	return permissions.RedactAuditText(value)
+}
 
 // browserActivityURL keeps a Browser page address as origin + path: query
 // strings and fragments may carry tokens and never reach SQLite or SSE.
@@ -105,16 +110,39 @@ func toolEventPayload(raw []byte) string {
 		encoded, _ := json.Marshal(out)
 		return string(encoded)
 	}
+	shell := event.ToolName == "bash" || event.ToolName == "powershell"
+	privateLog := false
+	for _, key := range []string{"path", "file_path", "filePath", "log_ref"} {
+		var value string
+		if json.Unmarshal(event.Args[key], &value) == nil && strings.Contains(strings.ToLower(value), "btlog://") {
+			privateLog = true
+		}
+	}
+	if privateLog {
+		event.Args = nil
+		event.ChangedPaths = nil
+	}
 	for _, key := range []string{"path", "command", "assigned_employee_id", "title", "plugin_id", "tool", "task_id", "query", "pattern", "glob", "action", "app", "keys"} {
 		var value string
 		if json.Unmarshal(event.Args[key], &value) == nil {
-			args[key] = activityText(value, 1024)
+			limit := 1024
+			if shell && key == "command" {
+				limit = 8192
+			}
+			args[key] = activityText(value, limit)
 			if key == "path" {
 				args[key] = activityPath(value, 1024)
 			}
 			if key == "command" && strings.HasSuffix(args[key], "\n[bounded]") {
 				out["commandTruncated"] = true
 			}
+		}
+	}
+	if event.ToolName == "GenerateImages" && event.Args != nil {
+		path, ok := event.Args["output_path"]
+		var value string
+		if ok || event.Args["prompt"] != nil {
+			out["fileOutput"] = ok && (json.Unmarshal(path, &value) != nil || strings.TrimSpace(value) != "")
 		}
 	}
 	if event.ToolName == "Browser" {
@@ -137,7 +165,9 @@ func toolEventPayload(raw []byte) string {
 	fileTool := event.ToolName == "read" || event.ToolName == "write" || event.ToolName == "edit"
 	// A codemode script's output can carry file bodies or private memory that
 	// its nested calls returned; those calls are recorded on their own rows.
-	privateResult := event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode" || event.ToolName == "task_result"
+	privateResult := privateLog || structured["run_log"] != nil || structured["log_ref"] != nil || details["log_ref"] != nil ||
+		event.ToolName == "grep" || event.ToolName == "task_wait" || event.ToolName == "task_stop" || (shell && structured["job_id"] != nil) ||
+		event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode" || event.ToolName == "task_result"
 	summary := ""
 	if !fileTool && !privateResult {
 		var text strings.Builder
@@ -146,7 +176,13 @@ func toolEventPayload(raw []byte) string {
 				text.WriteString(content.Text)
 			}
 		}
-		summary = activityText(text.String(), 2048)
+		limit := 2048
+		if shell {
+			limit = 8192
+		}
+		if !shell || (!strings.Contains(text.String(), `"log_ref"`) && !strings.Contains(text.String(), `"total_lines"`)) {
+			summary = activityText(text.String(), limit)
+		}
 	}
 	out["summary"] = summary
 	ended := event.Type == "tool_execution_end"
@@ -167,6 +203,11 @@ func toolEventPayload(raw []byte) string {
 			if len(paths) > 0 {
 				out["changedPaths"] = paths
 			}
+			if len(paths) != len(event.ChangedPaths) {
+				out["pathsIncomplete"] = true
+			}
+		} else if len(event.ChangedPaths) > 0 {
+			out["pathsIncomplete"] = true
 		}
 		var changes struct {
 			Added   *int64 `json:"added"`
@@ -176,7 +217,7 @@ func toolEventPayload(raw []byte) string {
 			out["changes"] = map[string]int64{"added": *changes.Added, "removed": *changes.Removed}
 		}
 	}
-	if event.ToolName == "bash" || event.ToolName == "powershell" {
+	if shell {
 		if ended && !event.OutcomeUnconfirmed {
 			// Native Pi measures command wall time; event arrival includes approvals
 			// and buffering, so never infer this number from start/end timestamps.
@@ -203,11 +244,23 @@ func toolEventPayload(raw []byte) string {
 			Truncated bool `json:"truncated"`
 		}
 		json.Unmarshal(details["truncation"], &legacy)
-		out["outputTruncated"] = truncated || legacy.Truncated || strings.Contains(summary, "[bounded]")
+		out["outputTruncated"] = truncated || legacy.Truncated || strings.HasSuffix(summary, "\n[bounded]")
 	}
 	encoded, _ := json.Marshal(out)
 	// JSON escaping can multiply byte sizes. Re-encode with smaller text fields,
 	// retaining call identity, status, numeric metadata and explicit truncation.
+	if shell && len(encoded) > 8192 {
+		if cmd := args["command"]; len(cmd) > 1024 {
+			args["command"] = store.BoundText(cmd, 1024)
+			out["commandTruncated"] = true
+		}
+		if len(summary) > 2048 {
+			summary = store.BoundText(summary, 2048)
+			out["summary"] = summary
+			out["outputTruncated"] = true
+		}
+		encoded, _ = json.Marshal(out)
+	}
 	for limit := 512; len(encoded) > 8192; limit /= 2 {
 		for key, value := range args {
 			args[key] = store.BoundText(value, limit)

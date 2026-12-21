@@ -123,6 +123,10 @@ func TestPrefixStaggerSingleFlightWarmupCancelAndFailure(t *testing.T) {
 		t.Fatal("waiting siblings did not wake as staggered waiters after observeRun")
 	}
 
+	if _, exists := p.evidence["k1"]; exists {
+		t.Fatal("stream alone counted as a cache sample")
+	}
+	p.observeFirst("run-1", parseCacheObservation(`{"call":1,"settled":true,"tokens":{"cacheRead":1024}}`))
 	// 2. Warm prefix: subsequent arrival proceeds immediately with zero wait.
 	staggered4, rel4, err := p.enter(context.Background(), "run-4", "k1", 5*time.Minute)
 	if err != nil || staggered4 {
@@ -156,7 +160,7 @@ func TestPrefixStaggerSingleFlightWarmupCancelAndFailure(t *testing.T) {
 		t.Fatal("leader release did not unblock waiter")
 	}
 	p.mu.Lock()
-	_, markedWarm := p.lastWarm["k2"]
+	_, markedWarm := p.evidence["k2"]
 	p.mu.Unlock()
 	if markedWarm {
 		t.Fatal("failed leader without stream response must not mark prefix warm")

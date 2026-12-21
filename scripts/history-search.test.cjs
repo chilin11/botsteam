@@ -76,3 +76,27 @@ test('root search locates its original message instead of opening latest-turn in
   f.c.document.getElementById=()=>({querySelectorAll:()=>[target]});f.hit.source='reply';f.o.ready=()=>true;f.o.locate=node=>{assert.equal(node,target);located++;};
   assert.equal(await f.open(),true);assert.equal(located,1);assert.equal(scrolled,1);assert.equal(f.actions.some(a=>a[0]==='focus'),false);
 });
+
+test('open(query) searches right away; a second open with new words searches again in the same dialog',async()=>{
+  const c=fixture(),calls=[];
+  const search=new c.window.BotsTeamHistorySearch({language:()=> 'zh',project:()=>({id:'A'}),api:async url=>{calls.push(url);return response({hits:[],next_before:0});}});
+  search.open('  release  ');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(search.input.value,'release');assert.equal(calls.length,1);assert.match(calls[0],/q=release/);
+  const dialog=search.dialog;search.open('hotfix');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(search.dialog,dialog,'no second dialog');assert.equal(search.input.value,'hotfix');assert.match(calls[1],/q=hotfix/);
+  search.open('');search.open('hotfix');assert.equal(calls.length,2,'empty or unchanged words do not search again');
+  search.dialog.close();search.open();assert.equal(search.input.value,'');assert.equal(calls.length,2,'opening without words waits for input');
+  search.dialog.close();
+});
+test('⌘⇧F belongs to the app commands; the button hint names it for the keyboard in use',()=>{
+  const c=fixture(),keys=[];c.document.addEventListener=type=>keys.push(type);
+  const attrs={},button={addEventListener(){},setAttribute:(k,v)=>{attrs[k]=v;}};
+  c.navigator={platform:'MacIntel'};let lang='zh';
+  const search=new c.window.BotsTeamHistorySearch({language:()=>lang});search.init(button);
+  assert.deepEqual(keys,[],'no second keydown owner for ⌘⇧F');
+  assert.equal(button.title,'搜索聊天记录 · ⌘⇧F');assert.equal(attrs['aria-keyshortcuts'],'Meta+Shift+F');
+  lang='en';search.localize();assert.equal(button.title,'Search chat history · ⌘⇧F');
+  c.navigator={platform:'Win32'};search.localize();assert.equal(button.title,'Search chat history · Ctrl+Shift+F');assert.equal(attrs['aria-keyshortcuts'],'Control+Shift+F');
+  const commands=fs.readFileSync(path.join(__dirname,'../web/app-commands.js'),'utf8');
+  assert.match(commands,/SHIFT_KEYS = \{f:"search"/);
+});

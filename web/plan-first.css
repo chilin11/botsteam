@@ -1,0 +1,62 @@
+/* 「先出方案」: composer switch, the draft inside the team block, and E5 phase timings. */
+.plan-first-toggle { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; height: 28px; padding: 0 10px; border: 1px solid var(--border-subtle); border-radius: 999px; background: transparent; color: var(--text-dim); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.plan-first-toggle[hidden] { display: none; }
+.plan-first-toggle:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-main); }
+.plan-first-toggle:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.plan-first-toggle:disabled { opacity: .55; cursor: default; }
+.plan-first-toggle-mark { width: 22px; height: 12px; border-radius: 999px; background: var(--border-medium); position: relative; transition: background 120ms; }
+.plan-first-toggle-mark::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--bg-card); transition: transform 120ms; }
+.plan-first-toggle.is-on { color: var(--text-main); border-color: var(--border-medium); }
+.plan-first-toggle.is-on .plan-first-toggle-mark { background: var(--accent-emerald); }
+.plan-first-toggle.is-on .plan-first-toggle-mark::after { transform: translateX(10px); }
+.plan-first-toggle.is-on.is-blocked .plan-first-toggle-mark { background: var(--accent-amber); }
+@media (prefers-reduced-motion: reduce) { .plan-first-toggle-mark, .plan-first-toggle-mark::after { transition: none; } }
+
+.plan-first-block .team-block-progress[data-tone="amber"] { color: var(--accent-amber); }
+.plan-first-block .team-block-progress[data-tone="muted"] { color: var(--text-dim); }
+.plan-first-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.plan-first-note, .plan-first-summary { margin: 4px 0 0; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
+.plan-first-summary { color: var(--text-main); }
+.plan-first-error { margin: 4px 0 0; color: var(--accent-amber); font-size: 12px; }
+.plan-first-rows { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; counter-reset: plan-row; }
+.plan-first-row { counter-increment: plan-row; padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; min-width: 0; }
+.plan-first-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.plan-first-row-head::before { content: counter(plan-row) "."; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.plan-first-member { font-size: 12.5px; font-weight: 500; }
+.plan-first-title { min-width: 0; color: var(--text-main); font-size: 12.5px; overflow-wrap: anywhere; }
+.plan-first-tag { padding: 0 6px; border: 1px solid var(--border-subtle); border-radius: 999px; color: var(--text-dim); font-size: 10.5px; }
+.plan-first-line { margin: 2px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.plan-first-missing { color: var(--accent-amber); }
+.plan-first-brief { margin-top: 2px; font-size: 12px; }
+.plan-first-brief summary { color: var(--text-dim); cursor: pointer; }
+.plan-first-description { margin: 4px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-first-comment-label { display: block; margin: 6px 0 2px; color: var(--text-dim); font-size: 11.5px; }
+.plan-first-comment { width: 100%; min-height: 44px; resize: vertical; font-size: 12.5px; }
+.plan-first-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.plan-first-bar .plan-first-comment-label, .plan-first-bar .plan-first-overall { flex-basis: 100%; }
+.plan-first-bar-note { flex: 1 1 220px; margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.plan-first-bar-note[data-kind="unknown"] { color: var(--accent-amber); }
+.plan-first-count { margin-right: auto; color: var(--text-dim); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.plan-first-count[data-over="true"] { color: var(--accent-rose); }
+.plan-first-bar .grok-btn:disabled { opacity: .55; cursor: default; }
+.plan-first-old, .plan-first-fold { margin-top: 4px; font-size: 12px; }
+.plan-first-old > summary, .plan-first-fold > summary { color: var(--text-dim); cursor: pointer; }
+.plan-first-old .plan-first-row { opacity: .75; }
+.plan-first-old-comments { margin: 2px 0 0; padding-left: 18px; color: var(--text-muted); }
+.plan-first-block[data-plan-draft-id].is-located, .plan-first-block.is-located { outline: 2px solid var(--accent-amber); outline-offset: 4px; border-radius: 8px; }
+
+.phase-timings { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.phase-timings-bar { display: flex; height: 6px; gap: 2px; border-radius: 999px; overflow: hidden; }
+.phase-timings-seg { min-width: 3px; background: var(--border-medium); }
+.phase-timings-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; font-size: 12px; }
+.phase-timings-row { display: contents; }
+.phase-timings-name { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); }
+.phase-timings-swatch { display: none; }
+.phase-timings-row .phase-timings-name::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--border-medium); }
+.phase-timings-value { color: var(--text-main); font-variant-numeric: tabular-nums; text-align: right; }
+.is-dependency_wait_ms.phase-timings-seg, .phase-timings-row.is-dependency_wait_ms .phase-timings-name::before { background: var(--accent-cyan, #7aa7c7); }
+.is-slot_wait_ms.phase-timings-seg, .phase-timings-row.is-slot_wait_ms .phase-timings-name::before { background: var(--text-dim); }
+.is-cache_warm_wait_ms.phase-timings-seg, .phase-timings-row.is-cache_warm_wait_ms .phase-timings-name::before { background: var(--accent-amber); }
+.is-execution_ms.phase-timings-seg, .phase-timings-row.is-execution_ms .phase-timings-name::before { background: var(--accent-emerald); }
+.is-user_wait_ms.phase-timings-seg, .phase-timings-row.is-user_wait_ms .phase-timings-name::before { background: var(--accent-rose); }
+.phase-timings-note { margin: 0; color: var(--text-dim); font-size: 11.5px; }

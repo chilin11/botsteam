@@ -101,7 +101,7 @@ func memoryFreshnessOf(m core.MemoryEntry, projectID, root string, now time.Time
 func checkMemoryFreshness(m core.MemoryEntry, projectID, root string, now time.Time, missing map[string]bool) *memoryFreshness {
 	f := &memoryFreshness{}
 	if root != "" && m.ProjectID == projectID {
-		for _, rel := range memoryPathRefs(m.Title+"\n"+m.Content, root) {
+		for _, rel := range memoryPathRefs(m.Title+"\n"+m.Summary+"\n"+m.Content, root) {
 			path := filepath.Join(root, filepath.FromSlash(rel))
 			if _, seen := missing[path]; !seen {
 				_, err := os.Lstat(path)
@@ -131,11 +131,8 @@ func checkMemoryFreshness(m core.MemoryEntry, projectID, root string, now time.T
 
 // memoryCard is a compact view of an existing memory returned by memory_save.
 func memoryCard(m core.MemoryEntry) map[string]any {
-	content := m.Content
-	if r := []rune(content); len(r) > 160 {
-		content = string(r[:160]) + "…"
-	}
-	return map[string]any{"id": m.ID, "revision": m.Revision, "scope": m.Scope, "title": m.Title, "content": content, "verification": m.Verification, "source": m.Source}
+	summary, source := store.EffectiveMemorySummary(m)
+	return map[string]any{"id": m.ID, "revision": m.Revision, "scope": m.Scope, "title": m.Title, "summary": summary, "summary_source": source, "verification": m.Verification, "source": m.Source}
 }
 
 // MemoryFreshnessCheck exposes the recall-time staleness signal to the memory

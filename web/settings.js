@@ -14,7 +14,8 @@
   const supportedThinking = model => !reasoningEnabled(model) ? ["off"] : model.supportedThinkingLevels || thinkingLevels.filter(level => model.thinkingLevelMap?.[level] !== null && (!["xhigh", "max"].includes(level) || model.thinkingLevelMap?.[level] !== undefined));
   const capacity=(model,key)=>model?.[key]||model?.botsteam?.capacityDefaults?.[key]||piDefaults[key];
   const effectiveModel = model => ({...piDefaults, ...model, contextWindow:capacity(model,"contextWindow"), maxTokens:capacity(model,"maxTokens"), reasoning:reasoningEnabled(model)});
-  const defaultThinking = model => model?.botsteam?.thinkingLevel || model?.defaultThinkingLevel || (supportedThinking(model).includes("medium") ? "medium" : supportedThinking(model)[0] || "off");
+  // Same order as the server: a supported model default, medium, the first level that is not off, then off.
+  const defaultThinking = (model, supported = supportedThinking(model)) => [model?.botsteam?.thinkingLevel, model?.defaultThinkingLevel, "medium"].find(level => level && supported.includes(level)) || supported.find(level => level !== "off") || "off";
   // Picker preference only: do not rewrite the provider's advertised default.
   const geminiSelection = (id, levels) => /(?:^|\/)gemini(?:[-_.][^/]+)?$/i.test(id?.trim()) ? (levels.includes("off") ? "off" : "") : undefined;
   const clone = value => JSON.parse(JSON.stringify(value));

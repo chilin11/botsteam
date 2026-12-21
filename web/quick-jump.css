@@ -1,0 +1,41 @@
+/* ⌘K quick jump. Same surface as .history-search-dialog; top-aligned at 12vh so the
+   input never moves while the list grows or shrinks. */
+.jump-palette { width: min(640px, calc(100vw - 24px)); max-height: calc(100dvh - 12vh - 24px); margin: 12vh auto auto; padding: 0; border: 1px solid var(--border-medium); border-radius: 16px; background: var(--bg-card); color: var(--text-main); box-shadow: var(--shadow-dialog); overflow: hidden; }
+.jump-palette[open] { display: flex; flex-direction: column; }
+.jump-palette::backdrop { background: var(--overlay); }
+.jump-palette-field { flex: none; padding: 13px 16px; border-bottom: 1px solid var(--border-subtle); }
+.jump-palette-input { display: block; width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--text-main); font: inherit; font-size: 15px; line-height: 1.5; }
+.jump-palette-input::placeholder { color: var(--text-dim); }
+.jump-palette-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px 6px; }
+.jump-palette-group + .jump-palette-group { margin-top: 2px; }
+.jump-palette-heading { padding: 7px 10px 3px; font-size: 11px; color: var(--text-dim); }
+.jump-palette-note { margin: 0; padding: 5px 10px; font-size: 12px; color: var(--text-dim); }
+.jump-palette-row { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 30px; padding: 4px 10px; border-radius: 8px; cursor: pointer; }
+.jump-palette-row[aria-selected="true"] { background: var(--bg-hover); }
+.jump-palette[data-keyboard] .jump-palette-row[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--border-focus); }
+.jump-palette-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.jump-palette-title { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.jump-palette-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: var(--text-muted); }
+.jump-palette-kbd { flex: none; padding: 1px 6px; border: 1px solid var(--border-subtle); border-radius: 5px; font: inherit; font-size: 11px; line-height: 1.5; color: var(--text-dim); }
+.jump-palette-foot { flex: none; margin: 0; padding: 8px 16px; border-top: 1px solid var(--border-subtle); font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Status dots use the sidebar Recent palette; other rows mark their kind quietly. */
+.jump-palette-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); opacity: .55; }
+.jump-palette-row[data-kind="chat"]:not([data-status]) .jump-palette-dot { opacity: .35; }
+.jump-palette-row[data-status="running"] .jump-palette-dot { background: var(--accent-cyan); opacity: 1; }
+.jump-palette-row[data-status="needs_attention"] .jump-palette-dot { background: var(--accent-amber); opacity: 1; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-amber) 30%, transparent); }
+.jump-palette-row[data-status="failed"] .jump-palette-dot { background: var(--accent-rose); opacity: 1; }
+.jump-palette-row[data-status="unknown"] .jump-palette-dot { background: transparent; border: 1px dashed var(--text-dim); opacity: 1; }
+.jump-palette-row[data-kind="project"] .jump-palette-dot { border-radius: 2px; }
+.jump-palette-row[data-kind="member"] .jump-palette-dot { background: transparent; border: 1.5px solid var(--text-dim); }
+.jump-palette-row:is([data-kind="command"], [data-kind="search"]) .jump-palette-dot { visibility: hidden; }
+.jump-palette-row[data-kind="search"] .jump-palette-title { color: var(--text-muted); }
+.jump-palette-row[data-kind="search"][aria-selected="true"] .jump-palette-title { color: var(--text-main); }
+
+@media (max-width: 480px) {
+  .jump-palette { margin-top: 8vh; max-height: calc(100dvh - 8vh - 16px); }
+  .jump-palette-foot { display: none; }
+  .jump-palette-main { flex-direction: column; align-items: stretch; gap: 1px; }
+  .jump-palette-dot { align-self: start; margin-top: 6px; }
+}
+@media (prefers-reduced-motion: no-preference) { .jump-palette-row { transition: background-color var(--duration-fast, .15s); } }

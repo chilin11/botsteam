@@ -41,3 +41,14 @@ func (e *Engine) refreshReviewMember(ctx context.Context, t *core.Task, frozen *
 	live.ThinkingLevel, live.FastMode = frozen.ThinkingLevel, frozen.FastMode
 	return live, e.checkAttemptRuntime(ctx, t, live, remote)
 }
+
+func scopedReviewBrief(scope string) string {
+	switch scope {
+	case "content":
+		return reviewGateBrief + "\n- Review the requested content itself even if there are no file changes. An empty diff does not answer the request."
+	case "changes":
+		return reviewGateBrief + "\n- Review the delivered changes. Use turn-wide differences only as context; verify attribution and scope."
+	default:
+		return reviewGateBrief
+	}
+}

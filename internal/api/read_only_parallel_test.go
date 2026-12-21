@@ -76,6 +76,7 @@ func TestReadOnlyRuntimeEndpointsRejectMutations(t *testing.T) {
 		{"file", `{"name":"read","call_id":"r1","args":{"path":"fixture.txt"}}`},
 		{"tool", `{"name":"ls","call_id":"r2","args":{"path":"."}}`},
 		{"tool", `{"name":"grep","call_id":"r3","args":{"pattern":"hello"}}`},
+		{"tool", `{"name":"memory_list","call_id":"list","args":{"limit":2}}`},
 		{"tool", `{"name":"memory_search","call_id":"r4","args":{"query":"audit"}}`},
 	} {
 		r := request("POST", "/api/runtime/"+tc.path, strings.NewReader(tc.body))
@@ -395,7 +396,7 @@ func TestBundledPiParallelSameBotReadOnlyCacheAndStagger(t *testing.T) {
 			t.Fatalf("read-only shard advertised forbidden tool %q in %v", blocked, first.toolNames)
 		}
 	}
-	for _, required := range []string{"read", "grep", "find", "ls", "memory_search"} {
+	for _, required := range []string{"read", "grep", "find", "ls", "memory_list", "memory_search"} {
 		if !slices.Contains(first.toolNames, required) {
 			t.Fatalf("read-only shard missing allowed tool %q in %v", required, first.toolNames)
 		}

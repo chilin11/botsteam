@@ -53,6 +53,35 @@ final class PermissionModes {
         for (String value : next) if (!current.contains(value)) return true;
         return false;
     }
+    /**
+     * Whether an approval may be granted for the whole project. The computer lists the scopes it
+     * accepts in {@code allowed_scopes} (a Loop publish approval is {@code ["once"]}); an older
+     * computer omits the field and keeps the original three choices.
+     */
+    static boolean projectScopeAllowed(org.json.JSONObject request) {
+        org.json.JSONArray scopes = request == null ? null : request.optJSONArray("allowed_scopes");
+        if (scopes == null) return true;
+        for (int i = 0; i < scopes.length(); i++) if ("project".equals(scopes.optString(i, ""))) return true;
+        return false;
+    }
+    /** The binding revision a policy read reported, or null when an older computer did not send one. */
+    static Long bindingRevision(org.json.JSONObject policy) {
+        if (policy == null || !policy.has("binding_revision") || policy.isNull("binding_revision")) return null;
+        Object value = policy.opt("binding_revision");
+        return value instanceof Number ? ((Number) value).longValue() : null;
+    }
+    /** The policy write body; expected_binding_revision only when the last read reported one. */
+    static org.json.JSONObject policyWrite(String project, Collection<String> capabilities, Long binding) throws org.json.JSONException {
+        org.json.JSONArray list = new org.json.JSONArray(); for (String value : capabilities) list.put(value);
+        org.json.JSONObject body = new org.json.JSONObject().put("project_id", project).put("capabilities", list);
+        if (binding != null) body.put("expected_binding_revision", binding.longValue());
+        return body;
+    }
+    /** 409 {code: stale_binding}: the project folder was re-bound since the policy was read. */
+    static boolean staleBinding(int status, String body) {
+        if (status != 409 || body == null) return false;
+        try { return "stale_binding".equals(new org.json.JSONObject(body).optString("code", "")); } catch (org.json.JSONException ignored) { return false; }
+    }
     static String title(String id, boolean zh) {
         for (String[] row : CAPABILITIES) if (row[0].equals(id)) return zh ? row[1] : row[2];
         return id;

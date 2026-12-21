@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+
+	"botsteam/internal/core"
 )
 
 var ThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -69,4 +71,37 @@ func ValidateModelSpecs(models []ModelSpec) error {
 		}
 	}
 	return nil
+}
+
+func ThinkingModel(models []ModelInfo, provider, id string) (ModelInfo, bool) {
+	if core.IsACPProvider(provider) {
+		return ModelInfo{Provider: provider, ID: id, SupportedThinkingLevels: []string{"off"}}, true
+	}
+	for _, m := range models {
+		if m.Provider == provider && m.ID == id {
+			return m, true
+		}
+	}
+	return ModelInfo{}, false
+}
+
+func (m ModelInfo) SupportsThinking(level string) bool {
+	return level != "" && slices.Contains(m.SupportedThinkingLevels, level)
+}
+
+func (m ModelInfo) ResolveThinking(requested string) string {
+	for _, level := range []string{requested, m.DefaultThinkingLevel, "medium"} {
+		if m.SupportsThinking(level) {
+			return level
+		}
+	}
+	for _, level := range m.SupportedThinkingLevels {
+		if level != "off" && level != "" {
+			return level
+		}
+	}
+	if m.SupportsThinking("off") {
+		return "off"
+	}
+	return requested
 }

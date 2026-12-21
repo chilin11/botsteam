@@ -87,6 +87,18 @@
       this.dialog.setAttribute("aria-label", this.dialogTitle.textContent);
       this.dialogClose.setAttribute("aria-label", this.text("关闭", "Close"));
       const desired = [];
+      const earlier = this.o.earlier?.();
+      if (earlier && earlier.count > 0) {
+        if (!this.earlierRow) {
+          const button = node("button", "long-directory-item long-directory-earlier"), title = node("strong", ""), state = node("span", ""); button.type = "button";
+          button.append(title, state); button.addEventListener("click", () => { const cur = this.o.earlier?.(); if (cur && !cur.loading) cur.load?.(); });
+          this.earlierRow = {button, title, state};
+        }
+        this.earlierRow.button.disabled = !!earlier.loading;
+        this.earlierRow.title.textContent = this.text(`更早 ${earlier.count} 轮未加载`, `${earlier.count} earlier turns not loaded`);
+        this.earlierRow.state.textContent = earlier.loading ? this.text("加载中…", "Loading…") : this.text("加载", "Load");
+        desired.push(this.earlierRow.button);
+      }
       for (const batch of this.list()) {
         const info = batch._batchInfo; let row = this.rows.get(info.id);
         if (!row) {

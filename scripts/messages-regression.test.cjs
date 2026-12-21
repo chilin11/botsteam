@@ -12,6 +12,17 @@ test('a plan renders inside its Leader Run even when that Run said nothing; plan
 });
 test('legacy records keep stable task IDs; tool bodies never become chat messages',()=>{const p=create();p.ingest(ev(1,'tool_execution_end','run1',JSON.stringify({content:'secret file body'})));const rows=p.project([{...task,status:'cancelled',result_summary:'Partial result'}]);assert.equal(rows.filter(r=>r.kind==='reply').length,1);assert.equal(JSON.stringify(rows).includes('secret file body'),false);const id=rows.at(-1).id;p.clear();assert.equal(p.project([task]).at(-1).id,id);});
 
+test('Persist keeps checkpoints in one reply, shows rest and hides control lines on replay',()=>{
+ const p=create(), add=(id,type,body)=>p.ingest(ev(id,type,'same',typeof body==='string'?body:JSON.stringify(body)));
+ add(1,'persist_round',{round:1,max_rounds:12});add(2,'text_delta','watching\n<!-- PERSIST: REST 60 -->');
+ add(3,'task_phase',{phase:'resting'});
+ assert.equal(p.project([task]).at(-1).activity.kind,'resting');
+ add(4,'persist_round',{round:2,max_rounds:12});add(5,'text_delta','fixed\n<!-- PERSIST: COMPLETE -->');
+ add(6,'task_completed',{summary:'fixed',reply:'fixed'});
+ const reply=p.project([{...task,status:'completed'}]).at(-1);
+ assert.equal(reply.persistRound.round,2);assert.equal(reply.activity,null);
+ assert.deepEqual(Array.from(reply.speech,s=>s.text),['watching','fixed']);
+});
 test('response status uses observed events, expires typing and stops at terminal state',()=>{
  const p=create();p.ingest(ev(1,'run_starting','run1',''));let run=p.state(task.id).runs.get('run1');assert.equal(p.response(task,run).kind,'starting');
  p.ingest(ev(2,'run_ready','run1','{}'));assert.equal(p.response(task,run).kind,'responding');
@@ -379,4 +390,51 @@ test('a steer keeps earlier speech separate; only the last row carries the uncon
  const rows=Array.from(p.project([task]));
  assert.deepEqual(rows.map(row=>row.kind),['user','reply','steer','reply']);
  assert.deepEqual(rows.filter(row=>row.kind==='reply').map(row=>[row.text,row.outcome]),[['earlier',undefined],[captured,'completion_unconfirmed']]);
+});
+
+// permission_expired: the server timed a request out. History keeps it per (task, Run,
+// request), through settlement and replay; the reply card says it did not run.
+const expiredEvent=(id,run,request,extra={})=>ev(id,'permission_expired',run,JSON.stringify({id:request,task_id:task.id,run_id:run,project_id:'p',employee_id:'fe',capability:'shell',resource:'git push',status:'expired',...extra}));
+test('expired approvals are projected once per task/Run/request, survive settlement and rebuild from history',()=>{
+ const p=create(),history=[ev(1,'run_starting','run1',''),ev(2,'permission_pending','run1',JSON.stringify({id:'req1',status:'pending'})),expiredEvent(3,'run1','req1'),expiredEvent(4,'run1','req1'),ev(5,'text_delta','run1','Skipped that step.'),ev(6,'task_completed','run1',JSON.stringify({summary:'Done'}))];
+ for(const event of history)p.ingest(event);p.ingest(history[2]);
+ const settled={...task,status:'completed',result_summary:'Done'},reply=()=>p.project([settled]).find(r=>r.kind==='reply');
+ assert.deepEqual(Array.from(reply().expired,item=>[item.runID,item.id,item.capability]),[['run1','req1','shell']],'replayed and duplicated events stay one record');
+ assert.equal(p.state(task.id).runs.get('run1').approvals.size,0,'no longer waiting');
+ const rebuilt=create();for(const event of history)rebuilt.ingest(event);assert.equal(rebuilt.project([settled]).find(r=>r.kind==='reply').expired.length,1,'a reload restores it from SSE history');
+ // Same request ID in another Run is another record; a later silent Run keeps an earlier record visible.
+ p.ingest(ev(7,'run_starting','run2',''));p.ingest(expiredEvent(8,'run2','req1'));p.ingest(ev(9,'run_starting','run3',''));
+ const rows=p.project([{...task,status:'running'}]).filter(r=>r.kind==='reply');
+ assert.deepEqual(JSON.parse(JSON.stringify(rows.map(r=>[r.runID,r.expired.length]))),[['run1',1],['run2',1],['run3',0]]);
+ assert.equal(create().constructor.expired(Array.from(p.state(task.id).runs.values())).length,2);
+});
+test('mismatched or malformed expiry events never fabricate a record',()=>{
+ for(const extra of [{task_id:'other'},{run_id:'elsewhere'},{status:'pending'},{capability:'Shell; rm'},{id:''}]){
+  const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(expiredEvent(2,'run1','req',extra));
+  assert.equal(p.project([task]).find(r=>r.kind==='reply').expired.length,0,JSON.stringify(extra));
+ }
+ const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(ev(2,'permission_denied','run1',JSON.stringify({id:'r',task_id:task.id,run_id:'run1',capability:'shell',status:'denied'})));
+ assert.equal(p.project([task]).find(r=>r.kind==='reply').expired.length,0,'a user denial is not an expiry');
+});
+test('the reply card shows the expiry note and the existing continue entry only once the task has stopped',()=>{
+ class El{constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.listeners={};this.style={setProperty(){}};this.parentElement=null;this.hidden=false;this._t='';}
+  set textContent(v){this._t=String(v);this.children=[];}get textContent(){return this._t+this.children.map(c=>c.textContent).join('');}
+  append(...n){for(const x of n)this.appendChild(x);}appendChild(x){return this.insertBefore(x,null);}
+  insertBefore(x,ref){if(x.parentElement)x.parentElement.children.splice(x.parentElement.children.indexOf(x),1);x.parentElement=this;const i=ref?this.children.indexOf(ref):-1;if(i<0)this.children.push(x);else this.children.splice(i,0,x);return x;}
+  replaceChildren(...n){this.children=[];this._t='';this.append(...n);}setAttribute(k,v){this.attributes[k]=v;}addEventListener(k,f){this.listeners[k]=f;}}
+ const c={window:{},document:{createElement:tag=>new El(tag)}};vm.createContext(c);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../web/messages.js'),'utf8'),c);
+ const ui=new c.window.BotsTeamConversationUI(),continued=[];ui.capability=cap=>({shell:'Run a shell command'})[cap];ui.continueTask=id=>continued.push(id);
+ const ref={card:new El('article'),authorInfo:new El('div'),typingCursor:{style:{}},lastActivityLabel:new El('span')};
+ const record={id:'req1',runID:'run1',capability:'shell',eventID:3},entry=(status,extra={})=>({kind:'reply',task:{...task,status},runID:'run1',images:[],activity:null,latest:true,expired:[record],...extra});
+ ui.update(ref,entry('running'),true);
+ const box=ref.expiredBox;assert.ok(box);assert.equal(box.parentElement,ref.card);assert.equal(box.hidden,false);assert.equal(box.attributes.role,'note');
+ assert.equal(box.children[0].textContent,'Approval expired · this request did not run · Run a shell command');
+ assert.equal(ref.expiredContinue.hidden,true,'a running task cannot be continued yet');
+ ui.update(ref,entry('failed'),false);assert.equal(box.children[0].textContent,'授权已过期 · 本次请求未执行 · Run a shell command');assert.equal(ref.expiredContinue.hidden,false);assert.equal(ref.expiredContinue.textContent,'继续任务');
+ ref.expiredContinue.listeners.click();assert.deepEqual(continued,[task.id]);
+ ui.update(ref,entry('completed',{task:{...task,status:'completed',parent_id:'root'}}),true);assert.equal(ref.expiredContinue.textContent,'Let it continue');
+ ui.update(ref,entry('completed',{task:{...task,status:'completed',control:{replacement_task_id:'next'}}}),true);assert.equal(ref.expiredContinue.hidden,true,'already continued elsewhere');
+ ui.update(ref,entry('completed',{latest:false}),true);assert.equal(ref.expiredContinue.hidden,true,'only the latest Run offers it');
+ ui.canContinue=()=>false;ui.update(ref,entry('failed'),true);assert.equal(ref.expiredContinue.hidden,true,'Loop chats and unavailable Bots keep it hidden');
+ ui.update(ref,entry('failed',{expired:[]}),true);assert.equal(box.hidden,true);
 });

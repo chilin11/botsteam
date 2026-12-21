@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 
+	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) handlePreviewTeamTemplate(w http.ResponseWriter, r *http.Reques
 	if template == nil {
 		return
 	}
-	defaults, err := s.store.PreviewTeamTemplate(r.Context(), template)
+	defaults, err := s.store.PreviewTeamTemplate(r.Context(), template, s.templateThinking())
 	if err != nil {
 		teamTemplateError(w, err)
 		return
@@ -58,7 +59,7 @@ func (s *Server) handleImportTeamTemplate(w http.ResponseWriter, r *http.Request
 	if template == nil {
 		return
 	}
-	employees, err := s.store.ImportTeamTemplate(r.Context(), template)
+	employees, err := s.store.ImportTeamTemplate(r.Context(), template, s.templateThinking())
 	if err != nil {
 		teamTemplateError(w, err)
 		return
@@ -69,4 +70,14 @@ func (s *Server) handleImportTeamTemplate(w http.ResponseWriter, r *http.Request
 		ids = append(ids, employee.ID)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"created_ids": ids})
+}
+
+func (s *Server) templateThinking() store.TemplateThinking {
+	models, _ := piruntime.ListModels(s.agentDir())
+	return func(provider, id, level string) string {
+		if m, ok := piruntime.ThinkingModel(models, provider, id); ok {
+			return m.ResolveThinking(level)
+		}
+		return level
+	}
 }

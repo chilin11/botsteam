@@ -132,7 +132,7 @@ func TestPiProtocolHelper(t *testing.T) {
 	os.Exit(0)
 }
 
-func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error), expectedError ...string) (*Engine, *store.Store) {
+func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)) (*Engine, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	script := fakePiScript(t, dir, "BOTSTEAM_TEST_PROTOCOL_HELPER", "TestPiProtocolHelper")
@@ -150,12 +150,7 @@ func offlineEngine(t *testing.T, prepare func(context.Context, *core.Task, *core
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		err := e.Close(ctx)
-		if len(expectedError) > 0 {
-			if err == nil || !strings.Contains(err.Error(), expectedError[0]) {
-				t.Errorf("expected run %q, got %v", expectedError[0], err)
-			}
-		} else if err != nil {
+		if err := e.Close(ctx); err != nil {
 			t.Error(err)
 		}
 	})
@@ -496,17 +491,34 @@ func TestOversizePiTerminalNeedsGenuineSettleAndCleanExecution(t *testing.T) {
 			const text = "SYNTHETIC COMPLETE ASSISTANT ✓"
 			t.Setenv("BOTSTEAM_TEST_OVERSIZE_TERMINAL", tc.mode)
 			t.Setenv("BOTSTEAM_TEST_FINAL_TEXT", text)
-			var expectedError []string
-			if tc.failedText != "" {
-				expectedError = append(expectedError, tc.failedText)
-			}
-			e, s := offlineEngine(t, nil, expectedError...)
+			// Close drains only jobs still active at shutdown. Retain this job so its
+			// actual error is checked even if it exits before the terminal read.
+			started := make(chan *job, 1)
+			var e *Engine
+			e, s := offlineEngine(t, func(_ context.Context, task *core.Task, _ *core.Project, _ *core.Employee, _ string) (RunSetup, error) {
+				e.mu.Lock()
+				j := e.jobs[task.ID]
+				e.mu.Unlock()
+				started <- j
+				return RunSetup{}, nil
+			})
 			ctx := context.Background()
 			task, err := e.SubmitTask(ctx, SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "synthetic large Pi outcome", Mode: core.ModeDirect})
 			if err != nil {
 				t.Fatal(err)
 			}
 			settled := awaitTask(t, s, task.ID)
+			wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			select {
+			case j := <-started:
+				runErr := e.drain(wait, []*job{j})
+				if tc.failedText == "" && runErr != nil || tc.failedText != "" && (runErr == nil || !strings.Contains(runErr.Error(), tc.failedText)) {
+					t.Fatalf("expected run %q, got %v", tc.failedText, runErr)
+				}
+			case <-wait.Done():
+				t.Fatal("missing job handle")
+			}
 			if settled.Status != tc.status {
 				t.Fatalf("status %s want %s, summary %q", settled.Status, tc.status, settled.ResultSummary)
 			}

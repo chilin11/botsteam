@@ -8,7 +8,7 @@ const tools = new Function(stripTypeScriptTypes(src.slice(start,end+3))+';return
 // Define each role once. Never expose new Pi tools to either role by default.
 const roles = {
   team_list:'leader', delegate_task:'leader', delegate_tasks:'leader', task_result:'shared',
-  workflow_list:'leader', workflow_run:'leader', memory_search:'shared', memory_save:'shared',
+  workflow_list:'leader', workflow_run:'leader', memory_list:'shared', memory_search:'shared', memory_save:'shared',
   memory_forget:'shared', skill_list:'shared', skill_read:'shared', skill_save:'shared', task_history:'shared',
 };
 // Deep copies: control.ts shares field schemas (e.g. `text`); editing one below must not rename every string field.
@@ -32,8 +32,9 @@ delete single.inputSchema.properties.handoff;
 // Do not generate a schema the stdlib host cannot enforce. In particular a
 // future unbounded object must not silently admit caller identity fields.
 function checkSchema(schema) {
-  const keys = ['type','properties','required','additionalProperties','items','enum','description','minItems','maxItems','minLength','maxLength','minimum','maximum'];
+  const keys = ['type','properties','required','additionalProperties','items','enum','pattern','description','minItems','maxItems','minLength','maxLength','minimum','maximum'];
   if (!['object','array','integer','string','boolean'].includes(schema.type) || Object.keys(schema).some(k => !keys.includes(k)) || (schema.type === 'object' && schema.additionalProperties !== false)) throw Error('Unsupported coordinator schema: '+JSON.stringify(schema));
+  if (schema.enum?.includes('')) throw Error('Gemini cannot accept empty enum values');
   for (const child of Object.values(schema.properties ?? {})) checkSchema(child);
   if (schema.type === 'array') checkSchema(schema.items);
 }

@@ -60,4 +60,13 @@
     <string name="loop_conversation_error">Could not open this Loop conversation. Check the connection and whether the conversation still exists.</string>
     <string name="copy_code">Copy</string>
     <string name="copied">Copied</string>
+    <plurals name="earlier_turns">
+        <item quantity="one">%1$d earlier turn · Load earlier</item>
+        <item quantity="other">%1$d earlier turns · Load earlier</item>
+    </plurals>
+    <plurals name="gap_turns">
+        <item quantity="one">%1$d turn not loaded · Load this stretch</item>
+        <item quantity="other">%1$d turns not loaded · Load this stretch</item>
+    </plurals>
+    <string name="plan_waiting">Plan from %1$s · waiting for your approval</string>
 </resources>

@@ -91,17 +91,33 @@ function gracefulQuit({ app, getBackend, prepare, canQuit = async () => true, on
 // app origin (startup failed before load) has none, and executeJavaScript on it
 // never settles, which would hang the quit while holding the single-instance
 // lock. An unreadable or slow probe still answers "maybe" so the user is asked.
-async function rendererHasUnsavedChanges({ webContents, baseURL, timeoutMs = 3000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+async function rendererHasUnsavedChanges({ webContents, baseURL, timeoutMs = 3000, setTimer = setTimeout, clearTimer = clearTimeout, unknown = true }) {
   let loaded = false;
   try { loaded = new URL(webContents.getURL()).origin === new URL(baseURL).origin; } catch { /* Never navigated. */ }
   if (!loaded) return false;
   let timer;
   try {
-    return Boolean(await Promise.race([
-      webContents.executeJavaScript('Boolean(window.BotsTeamHasUnsavedChanges?.())'),
+    const result = await Promise.race([
+      webContents.executeJavaScript('typeof window.BotsTeamHasUnsavedChanges === "function" ? Boolean(window.BotsTeamHasUnsavedChanges()) : null'),
       new Promise((_, reject) => { timer = setTimer(() => reject(new Error('unsaved-changes probe timed out')), timeoutMs); }),
-    ]));
-  } catch { return true; } finally { clearTimer(timer); }
+    ]);
+    return typeof result === 'boolean' ? result : unknown;
+  } catch { return unknown; } finally { clearTimer(timer); }
+}
+// isHardwareAccelerationEnabled() is only valid after gpu-info-update, too late
+// for Chromium startup features. Use our fallback decision and startup flags.
+function enableDisplayLink(commandLine) {
+  if (['disable-gpu', 'disable-gpu-compositing', 'disable-hardware-acceleration'].some(flag => commandLine.hasSwitch(flag))) return;
+  if (/swiftshader|software/.test(commandLine.getSwitchValue('use-angle') + commandLine.getSwitchValue('use-gl'))) return;
+  const features = new Set(commandLine.getSwitchValue('enable-features').split(',').map(s => s.trim()).filter(Boolean));
+  // Keep parameterized trials and explicit opt-outs intact.
+  const configured = new Set([...features, ...commandLine.getSwitchValue('disable-features').split(',')]
+    .map(s => s.trim().split(/[<:]/)[0]));
+  for (const flag of ['CADisplayLinkInBrowser', 'CADisplayLinkInGpu']) if (!configured.has(flag)) features.add(flag);
+  const value = [...features].join(',');
+  if (value === commandLine.getSwitchValue('enable-features')) return;
+  commandLine.removeSwitch('enable-features');
+  commandLine.appendSwitch('enable-features', value);
 }
 // Presence of this userData file means: start with hardware acceleration disabled.
 const GPU_FALLBACK_MARKER = 'gpu-fallback.json';
@@ -158,4 +174,4 @@ function renderCrashBreaker({ threshold = 5, stableMs = 10 * 60 * 1000, fallback
     },
   };
 }
-module.exports = { stopOwnedBackend, gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker };
+module.exports = { enableDisplayLink, stopOwnedBackend, gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker };

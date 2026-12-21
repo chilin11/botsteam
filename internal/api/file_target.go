@@ -48,12 +48,16 @@ var windowsLaunchExtensions = map[string]bool{
 }
 
 func launchable(name string, mode os.FileMode) bool {
+	if runtime.GOOS == "windows" {
+		name = strings.TrimRight(name, ". ")
+	}
 	ext := strings.ToLower(path.Ext(name))
 	return launchExtensions[ext] || mode&0o111 != 0 || runtime.GOOS == "windows" && windowsLaunchExtensions[ext]
 }
 
 func (s *Server) handleFileTarget(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		workspaceSelector
 		ProjectID string `json:"project_id"`
 		Path      string `json:"path"`
 		Action    string `json:"action"`
@@ -67,11 +71,15 @@ func (s *Server) handleFileTarget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "protected or non-local path")
 		return
 	}
-	if p, remote := s.remoteFileProject(r, req.ProjectID); remote {
+	if err := req.attach(r); err != nil {
+		writeError(w, 409, err.Error())
+		return
+	}
+	if p, remote := s.remoteFileProject(r, req.ProjectID); remote && !hasSelector(r.URL.Query()) {
 		s.remoteFileTarget(w, r, p, name, req.Action)
 		return
 	}
-	rootPath, err := s.projectRoot(r, req.ProjectID)
+	rootPath, err := s.viewRoot(r, req.ProjectID)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return

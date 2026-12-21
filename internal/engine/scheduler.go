@@ -224,6 +224,17 @@ func (s *slotScheduler) preferWaiterLocked(a, b *slotWaiter) bool {
 	return a.seq < b.seq
 }
 
+func (s *slotScheduler) interactiveQueued() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.waiters {
+		if w.class == slotInteractive && !w.done {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *slotScheduler) stats() SchedulerStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()

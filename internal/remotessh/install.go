@@ -18,12 +18,13 @@ import (
 )
 
 type hello struct {
-	Nonce      string `json:"nonce"`
-	OS         string `json:"os"`
-	Arch       string `json:"arch"`
-	NativePath string `json:"native_path"`
-	UserID     string `json:"user_id"`
-	Protocol   int    `json:"protocol"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Nonce        string   `json:"nonce"`
+	OS           string   `json:"os"`
+	Arch         string   `json:"arch"`
+	NativePath   string   `json:"native_path"`
+	UserID       string   `json:"user_id"`
+	Protocol     int      `json:"protocol"`
 }
 
 // installRequest selects the helper mode. ToolsOnly is the only supported
@@ -223,7 +224,8 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 		return e
 	}
 	// The first frame binds nonce/epoch before concurrent multiplexing starts.
-	e = writeFrame(input, frame{V: ProtocolMajor, Epoch: c.status.Epoch, ID: randomID(), Kind: "hello", Body: json.RawMessage(`{"nonce":"` + nonce + `"}`)})
+	helloID := randomID()
+	e = writeFrame(input, frame{V: ProtocolMajor, Epoch: c.status.Epoch, ID: helloID, Kind: "hello", Body: json.RawMessage(`{"nonce":"` + nonce + `"}`)})
 	var first frame
 	if e == nil {
 		first, e = readFrame(output)
@@ -238,13 +240,14 @@ func (m *Manager) install(ctx context.Context, c *connection) error {
 		closeWire()
 		return e
 	}
-	if first.Kind != "hello" || !first.Reply || first.Epoch != c.status.Epoch || observed.Nonce != nonce || observed.Protocol != ProtocolMajor || observed.OS != c.profile.OS || observed.Arch != c.profile.Arch || observed.NativePath != native {
+	if first.ID != helloID || first.Error != "" || first.Run != "" || first.Kind != "hello" || !first.Reply || first.Epoch != c.status.Epoch || observed.Nonce != nonce || observed.Protocol != ProtocolMajor || observed.OS != c.profile.OS || observed.Arch != c.profile.Arch || observed.NativePath != native {
 		closeWire()
 		return errors.New("native helper hello/nonce/platform/path mapping mismatch")
 	}
 	// The helper never initiates requests or events toward the client.
 	p := newPeer(c.ctx, output, input, c.status.Epoch, closeWire, nil)
 	c.mu.Lock()
+	p.capabilities = negotiate(observed.Capabilities)
 	c.peer = p
 	c.mu.Unlock()
 	if e = p.call(ctx, "", "install", installRequest{ManifestHash: hash, ToolsOnly: true}, nil); e != nil {

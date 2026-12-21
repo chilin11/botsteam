@@ -31,7 +31,7 @@
     }
     container.appendChild(section);
   }
-  // ctx: {task, reply, english, renderMessage(el, markdown), localPath(path, root), openDiff(path)}
+  // ctx: {task, reply, english, renderMessage(el, markdown), localPath(path, root), openDiff(path), reviewAll()?}
   // ctx.reply is the Run's full final reply; task.result_summary is its bounded copy.
   const fullReply = ctx => ctx.reply ?? String(ctx.task.result_summary || "").replace(/\n\[bounded\]$/, "");
   function renderHandoff(box, handoff, rootPath, ctx) {
@@ -47,6 +47,13 @@
     const files = [...new Set((handoff.changed_files || []).map(path => normalize(path, rootPath)).filter(Boolean))];
     if (files.length) {
       const card = section("files", `${T("改动文件", "Changed files")} · ${files.length}`), list = node("ul", "member-handoff-files");
+      if (ctx.reviewAll) {
+        // Same entry as under the Leader summary: the whole turn, commentable.
+        const all = node("button", "text-btn member-handoff-review", T("审阅全部", "Review all"));
+        all.type = "button"; all.setAttribute("aria-label", T("审阅本轮全部改动并批注", "Review and comment on all changes in this turn"));
+        all.addEventListener("click", () => ctx.reviewAll());
+        card.appendChild(all);
+      }
       for (const path of files) {
         const label = T("查看差异", "View diff"), item = node("li", "member-handoff-file"), view = node("button", "turn-changes-row member-handoff-diff");
         view.type = "button"; view.setAttribute("aria-label", `${label} · ${path}`); view.title = path;
@@ -102,6 +109,8 @@
     if (todos.length) {
       folds.appendChild(fold("todos", T("工作清单", "Checklist"), checklist(todos, ctx.english), ctx).box);
     }
+    // E5: phase timings of a plan-first member, folded (on demand), only when recorded.
+    if (ctx.phases?.el) folds.appendChild(fold("phases", `${T("阶段耗时", "Phase timings")} · ${window.BotsTeamPhaseTimings?.format(ctx.phases.total, ctx.english) || ""}`, ctx.phases.el, ctx).box);
     const reply = fullReply(ctx);
     if (reply.trim()) {
       const body = node("div", "member-inspector-body message-markdown"); ctx.renderMessage(body, reply);

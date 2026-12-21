@@ -22,6 +22,7 @@ type fakeHost struct {
 	requests  []map[string]any
 	err       error
 	badReply  bool
+	reply     string // canned helper reply for input operations
 	delivered int
 }
 
@@ -54,6 +55,9 @@ func (h *fakeHost) run(_ context.Context, name string, args ...string) ([]byte, 
 		return json.Marshal(map[string]any{"ok": true, "geometry": h.geo, "jpeg": buf.Bytes(), "accessibility": h.status.Accessibility})
 	case "open_app":
 	default:
+		if h.reply != "" {
+			return []byte(h.reply), nil
+		}
 		if !h.status.Accessibility {
 			return []byte(`{"error":"accessibility"}`), nil
 		}

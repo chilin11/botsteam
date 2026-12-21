@@ -19,7 +19,7 @@ import (
 )
 
 const MaxMemoryChars = 2000
-const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at,aliases_json,source_environment,helpful_count`
+const memoryColumns = `id,employee_id,project_id,scope,kind,title,content,verification,revision,created_at,updated_at,task_id,source,source_task_id,evidence,replaces_id,content_key,conversation_id,access_count,last_accessed_at,aliases_json,source_environment,helpful_count,summary,pin_tier`
 
 // SearchText is the derived, case-normalized text used only as a SQL candidate
 // prefilter. It is recomputed on open, so writes by older binaries cannot stale it.
@@ -36,7 +36,7 @@ func scanMemory(row scanner) (*core.MemoryEntry, error) {
 	var accessCount sql.NullInt64
 	var lastAccess sql.NullTime
 	var aliases string
-	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess, &aliases, &m.SourceEnvironment, &m.HelpfulCount)
+	err := row.Scan(&m.ID, &m.EmployeeID, &m.ProjectID, &m.Scope, &m.Kind, &m.Title, &m.Content, &m.Verification, &m.Revision, &m.CreatedAt, &m.UpdatedAt, &m.TaskID, &m.Source, &m.SourceTaskID, &m.Evidence, &m.ReplacesID, &m.ContentKey, &convID, &accessCount, &lastAccess, &aliases, &m.SourceEnvironment, &m.HelpfulCount, &m.Summary, &m.PinTier)
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +66,9 @@ func validateMemory(m *core.MemoryEntry) error {
 	if m == nil {
 		return errors.New("memory required")
 	}
+	if err := validateSummary(m); err != nil {
+		return err
+	}
 	for _, text := range []string{m.Title, m.Content, m.Evidence, m.Kind, m.Source, m.SourceEnvironment} {
 		if !utf8.ValidString(text) || strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r' }) >= 0 {
 			return errors.New("memory must contain valid UTF-8 text without control characters")
@@ -76,7 +79,7 @@ func validateMemory(m *core.MemoryEntry) error {
 		return errors.New("memory requires title <=512 bytes, content <=2000 characters, evidence <=2048 bytes")
 	}
 	if memorySecret.MatchString(m.Title + "\n" + m.Content + "\n" + m.Evidence) {
-		return errors.New("possible credential detected; remove secrets before saving memory")
+		return credentialInputError("memory")
 	}
 	if m.Kind == "" {
 		m.Kind = "lesson"
@@ -122,7 +125,7 @@ func validateMemory(m *core.MemoryEntry) error {
 	if m.Source == "bot" && (m.SourceTaskID == "" || m.ProjectID == "" || (m.Scope != core.ScopeEmployee && m.Scope != core.ScopeProject) || m.Verification != core.VerificationRecorded) {
 		return errors.New("bot may only record project-local, unverified memory with task provenance")
 	}
-	return nil
+	return validatePin(m)
 }
 
 func sameMemoryOwner(a, b *core.MemoryEntry) bool {
@@ -137,7 +140,7 @@ func (s *Store) SaveMemory(ctx context.Context, m *core.MemoryEntry) error {
 		return errors.New("memory required")
 	}
 	next := *m
-	aliases, err := normalizeMemoryAliases(next.Aliases)
+	aliases, err := normalizeWriteAliases(next.Aliases)
 	if err != nil {
 		return err
 	}
@@ -224,6 +227,9 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 			if m.Source == "bot" && !reviewing {
 				return errors.New("bot cannot overwrite existing memory; save a replacement")
 			}
+			if old.Summary != "" && m.Summary == old.Summary && ContentKey(old.Content) != m.ContentKey {
+				return summarySyncRequired()
+			}
 		}
 	}
 	var replaced *core.MemoryEntry
@@ -254,6 +260,11 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 		}
 		if old == nil && inactiveMemory(replaced) {
 			return conflictTx(ctx, tx, replaced, "inactive")
+		}
+		if old == nil {
+			if err := prepareReplacementTx(ctx, tx, m, replaced, write); err != nil || write.metadata != nil {
+				return err
+			}
 		}
 	}
 	// Compute keys from stored text as well: legacy databases used case-folded keys.
@@ -299,6 +310,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 		m.ID = core.NewID("mem")
 	}
 	previousSlot := old
+	capacityTarget := old
 	if replaced != nil {
 		botReplacement := !reviewing && m.Source == "bot" && m.Verification == core.VerificationRecorded
 		// A Bot-recorded replacement already archived its target at creation.
@@ -317,8 +329,15 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 				beforeArchive := *replaced
 				previousSlot = &beforeArchive
 			}
+			if old == nil {
+				capacityTarget = &core.MemoryEntry{ID: replaced.ID, Revision: replaced.Revision}
+			}
+			if write.options.PinTier == nil && m.PinTier == core.MemoryPinNone {
+				m.PinTier = replaced.PinTier
+			}
+			replaced.PinTier = core.MemoryPinNone
 			replaced.Verification, replaced.Revision, replaced.UpdatedAt = core.VerificationStale, replaced.Revision+1, now
-			result, err := tx.ExecContext(ctx, `UPDATE memories SET verification='stale',revision=?,updated_at=? WHERE id=? AND revision=?`, replaced.Revision, now, replaced.ID, replaced.Revision-1)
+			result, err := tx.ExecContext(ctx, `UPDATE memories SET verification='stale',pin_tier='',revision=?,updated_at=? WHERE id=? AND revision=?`, replaced.Revision, now, replaced.ID, replaced.Revision-1)
 			if err != nil {
 				return err
 			}
@@ -329,6 +348,9 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 				return err
 			}
 		}
+	}
+	if err := checkEmployeeCoreCapacityTx(ctx, tx, m, capacityTarget); err != nil {
+		return err
 	}
 	if err := checkCoreCapacity(ctx, tx, m, previousSlot); err != nil {
 		if errors.Is(err, ErrCoreLimit) {
@@ -344,7 +366,7 @@ func saveMemoryTx(ctx context.Context, tx *sql.Tx, m *core.MemoryEntry, reviewin
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at,aliases_json=excluded.aliases_json,source_environment=excluded.source_environment,helpful_count=excluded.helpful_count`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt, string(aliasesJSON), m.SourceEnvironment, m.HelpfulCount)
+	_, err = tx.ExecContext(ctx, `INSERT INTO memories (`+memoryColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,pin_tier=excluded.pin_tier,kind=excluded.kind,title=excluded.title,content=excluded.content,verification=excluded.verification,revision=excluded.revision,updated_at=excluded.updated_at,source=excluded.source,source_task_id=excluded.source_task_id,evidence=excluded.evidence,replaces_id=excluded.replaces_id,content_key=excluded.content_key,conversation_id=excluded.conversation_id,access_count=excluded.access_count,last_accessed_at=excluded.last_accessed_at,aliases_json=excluded.aliases_json,source_environment=excluded.source_environment,helpful_count=excluded.helpful_count`, m.ID, m.EmployeeID, m.ProjectID, m.Scope, m.Kind, m.Title, m.Content, m.Verification, m.Revision, m.CreatedAt, m.UpdatedAt, m.TaskID, m.Source, m.SourceTaskID, m.Evidence, m.ReplacesID, m.ContentKey, m.ConversationID, m.AccessCount, m.LastAccessedAt, string(aliasesJSON), m.SourceEnvironment, m.HelpfulCount, m.Summary, m.PinTier)
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `UPDATE memories SET search_text=? WHERE id=?`, SearchText(m.Title, m.Content, m.Aliases...), m.ID)
 	}
@@ -397,10 +419,13 @@ func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision
 	if m.Verification == core.VerificationStale || m.Verification == core.VerificationRejected {
 		return nil, conflictTx(ctx, tx, m, "inactive")
 	}
-	if status == core.VerificationRejected && m.Verification != core.VerificationCandidate {
+	if status == core.VerificationRejected && m.Verification != core.VerificationCandidate && m.PinTier == core.MemoryPinNone {
 		return nil, ErrMemoryInput
 	}
 	m.Verification = status
+	if inactiveMemory(m) {
+		m.PinTier = core.MemoryPinNone
+	}
 	// Provenance is retained in the old immutable revision; the new one records the reviewer.
 	m.Source = "user_review"
 	if strings.TrimSpace(evidence) != "" {
@@ -413,7 +438,9 @@ func (s *Store) ReviewMemory(ctx context.Context, id, projectID string, revision
 		if err = validateMemory(m); err != nil {
 			return nil, errors.Join(ErrMemoryInput, err)
 		}
-	} else if len(m.Evidence) > 2048 || memorySecret.MatchString(evidence) {
+	} else if memorySecret.MatchString(evidence) {
+		return nil, credentialInputError("evidence")
+	} else if len(m.Evidence) > 2048 {
 		return nil, ErrMemoryInput
 	}
 	if err = saveMemoryTx(ctx, tx, m, true, &memoryWrite{editor: &MemoryEditor{Type: "user"}}); err != nil {
@@ -445,6 +472,7 @@ type MemoryFilter struct {
 	ProjectID           string
 	EmployeeID          string
 	Scope               core.MemoryScope
+	PinTier             *core.MemoryPinTier
 	Verification        core.VerificationStatus
 	Query               string
 	Limit               int
@@ -488,6 +516,13 @@ func (s *Store) ListMemories(ctx context.Context, f MemoryFilter) ([]core.Memory
 	if f.EmployeeID != "" {
 		where += " AND employee_id=?"
 		args = append(args, f.EmployeeID)
+	}
+	if f.PinTier != nil {
+		if err := validateTierRequest(f.Scope, f.PinTier, false); err != nil {
+			return nil, err
+		}
+		where += " AND pin_tier=?"
+		args = append(args, *f.PinTier)
 	}
 	if f.Verification != "" {
 		switch f.Verification {

@@ -5,10 +5,19 @@ import (
 	"botsteam/internal/store"
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type childDelivery struct {
+	Headline          string          `json:"headline,omitempty"`
+	EvidenceSource    string          `json:"evidence_source,omitempty"`
+	Verdict           string          `json:"review_verdict,omitempty"`
+	Reverify          bool            `json:"needs_reverify,omitempty"`
+	Escalation        bool            `json:"needs_escalation,omitempty"`
+	Applicability     string          `json:"applicability,omitempty"`
+	Trimmed           []string        `json:"truncated_fields,omitempty"`
 	TaskID            string          `json:"task_id"`
 	Status            core.TaskStatus `json:"status"`
 	Summary           string          `json:"summary"`
@@ -153,7 +162,84 @@ func readyDeliveriesSince(rows []core.Task, cursor map[string]string) ([]childDe
 	return deliveries, omitted, next
 }
 
+// A matching cursor proves only that the same report was already supplied.
+// A later handoff touching the same file may invalidate that report and its
+// downstream checks. Hints never mark checks passed, revoke approvals, resend
+// bodies or dispatch work. Full handoffs are available even for omitted rows.
+func resumedChildStates(rows []core.Task, cursor, next map[string]string) []childState {
+	states := make([]childState, len(rows))
+	for i, row := range rows {
+		states[i] = childStatus(row)
+	}
+	if len(cursor) > 32 {
+		cursor = nil
+	}
+	latest := map[string]time.Time{}
+	for _, row := range rows {
+		if row.Handoff == nil {
+			continue
+		}
+		for _, path := range row.Handoff.ChangedFiles {
+			key := deliveryPathKey(path)
+			if row.Handoff.CreatedAt.After(latest[key]) {
+				latest[key] = row.Handoff.CreatedAt
+			}
+		}
+	}
+	// Track when each input changed. A later fix or a fresh validation
+	// assigned after it must not inherit an old warning forever.
+	changedAt := map[string]time.Time{}
+	for _, row := range rows {
+		if row.Handoff == nil {
+			continue
+		}
+		changedAt[row.ID] = row.Handoff.CreatedAt
+		for _, path := range row.Handoff.ChangedFiles {
+			if at := latest[deliveryPathKey(path)]; at.After(changedAt[row.ID]) {
+				changedAt[row.ID] = at
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, row := range rows {
+			for _, dep := range row.DependencyTaskIDs {
+				if at := changedAt[dep]; at.After(changedAt[row.ID]) {
+					changedAt[row.ID], changed = at, true
+				}
+			}
+		}
+	}
+	for i, row := range rows {
+		if row.Status != core.TaskCompleted || row.Handoff == nil || takeoverStopped(row.Control) {
+			continue
+		}
+		// Send a warning even on cold reconstruction or first delivery: the
+		// same batch can include an old check and a newer fix. Only suggest
+		// reuse on a confirmed cursor match, never for an inconclusive gate.
+		first, _, _ := strings.Cut(strings.TrimSpace(row.ResultSummary), "\n")
+		switch {
+		case changedAt[row.ID].After(row.Handoff.CreatedAt):
+			states[i].PriorDelivery = "check_changed_scope_before_reuse"
+		case row.Kind == core.TaskKindReview && strings.TrimSpace(first) != "APPROVE":
+			continue
+		case cursor[row.ID] != "" && cursor[row.ID] == next[row.ID] && row.Handoff.UnresolvedIssues == "" && !needsCapabilityEscalation(&row, row.ResultSummary):
+			states[i].PriorDelivery = "reuse_if_still_applicable"
+		}
+	}
+	return states
+}
+
+func deliveryPathKey(path string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(path, `\`, "/"), "./"))
+}
+
 func deliveryVersion(task core.Task) string {
+	// Terminal summaries are immutable and each persisted handoff replacement
+	// advances revision. ResumeChildren can skip already supplied bodies in SQL.
+	if h := task.Handoff; h != nil && h.Revision > 0 && !h.CreatedAt.IsZero() {
+		return string(task.Status) + ":" + strconv.Itoa(h.Revision)
+	}
 	raw, _ := json.Marshal(struct {
 		Status  core.TaskStatus       `json:"status"`
 		Summary string                `json:"summary"`

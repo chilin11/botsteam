@@ -17,6 +17,14 @@ import (
 	"botsteam/internal/core"
 )
 
+// ExplorerTemplate is opt-in portable JSON for the normal preview/import flow.
+const ExplorerTemplate = `{
+  "format":"botsteam.team", "version":1,
+  "roles":[{"name":"Explorer","role":"explorer","task_level":"junior","avatar":"🔎",
+    "instructions":"Only accept read_only=true exploration on Pi or controlled SSH MCP, never local ACP. Otherwise stop. Use only read, ls, find and grep for workspace inspection. No writes, shell, plugins, external analyzers or delegation. Return only paths, line numbers, call chains and unverified items. The implementer must personally read the source before making changes.",
+    "tool_capabilities":["files"]}]
+}`
+
 const TeamTemplateMaxBytes = 256 * 1024
 
 // TeamTemplate is a BotsTeam-only portable description, never a runtime configuration.
@@ -185,8 +193,10 @@ func ValidateTeamTemplate(t *TeamTemplate) error {
 	return nil
 }
 
+type TemplateThinking func(provider, model, level string) string
+
 // Both methods check the same snapshot rules; import checks again within its write transaction.
-func (s *Store) PreviewTeamTemplate(ctx context.Context, t *TeamTemplate) (*TeamTemplateDefaults, error) {
+func (s *Store) PreviewTeamTemplate(ctx context.Context, t *TeamTemplate, resolve TemplateThinking) (*TeamTemplateDefaults, error) {
 	if err := ValidateTeamTemplate(t); err != nil {
 		return nil, err
 	}
@@ -197,9 +207,9 @@ func (s *Store) PreviewTeamTemplate(ctx context.Context, t *TeamTemplate) (*Team
 		return nil, err
 	}
 	defer tx.Rollback()
-	return templateDefaults(ctx, tx, t)
+	return templateDefaults(ctx, tx, t, resolve)
 }
-func templateDefaults(ctx context.Context, tx *sql.Tx, t *TeamTemplate) (*TeamTemplateDefaults, error) {
+func templateDefaults(ctx context.Context, tx *sql.Tx, t *TeamTemplate, resolve TemplateThinking) (*TeamTemplateDefaults, error) {
 	var d TeamTemplateDefaults
 	err := tx.QueryRowContext(ctx, `SELECT provider_id, model_id, thinking_level, auto_compact, compact_threshold FROM employees WHERE id = 'bot_leader'`).Scan(&d.ProviderID, &d.ModelID, &d.ThinkingLevel, &d.AutoCompact, &d.CompactThreshold)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -207,6 +217,9 @@ func templateDefaults(ctx context.Context, tx *sql.Tx, t *TeamTemplate) (*TeamTe
 	}
 	if err != nil {
 		return nil, err
+	}
+	if resolve != nil {
+		d.ThinkingLevel = resolve(d.ProviderID, d.ModelID, d.ThinkingLevel)
 	}
 	if d.CompactThreshold <= 0 {
 		d.CompactThreshold = 75
@@ -234,7 +247,7 @@ func templateDefaults(ctx context.Context, tx *sql.Tx, t *TeamTemplate) (*TeamTe
 	}
 	return &d, nil
 }
-func (s *Store) ImportTeamTemplate(ctx context.Context, t *TeamTemplate) ([]core.Employee, error) {
+func (s *Store) ImportTeamTemplate(ctx context.Context, t *TeamTemplate, resolve TemplateThinking) ([]core.Employee, error) {
 	if err := ValidateTeamTemplate(t); err != nil {
 		return nil, err
 	}
@@ -245,7 +258,7 @@ func (s *Store) ImportTeamTemplate(ctx context.Context, t *TeamTemplate) ([]core
 		return nil, err
 	}
 	defer tx.Rollback()
-	defaults, err := templateDefaults(ctx, tx, t)
+	defaults, err := templateDefaults(ctx, tx, t, resolve)
 	if err != nil {
 		return nil, err
 	}

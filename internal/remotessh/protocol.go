@@ -102,6 +102,7 @@ type writeRequest struct {
 	done chan error
 }
 type peer struct {
+	capabilities capabilities
 	ctx          context.Context
 	cancel       context.CancelFunc
 	epoch        uint64

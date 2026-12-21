@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"botsteam/internal/runlog"
 )
 
 type argumentFailure struct {
@@ -90,6 +93,15 @@ func decodeToolEnvelope(w http.ResponseWriter, r *http.Request, dest any) bool {
 	if f := checkArgumentJSON(raw, true); f != nil {
 		writeArgumentFailure(w, f)
 		return false
+	}
+	if catalog, ok := r.Context().Value(remotePiCatalogKey{}).([]string); ok {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &req) != nil || !slices.Contains(catalog, req.Name) {
+			writeError(w, 403, "tool unavailable for SSH")
+			return false
+		}
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -259,10 +271,30 @@ func normalizeEditArguments(args map[string]json.RawMessage, allowed map[string]
 	return nil
 }
 
+// Only the authenticated log endpoint may resolve a log reference. Check
+// canonical aliases before any local or remote path cleaning or lease request.
+func reservedLogPath(name string, raw json.RawMessage) bool {
+	switch name {
+	case "read", "write", "edit", "find", "ls", "grep", "repo_map", "preview_file", "BrowserPreview", "code_query":
+		var args struct {
+			Path string `json:"path"`
+			File string `json:"file"`
+		}
+		if json.Unmarshal(raw, &args) == nil {
+			return strings.HasPrefix(args.Path, runlog.Prefix) || strings.HasPrefix(args.File, runlog.Prefix)
+		}
+	}
+	return false
+}
+
 func normalizeToolRequest(w http.ResponseWriter, name string, raw *json.RawMessage) bool {
 	out, f := normalizeToolArguments(name, *raw)
 	if f != nil {
 		writeArgumentFailure(w, f)
+		return false
+	}
+	if reservedLogPath(name, out) {
+		writeError(w, 403, "use run-log with read or grep")
 		return false
 	}
 	*raw = out

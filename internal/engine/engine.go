@@ -4,17 +4,29 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
+	"botsteam/internal/worktree"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
+// ReviewProbe runs visit synchronously under the host workspace publication fence.
+// A missing or unavailable fence cannot authorize skipping a review.
+type ReviewProbe func(ctx context.Context, task *core.Task, root string, visit func() error) error
+
 type Options struct {
+	OnRunCleanup      func(runID string)
+	ReviewProbe       ReviewProbe
+	ReviewChecks      bool // opt-in trusted, built-in read-only checks
+	Worktrees         *worktree.Manager
+	PrepareManagedRun ManagedRunSetup
+	PreviewActive     func(string, int64) bool
 	MaxConcurrentRuns int
 	PiPath            string
 	AgentDir          string // read-only template; each Pi client owns a private snapshot
@@ -40,6 +52,17 @@ var ErrClosed = errors.New("engine is closing")
 var errYield = errors.New("coordinator yielded execution to delegated members")
 
 type job struct {
+	submittedAt                     time.Time
+	parentID                        string
+	steerWake                       chan struct{}
+	persist                         persistState
+	planning                        int
+	revisionInput                   string
+	approved                        bool
+	barrier                         *planBarrier
+	timings                         *phaseClock
+	executionID                     string
+	target                          *core.ExecutionTarget
 	taskID, projectID               string
 	admitted                        *core.Employee // model snapshot at dispatch, retained across waits/yields
 	ctx                             context.Context
@@ -52,6 +75,7 @@ type job struct {
 	loopSubmitted                   int            // ordinary Loop prompts sent across attempts; owned by execute
 	questionsClosed                 bool           // guarded by Engine.mu; closed before attempt teardown
 	loopAdmission                   *loopAdmission // interval's non-blocking first execution reservation
+	stuck                           *StuckDetector // active Pi attempt; guarded by Engine.mu
 	steerMu                         sync.Mutex     // fences RPC sends against attempt teardown
 	steerWorker                     bool           // guarded by Engine.mu
 	steerBlocked                    bool           // guarded by Engine.mu
@@ -64,6 +88,10 @@ type job struct {
 	acpTried                        []string       // Antigravity accounts this task already left
 }
 type Engine struct {
+	performance            performanceWindow
+	runFences              sync.Map                              // run ID -> *runEventFence
+	taskWaiters            map[string]map[chan struct{}]struct{} // guarded by mu
+	execution              executionLeases
 	store                  *store.Store
 	opts                   Options
 	sem                    chan struct{}
@@ -128,25 +156,63 @@ func NewEngine(s *store.Store, opts Options) *Engine {
 	if e.initErr == nil {
 		e.initErr = errors.Join(s.RecoverCommandJobs(ctx), s.RebaseLoopSchedules(ctx, time.Now().UTC()))
 	}
+	if opts.Worktrees != nil && e.initErr == nil {
+		e.execution.owner = core.NewID("engine")
+		e.execution.held = map[string]core.ExecutionBinding{}
+		if err := e.reconcileExecutions(context.Background()); err != nil {
+			e.execution.recoveryErr = err
+		}
+		e.execution.done = make(chan struct{})
+		go e.executionHeartbeat()
+	}
 	go e.loopScheduler()
 	return e
 }
 func (e *Engine) signalLocked() { close(e.changed); e.changed = make(chan struct{}) }
 func (e *Engine) newJobLocked(parent context.Context, t *core.Task) *job {
 	ctx, cancel := context.WithCancel(parent)
-	j := &job{taskID: t.ID, projectID: t.ProjectID, ctx: ctx, cancel: cancel, done: make(chan struct{}), yield: make(chan struct{}, 1)}
+	j := &job{submittedAt: time.Now(), parentID: t.ParentID, steerWake: make(chan struct{}, 1), taskID: t.ID, projectID: t.ProjectID, ctx: ctx, cancel: cancel, done: make(chan struct{}), yield: make(chan struct{}, 1)}
+	if t.Persist {
+		j.persist.wake = make(chan struct{}, 1)
+	}
 	e.jobs[t.ID] = j
+	e.notifyTaskLocked(t.ID, t.ParentID)
 	return j
 }
 func (e *Engine) run(j *job) {
 	err := e.execute(j)
 	cleanup, stop := e.cleanupContext()
+	if j.timings != nil {
+		sample := j.timings.snapshot(time.Now())
+		sample.Complete = j.ctx.Err() == nil && len(sample.Prompts) > 0 && !errors.Is(err, errRemoteQuarantined)
+		_ = e.store.SavePhases(cleanup, j.taskID, sample)
+	}
 	err = errors.Join(err, e.failOutstandingSteers(cleanup, j.taskID))
+	if j.executionID != "" {
+		e.releaseIdleExecution(cleanup, j.executionID)
+	}
 	stop()
 	e.releaseLoopAdmission(j)
 	e.mu.Lock()
+	if j.planning > 0 && !errors.Is(err, errRemoteQuarantined) {
+		ctx, cancel := e.cleanupContext()
+		if j.ctx.Err() != nil {
+			_ = e.store.FinalizeTask(ctx, j.taskID, "", core.TaskCancelled, core.RunAborted, "Planning cancelled", "cancelled", nil)
+		} else {
+			if err == nil {
+				err = e.store.AwaitPlan(ctx, j.taskID, j.runID, j.planning)
+			}
+			if err == nil {
+				e.publishPlanEvents(j.taskID, j.planning)
+			} else {
+				_ = e.store.FinalizeTask(ctx, j.taskID, "", core.TaskFailed, core.RunFailed, "Plan confirmation unavailable", err.Error(), nil)
+			}
+		}
+		cancel()
+	}
 	j.err = err
 	delete(e.jobs, j.taskID)
+	e.notifyTaskLocked(j.taskID, j.parentID)
 	delete(e.activeRuns, j.taskID)
 	j.cancel()
 	close(j.done)
@@ -155,17 +221,22 @@ func (e *Engine) run(j *job) {
 }
 
 type SubmitTaskRequest struct {
-	ProjectID          string             `json:"project_id"`
-	Title              string             `json:"title"`
-	Description        string             `json:"description"`
-	Channel            string             `json:"channel,omitempty"`
-	Mode               core.ExecutionMode `json:"mode,omitempty"`
-	AssignedEmployeeID string             `json:"assigned_employee_id,omitempty"`
-	ParentTaskID       string             `json:"parent_task_id,omitempty"`
-	ConversationID     string             `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
-	Loop               *core.LoopConfig   `json:"loop,omitempty"`
-	AttachmentIDs      []string           `json:"attachment_ids,omitempty"`
-	ClientSubmissionID string             `json:"client_submission_id,omitempty"` // optional 128-bit phone receipt
+	Persist              bool                        `json:"persist,omitempty"`
+	PlanFirst            bool                        `json:"plan_first,omitempty"`
+	Workflow             json.RawMessage             `json:"workflow,omitempty"`
+	WorkflowID           json.RawMessage             `json:"workflow_id,omitempty"`
+	WorkspaceExpectation *store.ExecutionExpectation `json:"workspace_expectation,omitempty"`
+	ProjectID            string                      `json:"project_id"`
+	Title                string                      `json:"title"`
+	Description          string                      `json:"description"`
+	Channel              string                      `json:"channel,omitempty"`
+	Mode                 core.ExecutionMode          `json:"mode,omitempty"`
+	AssignedEmployeeID   string                      `json:"assigned_employee_id,omitempty"`
+	ParentTaskID         string                      `json:"parent_task_id,omitempty"`
+	ConversationID       string                      `json:"conversation_id,omitempty"` // project chat thread; empty uses the latest
+	Loop                 *core.LoopConfig            `json:"loop,omitempty"`
+	AttachmentIDs        []string                    `json:"attachment_ids,omitempty"`
+	ClientSubmissionID   string                      `json:"client_submission_id,omitempty"` // optional 128-bit phone receipt
 }
 
 // stopKey scopes a team-stop fence: a whole project, or one conversation in it.
@@ -185,8 +256,20 @@ func (e *Engine) SubmitTask(ctx context.Context, req SubmitTaskRequest) (*core.T
 	return e.submit(ctx, req, false)
 }
 func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence bool) (*core.Task, error) {
+	submittedAt := time.Now()
 	if strings.TrimSpace(req.ProjectID) == "" || strings.TrimSpace(req.Title) == "" {
 		return nil, errors.New("project_id and title required")
+	}
+	if req.Persist && (req.Loop != nil || len(req.Workflow) != 0 || len(req.WorkflowID) != 0) {
+		return nil, errors.New("Persist is only available for chat tasks, not Loops or workflows")
+	}
+	if req.PlanFirst {
+		if req.Loop != nil || len(req.Workflow) != 0 || len(req.WorkflowID) != 0 {
+			return nil, errPlanMode
+		}
+		if req.ParentTaskID != "" || req.Mode == core.ModeDirect || req.Channel == core.ChannelDirect {
+			return nil, errPlanTeam
+		}
 	}
 	if req.ParentTaskID != "" {
 		return nil, errors.New("children must be created by the active coordinator via delegation")
@@ -216,6 +299,9 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 	if channel != core.ChannelProject && channel != core.ChannelDirect {
 		return nil, errors.New("invalid conversation channel")
 	}
+	if req.PlanFirst && core.IsDirectorylessProject(p) {
+		return nil, errPlanTeam
+	}
 	if core.IsDirectorylessProject(p) && !e.admitDirectoryless(ctx, p, channel, req.Mode, req.AssignedEmployeeID, req.ConversationID) {
 		return nil, errors.New("directoryless chat requires its selected Bot in the direct channel and direct mode")
 	}
@@ -241,6 +327,17 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 			id = p.DefaultEmployeeID
 		}
 	}
+	if req.PlanFirst {
+		if mode != core.ModeLeader || id != p.LeaderEmployeeID {
+			return nil, errPlanTeam
+		}
+		if err = e.planAdmission(ctx, p, id, req); err != nil {
+			return nil, err
+		}
+	}
+	if err = e.executionAdmission(ctx, p, req, id, channel); err != nil {
+		return nil, err
+	}
 	emp, err := e.submitEmployee(ctx, id, mode, req.Loop != nil, remoteProject(p)) // acp.go
 	if err != nil {
 		return nil, err
@@ -263,12 +360,12 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		// replace a task, bind attachments twice, or reach dispatch.
 		taskID = "task_mobile_" + req.ClientSubmissionID
 	}
-	t := &core.Task{ID: taskID, ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
+	t := &core.Task{Persist: req.Persist, PlanFirst: req.PlanFirst, ID: taskID, ProjectID: p.ID, Title: req.Title, Description: req.Description, AssignedEmployeeID: id, Mode: mode, Channel: channel, ConversationID: req.ConversationID, Status: core.TaskPending, Loop: req.Loop}
 	t.AttachmentIDs = append([]string(nil), req.AttachmentIDs...)
 	if e.chatCompactingLocked(t) {
 		return nil, ErrContextBusy
 	}
-	if err = e.store.CreateDispatchTasks(ctx, []*core.Task{t}, ""); err != nil {
+	if err = e.store.CreateDispatchTasks(store.WithExecutionAdmission(ctx, req.WorkspaceExpectation, !e.ManagedExecutionAvailable()), []*core.Task{t}, ""); err != nil {
 		return nil, err
 	}
 	if err = e.emit(ctx, t.ID, "", "task_created", t.Title); err != nil {
@@ -277,6 +374,10 @@ func (e *Engine) submit(ctx context.Context, req SubmitTaskRequest, insideFence 
 		return nil, errors.Join(err, e.store.FinalizeTask(cleanup, t.ID, "", core.TaskFailed, core.RunFailed, "Task creation audit failed", err.Error(), nil))
 	}
 	j := e.newJobLocked(acpRootContext(ctx, t, p), t)
+	j.submittedAt = submittedAt
+	if t.PlanFirst {
+		j.planning = 1
+	}
 	j.admitted = emp
 	go e.run(j)
 	return t, nil
@@ -290,6 +391,7 @@ func (e *Engine) delegateSubtask(ctx context.Context, parentTaskID, assignedBotI
 }
 
 func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assignedBotID, title, description string, upstreamHandoff *core.HandoffContract, assessment *WorkAssessment, readOnly bool, dependencyTaskIDs ...string) (*core.Task, error) {
+	submittedAt := time.Now()
 	if err := assessment.validate(); err != nil {
 		return nil, err
 	}
@@ -318,6 +420,9 @@ func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assigned
 		return nil, ErrProjectStopping
 	}
 	parentJob := e.jobs[parent.ID]
+	if parentJob != nil && parentJob.planning > 0 {
+		return nil, store.ErrPlanRevision
+	}
 	if parentJob != nil && parentJob.ctx.Err() != nil {
 		return nil, parentJob.ctx.Err()
 	}
@@ -357,6 +462,41 @@ func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assigned
 	children, err := e.store.ListSubtasks(ctx, parent.ID)
 	if err != nil {
 		return nil, err
+	}
+	// Assessed singles already use their persisted receipt above. For ordinary
+	// singles only coalesce identical, still-live requests under this parent.
+	if assessment == nil && emp.ID == assignedBotID && parent.Mode == core.ModeLeader && parent.Loop == nil {
+		var planned map[string]bool
+		for i := range children {
+			c := &children[i]
+			if c.AssignedEmployeeID != emp.ID || c.Title != title || c.Description != description || c.Kind != "" || store.Terminal(c.Status) || takeoverStopped(c.Control) {
+				continue
+			}
+			if c.ReadOnly != readOnly || !slices.Equal(c.DependencyTaskIDs, dependencyTaskIDs) || e.jobs[c.ID] == nil || e.jobs[c.ID].ctx.Err() != nil {
+				continue
+			}
+			if c.InputHandoff != nil || upstreamHandoff != nil {
+				// Compare the actual snapshots, not just the source task IDs.
+				want, wantErr := json.Marshal(upstreamHandoff)
+				got, gotErr := json.Marshal(c.InputHandoff)
+				if wantErr != nil || gotErr != nil || !slices.Equal(want, got) {
+					continue
+				}
+			}
+			if planned == nil {
+				nodes, err := e.planNodes(ctx, parent.ID)
+				if err != nil {
+					return nil, err
+				}
+				planned = make(map[string]bool, len(nodes))
+				for _, n := range nodes {
+					planned[n.TaskID] = true
+				}
+			}
+			if !planned[c.ID] {
+				return e.store.GetTask(ctx, c.ID)
+			}
+		}
 	}
 	if len(children) >= 32 {
 		return nil, errors.New("task delegation budget exceeded (32 children)")
@@ -410,7 +550,14 @@ func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assigned
 		childContext = parentJob.ctx
 	}
 	j := e.newJobLocked(acpChildContext(childContext, child, target.allowACP), child)
+	j.submittedAt = submittedAt
 	j.admitted = emp
+	if parentJob != nil && parentJob.approved {
+		j.barrier = parentJob.barrier
+		if !emp.IsACPEmployee() {
+			j.timings = &phaseClock{}
+		}
+	}
 	if parentJob != nil {
 		select {
 		case parentJob.yield <- struct{}{}:
@@ -424,6 +571,7 @@ func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assigned
 
 // ExecuteTask registers an existing pending task in the same dispatch fence as SubmitTask.
 func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
+	submittedAt := time.Now()
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -441,6 +589,10 @@ func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
 	if t == nil {
 		e.mu.Unlock()
 		return fmt.Errorf("task %s not found", id)
+	}
+	if drafts, err := e.store.Drafts(ctx, id); err != nil || len(drafts) > 0 {
+		e.mu.Unlock()
+		return store.ErrPlanRevision
 	}
 	if e.chatCompactingLocked(t) {
 		e.mu.Unlock()
@@ -463,6 +615,7 @@ func (e *Engine) ExecuteTask(ctx context.Context, id string) error {
 		return err
 	}
 	j := e.newJobLocked(ctx, t)
+	j.submittedAt = submittedAt
 	j.admitted = emp
 	e.mu.Unlock()
 	e.run(j)
@@ -680,6 +833,9 @@ func (e *Engine) Close(ctx context.Context) error {
 			compactions = append(compactions, c)
 		}
 		go func() {
+			if e.execution.done != nil {
+				<-e.execution.done
+			}
 			<-e.loopDone // no scheduler may touch SQLite after it closes
 			err := e.drain(context.Background(), jobs)
 			for _, c := range compactions {
@@ -774,13 +930,27 @@ func (e *Engine) UnsubscribeEvents(ch chan core.Event) {
 // It grants no runtime capability; permission authority remains in the broker.
 func (e *Engine) RecordHostEvent(ctx context.Context, taskID, runID, kind, payload string) error {
 	if kind == "model_observation" {
-		e.cacheWindows.observe(runID, payload, time.Now())
-		e.prefixStagger.observeRun(runID)
+		o := parseCacheObservation(payload)
+		e.prefixStagger.observeFirst(runID, o)
+		e.cacheWindows.observe(runID, o, time.Now())
 	}
 	return e.emit(ctx, taskID, runID, kind, payload)
 }
 func (e *Engine) emit(ctx context.Context, taskID, runID, kind, payload string) error {
-	ev, err := e.store.RecordEvent(ctx, taskID, runID, kind, payload)
+	f := e.eventFence(runID)
+	if f != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.flush != nil {
+			if err := f.flush(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	ev, err := e.store.RecordEvent(e.performance.writes.Context(ctx), taskID, runID, kind, payload)
+	if f != nil && kind == "text_delta" {
+		f.textCommitted(payload, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -793,10 +963,52 @@ func decodeArgs(raw json.RawMessage, v any) error {
 	if len(raw) > 32*1024 {
 		return errors.New("tool arguments exceed 32KB")
 	}
+	return decodeToolObject(raw, v)
+}
+func decodeToolObject(raw json.RawMessage, v any) error {
 	if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
 		return errors.New("tool arguments must be an object")
 	}
 	d := json.NewDecoder(strings.NewReader(string(raw)))
 	d.DisallowUnknownFields()
 	return d.Decode(v)
+}
+
+// Subscribe before reading state. A buffered signal covers mutations during
+// the read; each consumer must recheck its predicate after receiving it.
+func (e *Engine) watchTasksLocked(ids ...string) (<-chan struct{}, func()) {
+	if e.taskWaiters == nil {
+		e.taskWaiters = make(map[string]map[chan struct{}]struct{})
+	}
+	ch := make(chan struct{}, 1)
+	ids = slices.Clone(ids)
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if e.taskWaiters[id] == nil {
+			e.taskWaiters[id] = make(map[chan struct{}]struct{})
+		}
+		e.taskWaiters[id][ch] = struct{}{}
+	}
+	return ch, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, id := range ids {
+			delete(e.taskWaiters[id], ch)
+			if len(e.taskWaiters[id]) == 0 {
+				delete(e.taskWaiters, id)
+			}
+		}
+	}
+}
+func (e *Engine) notifyTaskLocked(ids ...string) {
+	for _, id := range ids {
+		for ch := range e.taskWaiters[id] {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+	}
 }

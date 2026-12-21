@@ -172,6 +172,11 @@ test('collapsed turn and per-Bot rows show only measured response speed, indepen
   const g=group(),card=f.ui.card(g);await tick();
   assert.match(card.children[0].textContent,/237 Tokens · Cache 86% · 25 tok\/s \(partial\)$/);
   const table=tableOf(card),rows=table.children[1].children;
+  const metrics=card.children[0].children[1].children;
+  assert.deepEqual(metrics.map(cell=>cell.className),['usage-metric is-tokens','usage-metric is-cache','usage-metric is-speed']);
+  assert.match(metrics[2].title,/Measured 2 requests/);
+  f.ui.card(g);assert.equal(tableOf(card),table,'a streaming sibling does not rebuild the settled table');
+  f.ui.o.name=()=> 'Updated Bot'; f.ui.card(g); assert.match(card.textContent,/Updated Bot/);
   assert.equal(rows[0].children.at(-1).textContent,'25 tok/s');assert.equal(rows[1].children.at(-1).textContent,'');assert.equal(rows[1].children.at(-1).title||'','');
   assert.doesNotMatch(card.textContent,/Measured .* requests/);
   assert.match(rows[0].children.at(-1).title,/Measured 2 requests: 100 output tokens \/ 4,000 ms/);

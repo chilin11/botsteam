@@ -30,17 +30,23 @@ func (r delegationRoutes) available(emp *core.Employee, a *WorkAssessment) error
 }
 
 func (r delegationRoutes) availableFor(emp *core.Employee, a *WorkAssessment, readOnly bool) error {
+	if err := r.baseRoute(emp); err != nil {
+		return err
+	}
+	return r.nodeTools(emp, a, readOnly)
+}
+func (r delegationRoutes) baseRoute(emp *core.Employee) error {
 	if err := store.CheckDispatchEmployee(emp); err != nil {
 		return err
 	}
+	if emp.IsACPEmployee() && (!r.acp || emp.IsCoordinator() || r.remote && !remoteACPProfile(emp)) {
+		return core.ErrACPSolo
+	}
+	return nil
+}
+func (r delegationRoutes) nodeTools(emp *core.Employee, a *WorkAssessment, readOnly bool) error {
 	if emp.IsACPEmployee() {
-		if !r.acp || emp.IsCoordinator() {
-			return core.ErrACPSolo
-		}
 		if r.remote {
-			if !remoteACPProfile(emp) {
-				return core.ErrACPSolo
-			}
 			if readOnly && !core.AllowsToolCapability(emp.ToolCapabilities, "files") {
 				return fmt.Errorf("%s lacks required SSH MCP tool group \"files\" for a read_only task; check team_list before assigning", emp.Name)
 			}
@@ -82,22 +88,48 @@ func (e *Engine) delegationEmployeeFor(ctx context.Context, parent *core.Task, j
 	if err != nil {
 		return nil, err
 	}
+	if emp.IsACPEmployee() || core.IsACPProvider(emp.FallbackProviderID) {
+		if ref, err := e.store.TaskExecution(ctx, parent.ID); err == nil && ref.BindingID != "" {
+			return nil, store.ErrIsolationACP
+		}
+	}
 	r := e.routesFor(ctx, parent, p)
 	if workflow || j == nil || j.ctx.Err() != nil {
 		r = delegationRoutes{}
 	} else {
 		r.acp = r.acp && scopeOf(j.ctx).leads(parent)
 	}
-	// Never substitute another Bot: a model failure is handled by this same
-	// Bot's own fallback model at run time (model_fallback.go).
-	if err := r.availableFor(emp, a, readOnly); err != nil {
+	route, err := r.memberRoute(emp)
+	if err != nil {
 		return nil, err
 	}
-	allowACP := emp.IsACPEmployee()
-	if !allowACP && emp.HasFallbackModel() && core.IsACPProvider(emp.FallbackProviderID) {
+	return route.target(a, readOnly)
+}
+
+// Only provider eligibility is shared. The primary and backup tool grants belong to one node.
+type memberRoute struct {
+	routes         delegationRoutes
+	member, backup *core.Employee
+}
+
+func (r delegationRoutes) memberRoute(emp *core.Employee) (memberRoute, error) {
+	if err := r.baseRoute(emp); err != nil {
+		return memberRoute{}, err
+	}
+	route := memberRoute{routes: r, member: emp}
+	if !emp.IsACPEmployee() && emp.HasFallbackModel() && core.IsACPProvider(emp.FallbackProviderID) {
 		backup := *emp
 		backup.ProviderID, backup.ModelID = emp.FallbackProviderID, emp.FallbackModelID
-		allowACP = r.availableFor(&backup, a, readOnly) == nil
+		if r.baseRoute(&backup) == nil {
+			route.backup = &backup
+		}
 	}
-	return &delegationTarget{Employee: emp, allowACP: allowACP}, nil
+	return route, nil
+}
+func (m memberRoute) target(a *WorkAssessment, readOnly bool) (*delegationTarget, error) {
+	if err := m.routes.nodeTools(m.member, a, readOnly); err != nil {
+		return nil, err
+	}
+	allowACP := m.member.IsACPEmployee() || m.backup != nil && m.routes.nodeTools(m.backup, a, readOnly) == nil
+	return &delegationTarget{Employee: m.member, allowACP: allowACP}, nil
 }

@@ -19,6 +19,7 @@ if (process.isMainFrame) {
     openWebExternal: { postMessage: value => ipcRenderer.invoke('botsteam:open-web-external', value) },
     fileLinkMenu: { postMessage: value => ipcRenderer.invoke('botsteam:file-link-menu', value) },
     fileAction: { postMessage: value => ipcRenderer.invoke('botsteam:file-action', value) },
+    quickEntry: { postMessage: value => ipcRenderer.invoke('botsteam:quick-entry', value) },
   } });
   // Windows: a renderer-native confirm()/alert() leaves the page blurred after it closes
   // (document.hasFocus() false while the window and webContents stay focused), so the
@@ -44,6 +45,25 @@ if (process.isMainFrame) {
     contextBridge.executeInMainWorld({
       func: detail => window.dispatchEvent(new CustomEvent('botsteam-browser-state', { detail })),
       args: [state],
+    });
+  });
+  // One terminal element-picker result per request. Only the known fields cross,
+  // rebuilt as plain data; the sample is bounded and re-validated by the page.
+  const pickID = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+  ipcRenderer.on('botsteam:browser-pick', (_event, value) => {
+    if (!value || !pickID(value.scope) || !pickID(value.request_id) || !['picked', 'cancelled', 'error'].includes(value.status)) return;
+    const detail = { scope: value.scope, request_id: value.request_id, status: value.status,
+      host_epoch: typeof value.host_epoch === 'string' && /^[a-f0-9]{1,64}$/.test(value.host_epoch) ? value.host_epoch : '',
+      reason: typeof value.reason === 'string' && /^[a-z_]{1,32}$/.test(value.reason) ? value.reason : '' };
+    if (value.status === 'picked') {
+      let json = '';
+      try { json = JSON.stringify(value.sample) || ''; } catch { /* rejected below */ }
+      if (json[0] === '{' && new TextEncoder().encode(json).length <= 2048) detail.sample = JSON.parse(json);
+      else { detail.status = 'error'; detail.reason = 'too_large'; }
+    }
+    contextBridge.executeInMainWorld({
+      func: detail => window.dispatchEvent(new CustomEvent('botsteam-browser-pick', { detail })),
+      args: [detail],
     });
   });
   ipcRenderer.on('botsteam:download-state', (_event, state) => {
@@ -73,7 +93,7 @@ if (process.isMainFrame) {
       args: [{ foreground: value?.foreground === true, recent_input: value?.recent_input === true, supported: value?.supported === true }],
     });
   });
-  const commands = new Set(['new-conversation', 'open-project', 'settings', 'search', 'toggle-sidebar', 'toggle-workbench', 'stop']);
+  const commands = new Set(['new-conversation', 'open-project', 'settings', 'quick-jump', 'search', 'next-attention', 'toggle-sidebar', 'toggle-workbench', 'stop', 'focus-composer']);
   ipcRenderer.on('botsteam:command', (_event, name) => {
     if (!commands.has(name)) return;
     contextBridge.executeInMainWorld({

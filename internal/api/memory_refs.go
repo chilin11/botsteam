@@ -14,7 +14,7 @@ func (s *Server) handleResolveMemories(w http.ResponseWriter, r *http.Request) {
 		Refs      []store.MemoryRef `json:"refs"`
 	}
 	if decode(r, &in) != nil {
-		writeError(w, 400, "invalid memory references")
+		invalidMemoryRequest(w, "refs", "invalid memory references")
 		return
 	}
 	items, err := s.store.ResolveMemories(r.Context(), in.ProjectID, in.TaskID, in.Refs)
@@ -22,13 +22,15 @@ func (s *Server) handleResolveMemories(w http.ResponseWriter, r *http.Request) {
 		memoryWriteError(w, err)
 		return
 	}
+	// Do not enrich from live management records: the Store has already
+	// applied the historical disclosure ceiling for each revision.
 	writeJSON(w, 200, map[string]any{"items": items})
 }
 func (s *Server) handleMemoryFeedback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var in store.MemoryFeedback
 	if decode(r, &in) != nil {
-		writeError(w, 400, "invalid memory feedback")
+		invalidMemoryRequest(w, "", "invalid memory feedback")
 		return
 	}
 	result, err := s.store.FeedbackMemory(r.Context(), r.PathValue("id"), in)

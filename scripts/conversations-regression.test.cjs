@@ -134,3 +134,52 @@ test('late foreground snapshot cannot undo an acknowledged local model change',a
   assert.equal(f.c.current().model_revision,2);
   assert.equal(f.c.modelSelection('leader').model_id,'local-choice');
 });
+
+// 「项目」 rail status words come from the shared Recent read (o.status); waiting and failed
+// chats stay visible beyond the first five; unknown is said, never idle.
+class Rail{constructor(){this.children=[];this.listeners={};this.attributes={};this.dataset={};this.className='';this.title='';this.hidden=false;this._t='';}
+  set textContent(v){this._t=String(v);this.children=[];}get textContent(){return this._t+this.children.map(c=>c.textContent).join('');}
+  appendChild(e){this.children.push(e);return e;}append(...e){this.children.push(...e);}replaceChildren(...e){this.children=[...e];this._t='';}
+  setAttribute(k,v){this.attributes[k]=v;}addEventListener(k,f){this.listeners[k]=f;}focus(){}select(){}
+  all(){return this.children.flatMap(c=>[c,...(c.all?.()||[])]);}byClass(cls){return this.all().filter(c=>String(c.className).split(' ').includes(cls));}}
+function railFixture(statuses){
+  const context={window:{},document:{createElement:()=>new Rail()},localStorage:{getItem:()=>null,setItem(){}},setTimeout(){}};vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/conversations.js'),'utf8'),context);
+  const c=new context.window.BotsTeamConversations({api:async()=>({ok:true,json:async()=>[]}),project:()=>({id:'A'}),language:()=>'zh',icon(){},notice(){},onSelect(){},rerender(){},status:item=>statuses[item.id]||null});
+  c.scope='A';c.list=Array.from({length:9},(_,i)=>({id:`c${i}`,project_id:'A',title:`Chat ${i}`,turn_count:1}));c.selected='c0';
+  return c;
+}
+const label=(state,text)=>({state,label:text});
+test('project rail shows waiting/failed/unknown words and pins them however far down',()=>{
+  const statuses={c1:label('running','运行中'),c2:label('idle','空闲'),c7:label('needs_attention','等你授权'),c8:label('failed','失败')};
+  const c=railFixture(statuses),container=new Rail();c.render(container);
+  const rows=container.byClass('conversation-row');
+  assert.deepEqual(rows.map(r=>r.dataset.conversationId),['c0','c1','c2','c3','c4','c7','c8'],'the 8th–9th chats stay visible; c5 and c6 fold');
+  assert.deepEqual(container.byClass('conversation-status').map(n=>[n.className,n.textContent]),[['conversation-status is-attention','等你授权'],['conversation-status is-failed','失败']],'waiting and outcome statuses stay independent of the live badge');
+  assert.equal(rows.find(r=>r.dataset.conversationId==='c7').dataset.status,'needs_attention');assert.match(rows.find(r=>r.dataset.conversationId==='c8').children[0].title,/Chat 8 · 失败/);
+  assert.match(container.byClass('conversation-more')[0].textContent,/再显示 2 个对话/);
+  // A status change rebuilds; an unchanged poll keeps the same DOM.
+  const before=container.children[1];c.render(container);assert.equal(container.children[1],before,'unchanged status keeps the rail');
+  statuses.c3=label('unknown','状态未知');c.render(container);assert.notEqual(container.children[1],before,'status is part of the rail signature');
+  assert.equal(container.byClass('conversation-status').find(n=>n.textContent==='状态未知').className,'conversation-status is-unknown');
+  statuses.c5=label('needs_attention','等你回答');statuses.c6=label('failed','失败');c.render(container);
+  assert.equal(container.byClass('conversation-more').length,0,'nothing left to fold');
+});
+test('older running chats stay visible and counted, but not cleanup or waiting rows',()=>{
+  const states={c8:label('running','运行中'),c7:label('needs_attention','等你授权'),c6:label('running','运行中')};
+  const c=railFixture(states),container=new Rail();
+  c.render(container,new Set(['c5','c7']),new Set(['c6']));
+  assert.deepEqual(container.byClass('is-running').map(row=>row.dataset.conversationId),['c5','c8']);
+  assert.equal(container.byClass('conversation-live-count')[0].textContent,'2 个运行中');
+  assert.deepEqual(container.byClass('conversation-live').map(n=>n.textContent),['运行中','运行中']);
+  assert.equal(container.byClass('conversation-status')[0].textContent,'等你授权');
+  states.c8=label('idle','空闲');states.c6=label('idle','空闲');c.render(container);
+  assert.equal(container.byClass('conversation-live-count').length,0);
+  assert.equal(container.byClass('is-running').length,0);
+});
+test('status words never replace the active/cleanup delete guards',()=>{
+  const c=railFixture({c0:label('failed','失败'),c1:label('failed','失败')});
+  c.list[0].active_count=1;const row=c.row(c.list[0],false,true);
+  assert.match(row.className,/is-cleanup/);assert.equal(row.children.at(-1).disabled,true,'delete stays blocked while unsettled');assert.equal(row.children.at(-2).disabled,true,'archive too');
+  const settled=c.row(c.list[1],false,false);assert.equal(settled.children.at(-1).disabled,false,'a settled status alone does not block deletion');
+  const plain=railFixture({}).row({id:'x',project_id:'A',title:'X'},false);assert.equal(plain.dataset.status,undefined,'no status source, no label');
+});

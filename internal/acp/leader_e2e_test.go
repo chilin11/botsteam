@@ -45,6 +45,7 @@ func testACPLeaderMemberOutcome(t *testing.T, outcome core.TaskStatus, review bo
 	gate := filepath.Join(dir, "release-member")
 	defer os.WriteFile(gate, nil, 0600)
 	var upstreamRequests atomic.Int32
+	preparing, proceed := make(chan struct{}), make(chan struct{})
 	var piPath, extension, agentDir, bridgeURL string
 	if outcome == core.TaskFailed {
 		piPath, _ = filepath.Abs("../../resources/pi-engine/pi")
@@ -124,6 +125,14 @@ func testACPLeaderMemberOutcome(t *testing.T, outcome core.TaskStatus, review bo
 	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, SessionDir: filepath.Join(dir, "sessions"), MaxConcurrentRuns: 1, ACPTransport: m.Factory,
 		PrepareRun: func(ctx context.Context, task *core.Task, p *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 			if emp.ProviderID == "gateway-fixture" {
+				// Steer the parked Leader before Pi becomes a live fanout recipient.
+				// A queued Pi follow-up would be a second prompt, not a 429 retry.
+				close(preparing)
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+					return engine.RunSetup{}, ctx.Err()
+				}
 				return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridgeURL, "BOTSTEAM_RUN_TOKEN": "fixture-run", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_USE_BEDROCK": "", "CLAUDE_CODE_USE_VERTEX": ""}}, nil
 			}
 			return srv.PrepareLocalACPRun(ctx, task, p, emp, runID)
@@ -160,6 +169,14 @@ func testACPLeaderMemberOutcome(t *testing.T, outcome core.TaskStatus, review bo
 		return nil
 	}
 	parked := wait("member takes the only slot", func(t *core.Task) bool {
+		if outcome == core.TaskFailed {
+			select {
+			case <-preparing:
+				return t.Phase == "waiting_children"
+			default:
+				return false
+			}
+		}
 		_, err := os.Stat(filepath.Join(dir, "member-started"))
 		return err == nil && t.Phase == "waiting_children"
 	})
@@ -170,6 +187,13 @@ func testACPLeaderMemberOutcome(t *testing.T, outcome core.TaskStatus, review bo
 	receipt, err := eng.SteerTask(ctx, root.ID, engine.SteerRequest{ExpectedRunID: parked.RunID, Message: supplement})
 	if err != nil || receipt == nil || receipt.Status != "queued" {
 		t.Fatalf("steer while parked: %+v, %v", receipt, err)
+	}
+	if outcome == core.TaskFailed {
+		close(proceed)
+		wait("Pi worker reaches provider", func(t *core.Task) bool {
+			_, err := os.Stat(filepath.Join(dir, "member-started"))
+			return err == nil && t.Phase == "waiting_children"
+		})
 	}
 	if outcome == core.TaskCancelled {
 		children, err := db.ListSubtasks(ctx, root.ID)

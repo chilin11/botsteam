@@ -50,3 +50,11 @@ func (s *Store) TaskRunModels(ctx context.Context, taskID string) ([]string, err
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) PiLeaderReentry(ctx context.Context, taskID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var reentry bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE parent_id=?) OR EXISTS(SELECT 1 FROM runs WHERE task_id=? AND status='aborted')`, taskID, taskID).Scan(&reentry)
+	return reentry, err
+}

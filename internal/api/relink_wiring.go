@@ -48,7 +48,10 @@ func (s *Server) localPlaceholderExternalEmpty(_ context.Context, p core.Project
 func (s *Server) serveWorkbench(w http.ResponseWriter, r *http.Request) {
 	mutating := r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS"
 	relink := r.Method == "PATCH" && strings.HasPrefix(r.URL.Path, "/api/projects/") && strings.HasSuffix(r.URL.Path, "/path") && strings.Count(r.URL.Path, "/") == 4
-	if mutating && !relink && strings.HasPrefix(r.URL.Path, "/api/") {
+	restore := r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/api/tasks/") && (strings.HasSuffix(r.URL.Path, "/restore") || strings.HasSuffix(r.URL.Path, "/restore/undo"))
+	reconcile := r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/api/restore-operations/") && strings.HasSuffix(r.URL.Path, "/reconcile")
+	workspace := r.Method == "POST" && (strings.HasPrefix(r.URL.Path, "/api/conversations/") && strings.Contains(r.URL.Path, "/workspace/") || strings.HasPrefix(r.URL.Path, "/api/workspace-operations/") && strings.HasSuffix(r.URL.Path, "/reconcile"))
+	if mutating && !workspace && !relink && !restore && !reconcile && strings.HasPrefix(r.URL.Path, "/api/") {
 		release, ok := s.publications.BeginProjectPublication(w)
 		if !ok {
 			return

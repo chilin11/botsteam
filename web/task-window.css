@@ -1,0 +1,9 @@
+/* Bounded history: "load earlier" at the top of the timeline and "load this stretch"
+   between loaded ranges. Same pill as .history-gap-banner (review-comments.css). */
+.task-window-banner { width: fit-content; max-width: calc(100% - 24px); }
+.task-window-banner.is-earlier { margin-top: 4px; }
+.task-window-banner .text-btn { font-size: 12px; }
+.task-window-banner .text-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.task-window-banner[data-status="loading"] { border-style: solid; }
+.task-window-banner[data-status="error"] { color: var(--text-main); }
+#chat-timeline[aria-busy="true"] .task-window-banner.is-earlier { cursor: progress; }

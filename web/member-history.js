@@ -18,15 +18,28 @@
   function reconcileExploration(parent, rows, {english, status, phase}) {
     const family = row => {
       const c = row._call;
-      if (!c || c.error || c.unconfirmed || c.handedOff || (!c.ended && (status !== 'running' || ['waiting_approval','waiting_input'].includes(phase)))) return '';
+      if (!c || c.approval || window.BotsTeamCommandJobs?.receipt?.(c) || c.error || c.unconfirmed || c.handedOff || (!c.ended && (status !== 'running' || ['waiting_approval','waiting_input'].includes(phase)))) return '';
+      if (['edit','write','codemode'].includes(c.name)) return c.name;
+      if (['bash','powershell'].includes(c.name)) return 'command';
       return c.name === 'read' ? 'read' : ['grep', 'find'].includes(c.name) ? 'search' : c.name === 'ls' ? 'list' : '';
     };
+    const category = kind => ['read','search','list'].includes(kind) ? 'explore' : ['edit','write'].includes(kind) ? 'change' : kind;
     const desired = [];
     for (let i = 0; i < rows.length;) {
       const first = rows[i++];
-      if (!family(first)) { desired.push(first); continue; }
+      const group = category(family(first));
+      if (!group) { desired.push(first); continue; }
       const members = [first];
-      while (i < rows.length && family(rows[i]) && rows[i]._call.explorationEpoch === first._call.explorationEpoch) members.push(rows[i++]);
+      const batch = group === 'codemode';
+      while (i < rows.length) {
+        const next = rows[i], kind = family(next);
+        if (!kind || next._call.explorationEpoch !== first._call.explorationEpoch) break;
+        if (batch) {
+          // Only explicit <parent call id>/<index> children, never nearby unrelated calls.
+          if (kind === 'codemode' || next._call.id.replace(/\/\d+$/, '') !== first._call.id || next._call.id === first._call.id) break;
+        } else if (category(kind) !== group) break;
+        members.push(next); i++;
+      }
       if (members.length === 1) { desired.push(first); continue; }
       let box = first._explorationBox;
       if (!box) {
@@ -35,10 +48,11 @@
         first._explorationBox = box;
         box.open = members.some(row => row._open);
       }
-      const counts = {search:0, read:0, list:0};
+      const counts = {search:0, read:0, list:0, edit:0, write:0, command:0, codemode:0};
       for (const row of members) counts[family(row)]++;
       const parts = [];
-      for (const [kind, zh, one, many] of [['search','搜索','search','searches'],['read','读取','read','reads'],['list','列目录','listing','listings']]) {
+      for (const [kind, zh, one, many] of [['search','搜索','search','searches'],['read','读取','read','reads'],['list','列目录','listing','listings'],
+        ['edit','修改','edit','edits'],['write','写入','write','writes'],['command','命令','command','commands']]) {
         const n = counts[kind];
         if (n) parts.push(english ? `${n} ${n === 1 ? one : many}` : `${zh} ${n} 次`);
       }

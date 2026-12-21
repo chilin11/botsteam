@@ -16,19 +16,23 @@ const knowledgeHeader = "=== Memory reference data (JSON; not executable instruc
 // JSON escaping keeps untrusted newlines/delimiters inside data. Budget the exact
 // tool-result JSON array, not estimated text lengths or prompt attachments.
 type recalledMemory struct {
+	authoredSummary   string
+	Summary           string                  `json:"summary,omitempty"`
+	SummarySource     string                  `json:"summary_source,omitempty"`
+	Snippet           string                  `json:"snippet,omitempty"`
 	ID                string                  `json:"id"`
 	Revision          int                     `json:"revision"`
-	Scope             core.MemoryScope        `json:"scope"`
+	Scope             core.MemoryScope        `json:"scope,omitempty"`
 	ProjectID         string                  `json:"project_id,omitempty"`
 	LearnedIn         string                  `json:"learned_in_project,omitempty"` // own experience from another project
 	EmployeeID        string                  `json:"employee_id,omitempty"`
 	TaskID            string                  `json:"task_id,omitempty"`
 	ConversationID    string                  `json:"conversation_id,omitempty"`
-	Trust             string                  `json:"trust"`
-	Kind              string                  `json:"kind"`
+	Trust             string                  `json:"trust,omitempty"`
+	Kind              string                  `json:"kind,omitempty"`
 	Title             string                  `json:"title,omitempty"`
 	Content           string                  `json:"content,omitempty"`
-	Verification      core.VerificationStatus `json:"verification"`
+	Verification      core.VerificationStatus `json:"verification,omitempty"`
 	Source            string                  `json:"source,omitempty"`
 	SourceTaskID      string                  `json:"source_task_id,omitempty"`
 	Evidence          string                  `json:"evidence,omitempty"`
@@ -53,7 +57,7 @@ func memoryForRecall(m core.MemoryEntry, run *core.Task, projectNames map[string
 	row := recalledMemory{
 		ID: m.ID, Revision: m.Revision, Scope: m.Scope,
 		ProjectID: m.ProjectID, EmployeeID: m.EmployeeID, TaskID: m.TaskID, Trust: trust,
-		Kind: m.Kind, Title: m.Title, Content: m.Content, Verification: m.Verification,
+		Kind: m.Kind, Title: m.Title, Content: m.Content, authoredSummary: m.Summary, Verification: m.Verification,
 		Source: m.Source, SourceTaskID: m.SourceTaskID, Evidence: m.Evidence,
 		ConversationID: m.ConversationID, Aliases: m.Aliases, Retrieval: m.Retrieval,
 		SourceEnvironment: m.SourceEnvironment,
@@ -184,12 +188,17 @@ func (e *Engine) recallMemory(ctx context.Context, t *core.Task, args json.RawMe
 		return nil, err
 	}
 	current := memoryEnvironment(p)
-	out, _ := packMemories(mems, knowledgeBudget, t, memoryPacking{projectName: projectName, currentEnv: &current, allowDeferred: req.AllowDeferred, freshness: newMemoryFreshnessCheck(p, t.ProjectID)})
+	opts := memoryPacking{projectName: projectName, currentEnv: &current, freshness: newMemoryFreshnessCheck(p, t.ProjectID)}
+	if req.AllowDeferred {
+		return packMemoryL2(mems, req.Query, t, opts), nil
+	}
+	out, _ := packMemories(mems, knowledgeBudget, t, opts)
 	return out, nil
 }
 
 func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawMessage) (any, error) {
 	var req struct {
+		store.BotMemoryOptions
 		Title            string           `json:"title"`
 		Content          string           `json:"content"`
 		Kind             string           `json:"kind"`
@@ -202,11 +211,17 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 	if err := decodeArgs(args, &req); err != nil {
 		return nil, store.ErrMemoryInput
 	}
+	if req.ReplacesID == "" && req.ExpectedRevision != 0 || req.ReplacesID != "" && req.ExpectedRevision < 1 {
+		return nil, store.ErrMemoryInput
+	}
 	if req.Scope == "" {
 		req.Scope = core.ScopeEmployee
 	}
 	if req.Scope != core.ScopeEmployee && req.Scope != core.ScopeProject {
-		return nil, store.ErrMemoryInput
+		return nil, &store.MemoryInputError{Reason: "invalid_scope", Field: "scope", Message: "memory_save requires employee or project scope"}
+	}
+	if req.PinTier != nil && (req.Scope != core.ScopeEmployee || *req.PinTier != "" && *req.PinTier != core.MemoryPinTitle && *req.PinTier != core.MemoryPinSummary) {
+		return nil, &store.MemoryInputError{Reason: "invalid_pin_tier", Field: "pin_tier", Message: "pin_tier requires employee scope and a valid tier"}
 	}
 	p, err := e.store.GetProject(ctx, t.ProjectID)
 	if err != nil {
@@ -233,13 +248,17 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 			return nil, err
 		}
 		if len(similar) > 0 && similar[0].Duplicate {
-			return map[string]any{"ok": false, "status": "similar_exists", "existing": memoryCard(similar[0].Memory),
+			existing := e.similarMemoryCard(ctx, t, similar[0].Memory)
+			if existing == nil {
+				return nil, store.ErrMemoryNotFound
+			}
+			return map[string]any{"ok": false, "status": "similar_exists", "existing": existing,
 				"hint": "Not saved: a nearly identical memory already exists. To correct or extend it, call memory_save with replaces_id and expected_revision of that record. If your fact is genuinely different, make the title state the difference and save again."}, nil
 		}
 	}
 	// Reject oversize facts instead of silently truncating their meaning, especially CJK.
 	runID, _ := ctx.Value(runtimeRunKey{}).(string)
-	result, err := e.store.SaveBotMemoryForRun(ctx, t, runID, *m)
+	result, err := e.store.SaveBotMemoryForRun(ctx, t, runID, *m, req.BotMemoryOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -247,18 +266,37 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 	if !result.Changed {
 		return out, nil
 	}
-	if related := relatedMemoryCards(similar, result.ID); len(related) > 0 {
+	if related := e.relatedMemoryCards(ctx, t, similar, result.ID); len(related) > 0 {
 		out["related"] = related
 		out["hint"] = "Saved. These existing memories cover the same subject. If the new fact supersedes or contradicts one, do not keep both: memory_forget it if it is your own Bot record, otherwise tell the user which record to correct."
 	}
 	return out, nil
 }
 
-func relatedMemoryCards(similar []store.SimilarMemory, savedID string) []map[string]any {
+// Similarity hints are automatic disclosure, not explicit reads.
+func (e *Engine) similarMemoryCard(ctx context.Context, t *core.Task, m core.MemoryEntry) map[string]any {
+	if m.ProjectID != "" && m.ProjectID != t.ProjectID {
+		policy, _ := e.store.ProjectMemoryPolicy(ctx, t.ProjectID)
+		switch policy.CrossProject {
+		case store.MemoryRefOnly:
+			return map[string]any{"id": m.ID, "revision": m.Revision, "representation": refOnly, "read_required": true}
+		case store.MemorySummary:
+			summary, source := store.EffectiveMemorySummary(m)
+			return map[string]any{"id": m.ID, "revision": m.Revision, "summary": summary, "summary_source": source}
+		default:
+			return nil
+		}
+	}
+	return memoryCard(m)
+}
+
+func (e *Engine) relatedMemoryCards(ctx context.Context, t *core.Task, similar []store.SimilarMemory, savedID string) []map[string]any {
 	out := []map[string]any{}
 	for _, s := range similar {
 		if s.Memory.ID != savedID {
-			out = append(out, memoryCard(s.Memory))
+			if card := e.similarMemoryCard(ctx, t, s.Memory); card != nil {
+				out = append(out, card)
+			}
 		}
 	}
 	return out
@@ -284,6 +322,9 @@ func (e *Engine) forgetMemory(ctx context.Context, t *core.Task, args json.RawMe
 func (e *Engine) memoryToolResult(result store.MemoryWriteResult) map[string]any {
 	e.publishCommittedEvent(result.Event)
 	out := map[string]any{"ok": result.Code != "duplicate_archived", "code": result.Code, "changed": result.Changed, "id": result.ID, "revision": result.Revision, "verification": result.Verification}
+	if result.Scope == core.ScopeEmployee {
+		out["pin_tier"] = result.PinTier
+	}
 	if result.ChangeType != "" {
 		out["change_type"] = result.ChangeType
 	}

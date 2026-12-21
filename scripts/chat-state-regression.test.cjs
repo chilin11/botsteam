@@ -55,3 +55,35 @@ test('invalid input history and unavailable persistence never block sending',()=
   }
   const f=fixture(),h=new f.InputHistory(f.local);f.local.setItem=()=>{throw Error('quota');};assert.doesNotThrow(()=>h.record('A','keep'));assert.equal(h.buckets.get('A')[0],'keep');
 });
+// A targeted draft is one record {text, target + lock, version}: kept or dropped whole.
+const steerTarget=(key,extra={})=>({scope:key,rootID:'root',taskID:'c-fe',runID:'fe-run',employeeID:'fe',memberName:'前端',ended:false,reason:'',...extra});
+const orphaned=d=>[...d.keys()].filter(key=>key.startsWith('T:')&&!d.target(key));
+test('at the size limit a targeted draft is never restored without its target, in either order',()=>{
+  for(const bigFirst of [true,false]){
+    const f=fixture(),d=new f.Drafts(f.local),key='T:project:one';
+    if(bigFirst)d.set('B:project:big','x'.repeat(130950));
+    d.set(key,'short targeted note');d.setTarget(key,steerTarget(key));
+    if(!bigFirst)d.set('B:project:big','x'.repeat(130950));
+    d.flush();
+    const raw=f.storage.get('botsteam_chat_drafts');assert.ok(raw.length<=128*1024,'the whole stored value fits the reader limit');
+    const back=new f.Drafts(f.local);
+    assert.deepEqual(orphaned(back),[],`no text without its target (${bigFirst?'big draft older':'big draft newer'})`);
+    if(bigFirst){assert.equal(back.get(key),'short targeted note');assert.equal(back.target(key).runID,'fe-run');assert.equal(back.target(key).reason,'restored');assert.ok(back.version(key)>0);assert.equal(back.has('B:project:big'),false,'the older record is dropped whole');}
+    else{assert.equal(back.get('B:project:big').length,130950);assert.equal(back.has(key),false);assert.equal(back.target(key),null,'the older targeted record is dropped whole');}
+    assert.equal(d.get('B:project:big').length,130950,'live drafts stay in memory');assert.ok(d.target(key));
+  }
+});
+test('more than 50 targeted drafts: only whole recent records come back, each with its target and lock',()=>{
+  const f=fixture(),d=new f.Drafts(f.local);
+  for(let i=0;i<60;i++){const key=`T:project:c${i}`;d.set(key,`note ${i}`);d.setTarget(key,steerTarget(key,{runID:`run-${i}`,...(i%2?{ended:true,reason:'ended'}:{})}));}
+  d.set('P:project:plain','plain draft');d.flush();
+  const saved=JSON.parse(f.storage.get('botsteam_chat_drafts'));assert.ok(saved.drafts.length<=50&&saved.targets.length<=50&&saved.versions.length<=50);
+  const back=new f.Drafts(f.local);
+  assert.deepEqual(orphaned(back),[]);
+  assert.equal(back.get('P:project:plain'),'plain draft','the newest record is kept');
+  for(let i=11;i<60;i++){const key=`T:project:c${i}`;assert.equal(back.get(key),`note ${i}`);assert.equal(back.target(key).runID,`run-${i}`);assert.equal(back.target(key).reason,i%2?'ended':'restored');}
+  for(let i=0;i<11;i++){assert.equal(back.has(`T:project:c${i}`),false);assert.equal(back.target(`T:project:c${i}`),null);}
+  // A record whose target cannot be read is not resurrected as a plain draft.
+  const g=fixture({botsteam_chat_drafts:JSON.stringify({version:1,drafts:[['T:project:x','orphan'],['P:project:y','plain']],targets:[['T:project:x',{rootID:'r'}]]})}),broken=new g.Drafts(g.local);
+  assert.equal(broken.has('T:project:x'),false);assert.equal(broken.get('P:project:y'),'plain');
+});

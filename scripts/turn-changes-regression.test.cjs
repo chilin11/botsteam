@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 class Element {
   constructor(tag='div') { this.tagName=tag;this.children=[];this.dataset={};this.listeners={};this.attributes={};this._text='';this.open=false;const classes=new Set();this.classList={add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x),toggle:(x,on)=>on?classes.add(x):classes.delete(x)}; }
-  set textContent(value) {this._text=String(value);this.children=[];}
+  set textContent(value) {this._text=String(value);for(const c of this.children)c.parentNode=null;this.children=[];}
   get textContent() {return this._text+this.children.map(c=>c.textContent).join('');}
-  appendChild(child) {this.children.push(child);return child;}
+  appendChild(child) {return this.insertBefore(child,null);}
+  insertBefore(child,before) {child.parentNode?.children.splice(child.parentNode.children.indexOf(child),1);const i=before?this.children.indexOf(before):-1;this.children.splice(i<0?this.children.length:i,0,child);child.parentNode=this;return child;}
+  remove() {if(this.parentNode){this.parentNode.children.splice(this.parentNode.children.indexOf(this),1);this.parentNode=null;}}
   append(...children) {children.forEach(c=>this.appendChild(c));}
-  replaceChildren(...children) {this._text='';this.children=[];this.append(...children);}
+  replaceChildren(...children) {this._text='';for(const c of this.children)c.parentNode=null;this.children=[];this.append(...children);}
   addEventListener(key,fn) {this.listeners[key]=fn;}
   setAttribute(key,value) {this.attributes[key]=value;}
 }
@@ -25,7 +27,7 @@ function fixture() {
   for(const file of ['dom.js','remote.js','file-actions.js','workbench.js','turn-changes.js','messages.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../web',file),'utf8'),context);
   const names={fe:'Frontend',be:'Backend',old:'Legacy'};
   const ui=new context.window.BotsTeamTurnChanges({api:url=>{requests.push(url);return api(url);},project:()=>project,language:()=>language,open:p=>opens.push(p),name:id=>names[id]});
-  return {ui,requests,opens,Projection:context.window.BotsTeamMessageProjection,setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;}};
+  return {ui,requests,opens,Footer:context.window.BotsTeamTurnChanges.footer,Projection:context.window.BotsTeamMessageProjection,setProject:p=>{project=p;},setLanguage:l=>{language=l;},setAPI:fn=>{api=fn;}};
 }
 const group=(statuses,id='root')=>({id,children:statuses.map((status,i)=>({id:`c${i+1}`,status,updated_at:`t${i}`}))});
 
@@ -93,4 +95,26 @@ test('team changes combine coordinator writes and member deliveries without dupl
   const rows=descendants(card).filter(el=>el.className==='turn-changes-row');
   assert.deepEqual(rows.map(row=>row.children[0].textContent),['src/a.js','leader-only.js','src/b.js','legacy.txt']);
   assert.match(rows[0].textContent,/View diff/);
+});
+
+test('footer and single-Bot chats render turn change cards directly without any pending-review badge',()=>{
+  const f=fixture(),p=new f.Projection(),task={id:'solo',project_id:'A',status:'completed',assigned_employee_id:'fe',created_at:'2025-01-01T00:00:00Z'};
+  p.ingest({id:0.5,task_id:'solo',run_id:'r',type:'run_starting',payload:'{}',created_at:task.created_at});
+  p.ingest({id:1,task_id:'solo',run_id:'r',type:'tool_execution_end',payload:JSON.stringify({toolName:'write',toolCallId:'w',args:{path:'a.txt'},isError:false}),created_at:task.created_at});
+  p.ingest({id:2,task_id:'solo',run_id:'r',type:'task_completed',payload:'{}',created_at:task.created_at});
+  const g=p.group(p.project([task]),[task])[0],card=f.ui.single(g);
+  assert.equal(card,f.ui.card(g));
+  assert.equal(card.children[0].children.some(el=>el.className==='turn-review-pending'),false);
+  assert.equal(f.ui.single(group(['running'],'busy')),null);
+  const footer=f.Footer(g,[card]);
+  assert.equal(footer.children[0].children.some(el=>el.className==='turn-review-pending'),false);
+  assert.equal(f.Footer(group(['running'],'none'),[null]),null);
+});
+
+test('app wiring: turn footer and single-Bot layout wire turn changes without review badge helpers',()=>{
+  const app=fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
+  assert.match(app,/conversationUI\.footer = \(group,latest\) => window\.BotsTeamTurnChanges\.footer\(group,\[[^\n]*\]\);/);
+  assert.match(app,/turnChangesUI\?\.single\(group\)/);
+  assert.match(app,/onStatus:\(\)=>\{renderConversationRail\(\);renderApprovalElsewhere\(\);\}/);
+  assert.doesNotMatch(app,/reviewBadge|turnNeedsReview|reviewStatusChanged|reviewRows/);
 });

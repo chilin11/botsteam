@@ -58,4 +58,11 @@
     <string name="loop_conversation_error">无法打开这个 Loop 会话，请检查连接并确认会话仍然存在。</string>
     <string name="copy_code">复制</string>
     <string name="copied">已复制</string>
+    <plurals name="earlier_turns">
+        <item quantity="other">更早还有 %1$d 轮 · 加载更早</item>
+    </plurals>
+    <plurals name="gap_turns">
+        <item quantity="other">中间还有 %1$d 轮未加载 · 加载此段</item>
+    </plurals>
+    <string name="plan_waiting">%1$s 的方案 · 等你确认</string>
 </resources>

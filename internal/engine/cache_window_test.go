@@ -41,10 +41,11 @@ func TestCacheWindowLearnsFromObservedGaps(t *testing.T) {
 	dir := t.TempDir()
 	c := newCacheWindows(dir)
 	c.expect("run-1", "p\x00m", now.Add(-30*time.Minute))
-	c.observe("run-1", `{"call":2,"tokens":{"input":10,"cacheRead":90000}}`, now) // not the first call
-	c.observe("run-1", `{"call":1,"tokens":{"input":800,"cacheRead":90000}}`, now)
-	c.observe("run-1", `{"call":1,"tokens":{"input":800,"cacheRead":90000}}`, now) // probe consumed once
-	c.observe("run-2", `{"call":1,"tokens":{"input":800,"cacheRead":90000}}`, now) // never expected
+	c.sent("run-1", now)
+	c.observe("run-1", parseCacheObservation(`{"settled":true,"call":2,"tokens":{"input":10,"cacheRead":90000}}`), now) // not the first call
+	c.observe("run-1", parseCacheObservation(`{"settled":true,"call":1,"tokens":{"input":800,"cacheRead":90000}}`), now)
+	c.observe("run-1", parseCacheObservation(`{"settled":true,"call":1,"tokens":{"input":800,"cacheRead":90000}}`), now) // probe consumed once
+	c.observe("run-2", parseCacheObservation(`{"settled":true,"call":1,"tokens":{"input":800,"cacheRead":90000}}`), now) // never expected
 	if got := newCacheWindows(dir).window("p\x00m", now); got < 29*time.Minute || got > 31*time.Minute {
 		t.Fatalf("learned window not persisted: %v", got)
 	}
@@ -68,7 +69,8 @@ func TestCacheWindowDistinguishesUnknownReadFromZero(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCacheWindows("")
 			c.expect("run", "key", now.Add(-time.Minute))
-			c.observe("run", `{"call":1,"tokens":`+tc.tokens+`}`, now)
+			c.sent("run", now)
+			c.observe("run", parseCacheObservation(`{"settled":true,"call":1,"tokens":`+tc.tokens+`}`), now)
 			if n, w := len(c.samples["key"]), c.window("key", now); n != tc.samples || w != tc.window {
 				t.Fatalf("samples=%d window=%s, want %d and %s", n, w, tc.samples, tc.window)
 			}

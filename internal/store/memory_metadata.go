@@ -13,13 +13,16 @@ import (
 )
 
 type MemoryMetadata struct {
-	ProjectID        string    `json:"project_id"`
-	ExpectedRevision int       `json:"expected_revision"`
-	Title            *string   `json:"title"`
-	Kind             *string   `json:"kind"`
-	Evidence         *string   `json:"evidence"`
-	Aliases          *[]string `json:"aliases"`
-	Confirm          bool      `json:"confirm"`
+	Summary          *string             `json:"summary,omitempty"`
+	SummaryConfirmed bool                `json:"summary_confirmed,omitempty"`
+	PinTier          *core.MemoryPinTier `json:"pin_tier,omitempty"`
+	ProjectID        string              `json:"project_id"`
+	ExpectedRevision int                 `json:"expected_revision"`
+	Title            *string             `json:"title"`
+	Kind             *string             `json:"kind"`
+	Evidence         *string             `json:"evidence"`
+	Aliases          *[]string           `json:"aliases"`
+	Confirm          bool                `json:"confirm"`
 }
 
 type ManagedMemoryInput struct {
@@ -63,9 +66,12 @@ func (s *Store) SaveManagedMemory(ctx context.Context, in ManagedMemoryInput) (M
 				return updateMetadataTx(ctx, tx, target, in.MemoryMetadata)
 			}
 		}
+		if err := validateTierRequest(in.Scope, in.PinTier, in.Confirm); err != nil {
+			return MemoryWriteResult{}, err
+		}
 		m := core.MemoryEntry{ProjectID: in.ProjectID, EmployeeID: in.EmployeeID, Scope: in.Scope, Content: in.Content, ReplacesID: in.ReplacesID, ExpectedRevision: in.ExpectedRevision, Source: "user", Verification: core.VerificationValidated}
 		applyMetadata(&m, in.MemoryMetadata)
-		return insertMemoryTx(ctx, tx, m, &MemoryEditor{Type: "user"})
+		return insertMemoryTx(ctx, tx, m, &MemoryEditor{Type: "user"}, BotMemoryOptions{Summary: in.Summary, PinTier: in.PinTier, SummaryConfirmed: in.SummaryConfirmed})
 	})
 }
 func (s *Store) UpdateMemoryMetadata(ctx context.Context, id string, in MemoryMetadata) (MemoryWriteResult, error) {
@@ -101,7 +107,16 @@ func updateMetadataTx(ctx context.Context, tx *sql.Tx, old *core.MemoryEntry, in
 	if inactiveMemory(old) {
 		return MemoryWriteResult{}, conflictTx(ctx, tx, old, "inactive")
 	}
+	if err := validateTierRequest(old.Scope, in.PinTier, in.Confirm); err != nil {
+		return MemoryWriteResult{}, err
+	}
 	m := *old
+	if in.Summary != nil {
+		m.Summary = *in.Summary
+	}
+	if in.PinTier != nil {
+		m.PinTier = *in.PinTier
+	}
 	applyMetadata(&m, in)
 	if in.Confirm {
 		m.Verification = core.VerificationValidated
@@ -110,7 +125,7 @@ func updateMetadataTx(ctx context.Context, tx *sql.Tx, old *core.MemoryEntry, in
 		return MemoryWriteResult{}, errors.Join(ErrMemoryInput, errors.New("confirm required for unverified core memory"))
 	}
 	if in.Aliases != nil {
-		aliases, err := normalizeMemoryAliases(m.Aliases)
+		aliases, err := normalizeWriteAliases(m.Aliases)
 		if err != nil {
 			return MemoryWriteResult{}, errors.Join(ErrMemoryInput, err)
 		}
@@ -123,6 +138,7 @@ func updateMetadataTx(ctx context.Context, tx *sql.Tx, old *core.MemoryEntry, in
 	if err := validateMemory(&checked); err != nil {
 		return MemoryWriteResult{}, errors.Join(ErrMemoryInput, err)
 	}
+	m.Summary = checked.Summary
 	if in.Title != nil {
 		m.Title = checked.Title
 	}
@@ -132,7 +148,7 @@ func updateMetadataTx(ctx context.Context, tx *sql.Tx, old *core.MemoryEntry, in
 	if in.Evidence != nil {
 		m.Evidence = strings.TrimSpace(*in.Evidence)
 	}
-	if m.Title == old.Title && m.Kind == old.Kind && m.Evidence == old.Evidence && m.Verification == old.Verification && slices.Equal(m.Aliases, old.Aliases) {
+	if m.Summary == old.Summary && m.PinTier == old.PinTier && m.Title == old.Title && m.Kind == old.Kind && m.Evidence == old.Evidence && m.Verification == old.Verification && slices.Equal(m.Aliases, old.Aliases) {
 		return memoryResult(*old, "", nil), nil
 	}
 	editor := &MemoryEditor{Type: "user"}
@@ -150,6 +166,9 @@ func updateMetadataTx(ctx context.Context, tx *sql.Tx, old *core.MemoryEntry, in
 // A metadata-only write does not scan unrelated bodies, change the original
 // source, or touch concurrent usage counters and the content key.
 func persistMetadataTx(ctx context.Context, tx *sql.Tx, m, old *core.MemoryEntry, editor *MemoryEditor) error {
+	if err := checkEmployeeCoreCapacityTx(ctx, tx, m, old); err != nil {
+		return err
+	}
 	if err := checkCoreCapacity(ctx, tx, m, old); err != nil {
 		if errors.Is(err, ErrCoreLimit) {
 			return conflictTx(ctx, tx, old, "core_limit")
@@ -162,7 +181,7 @@ func persistMetadataTx(ctx context.Context, tx *sql.Tx, m, old *core.MemoryEntry
 	}
 	m.Revision++
 	m.UpdatedAt = time.Now().UTC()
-	res, err := tx.ExecContext(ctx, `UPDATE memories SET title=?,kind=?,aliases_json=?,evidence=?,verification=?,search_text=?,revision=?,updated_at=? WHERE id=? AND project_id=? AND revision=?`, m.Title, m.Kind, string(aliases), m.Evidence, m.Verification, SearchText(m.Title, m.Content, m.Aliases...), m.Revision, m.UpdatedAt, m.ID, m.ProjectID, old.Revision)
+	res, err := tx.ExecContext(ctx, `UPDATE memories SET summary=?,pin_tier=?,title=?,kind=?,aliases_json=?,evidence=?,verification=?,search_text=?,revision=?,updated_at=? WHERE id=? AND project_id=? AND revision=?`, m.Summary, m.PinTier, m.Title, m.Kind, string(aliases), m.Evidence, m.Verification, SearchText(m.Title, m.Content, m.Aliases...), m.Revision, m.UpdatedAt, m.ID, m.ProjectID, old.Revision)
 	if err != nil {
 		return err
 	}

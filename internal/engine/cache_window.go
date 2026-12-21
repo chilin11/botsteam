@@ -37,6 +37,7 @@ type cacheSample struct {
 type cacheProbe struct {
 	key      string
 	lastUsed time.Time
+	sentAt   time.Time
 }
 
 type cacheWindows struct {
@@ -168,6 +169,18 @@ func (c *cacheWindows) expect(runID, key string, lastUsed time.Time) {
 	c.mu.Unlock()
 }
 
+func (c *cacheWindows) sent(runID string, at time.Time) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if probe, ok := c.probes[runID]; ok && probe.sentAt.IsZero() {
+		probe.sentAt = at
+		c.probes[runID] = probe
+	}
+}
+
 func (c *cacheWindows) forget(runID string) {
 	if c == nil {
 		return
@@ -177,20 +190,41 @@ func (c *cacheWindows) forget(runID string) {
 	c.mu.Unlock()
 }
 
-// observe turns the first model call of a continued run into one sample.
-func (c *cacheWindows) observe(runID, payload string, now time.Time) {
-	if c == nil {
-		return
+type cacheObservation struct {
+	Call       int    `json:"call"`
+	Settled    bool   `json:"settled"`
+	StopReason string `json:"stop_reason"`
+	Tools      string `json:"tools_sha256"`
+	System     string `json:"system_sha256"`
+	Tokens     struct {
+		Input      int64  `json:"input"`
+		CacheRead  *int64 `json:"cacheRead"`
+		CacheWrite int64  `json:"cacheWrite"`
+	} `json:"tokens"`
+}
+
+func parseCacheObservation(payload string) cacheObservation {
+	var o cacheObservation
+	if json.Unmarshal([]byte(payload), &o) != nil {
+		return cacheObservation{}
 	}
-	var o struct {
-		Call   int `json:"call"`
-		Tokens struct {
-			Input      int64  `json:"input"`
-			CacheRead  *int64 `json:"cacheRead"` // missing/null means unknown, not a miss
-			CacheWrite int64  `json:"cacheWrite"`
-		} `json:"tokens"`
+	return o
+}
+
+func (o cacheObservation) sample() (warm, known bool) {
+	t := o.Tokens
+	if !o.Settled || o.StopReason == "error" || o.StopReason == "aborted" || t.CacheRead == nil || t.Input < 0 || t.CacheWrite < 0 {
+		return false, false
 	}
-	if json.Unmarshal([]byte(payload), &o) != nil || o.Call != 1 {
+	if *t.CacheRead >= cacheWarmTokens {
+		return true, true
+	}
+	return false, *t.CacheRead == 0 && t.Input+t.CacheWrite >= cacheColdTokens
+}
+
+// The observation arrives at message end, not when the request was sent.
+func (c *cacheWindows) observe(runID string, o cacheObservation, now time.Time) {
+	if c == nil || o.Call != 1 {
 		return
 	}
 	c.mu.Lock()
@@ -200,18 +234,10 @@ func (c *cacheWindows) observe(runID, payload string, now time.Time) {
 		return
 	}
 	delete(c.probes, runID)
-	gap := now.Sub(probe.lastUsed)
-	if gap <= 0 || o.Tokens.CacheRead == nil {
+	gap := probe.sentAt.Sub(probe.lastUsed)
+	warm, known := o.sample()
+	if !known || probe.sentAt.IsZero() || probe.lastUsed.IsZero() || gap <= 0 {
 		return
-	}
-	var warm bool
-	switch {
-	case *o.Tokens.CacheRead >= cacheWarmTokens:
-		warm = true
-	case *o.Tokens.CacheRead == 0 && o.Tokens.Input+o.Tokens.CacheWrite >= cacheColdTokens:
-		warm = false
-	default:
-		return // too small to tell
 	}
 	c.loadLocked()
 	list := append(c.samples[probe.key], cacheSample{At: now.UTC(), GapMS: gap.Milliseconds(), Warm: warm})

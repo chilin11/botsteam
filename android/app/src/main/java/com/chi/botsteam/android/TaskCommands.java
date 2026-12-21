@@ -11,6 +11,12 @@ import java.util.Map;
 final class TaskCommands {
     private TaskCommands() {}
 
+    private static final java.util.regex.Pattern PERSIST = java.util.regex.Pattern.compile("(?i)^\\s*/(?:persistent|persist|goal)(?:\\s+|$)");
+    static String persistentGoal(String draft) {
+        java.util.regex.Matcher match = PERSIST.matcher(draft);
+        return match.find() ? draft.substring(match.end()) : null;
+    }
+
     interface Sender<T> {
         T send(String method, String path, Map<String, Object> payload) throws IOException;
     }
@@ -60,11 +66,14 @@ final class TaskCommands {
     /** attachmentIds are uploaded drafts of exactly this scope; the server binds them in the same transaction. */
     static Request create(String project, String conversation, String bot, boolean directoryless,
                           boolean team, String text, java.util.List<String> attachmentIds) {
+        String goal = persistentGoal(text);
+        if (goal != null) text = required(goal);
         Map<String, Object> payload = payload("project_id", required(project),
                 "channel", directoryless ? "direct" : "project",
                 "mode", team && !directoryless ? "leader" : "direct",
                 "assigned_employee_id", required(bot),
                 "title", text.substring(0, Math.min(60, text.length())), "description", text);
+        if (goal != null) payload.put("persist", true);
         if (!directoryless) payload.put("conversation_id", required(conversation));
         if (attachmentIds != null && !attachmentIds.isEmpty()) {
             if (attachmentIds.size() > 4) throw new IllegalArgumentException("At most four attachments.");

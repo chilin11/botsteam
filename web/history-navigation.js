@@ -42,6 +42,9 @@
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (!alive() || selected !== o.navigation() || o.project()?.id !== task.project_id) return false;
+    // Bounded history: a turn outside the loaded window is read around its own place first.
+    if (o.ensureTask && !(await o.ensureTask(task.id, () => alive() && selected === o.navigation()))) return false;
+    if (!alive() || selected !== o.navigation()) return false;
     if (task.parent_id || !o.locate) o.focusTask(task.id);
     else {
       const timeline = document.getElementById("chat-timeline");

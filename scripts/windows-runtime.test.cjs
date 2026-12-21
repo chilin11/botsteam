@@ -52,6 +52,8 @@ test('POSIX uses Bash, while SSH preserves the remote tool allowlist on Windows'
   assert(local.includes('bash'));
   assert(!local.includes('powershell'));
   assert.deepEqual(await activeTools('win32', ['files', 'shell'], ['read', 'bash']), ['read', 'bash']);
+  assert.deepEqual(await activeTools('darwin', ['files', 'shell'], ['read', 'powershell']), ['read']);
+  assert.deepEqual(await activeTools('win32', ['files'], ['read', 'bash', 'powershell']), ['read']);
 });
 
 test('owned stdin EOF drains before desktop quit without sending SIGTERM', async t => {

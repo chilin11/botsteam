@@ -60,7 +60,7 @@ func TestWebSearchSettingsSwitchAndLocalRuntime(t *testing.T) {
 	var providers []string
 	s.webSearchHTTP = newWebSearchHTTP()
 	s.webSearchHTTP.Transport = duckFixtureTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Query().Get("q") != query || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+		if r.FormValue("q") != query || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			t.Fatal("unexpected query or leaked run credentials")
 		}
 		providers = append(providers, r.URL.Host)

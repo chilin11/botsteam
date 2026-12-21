@@ -21,7 +21,8 @@ const maxRunThinkingBytes = 256 * 1024
 // The caller in lifecycle.go owns shutdown ordering: stop refreshes before final
 // stats, close the client, then join/drain the pump before terminal persistence.
 // Deltas never feed finalText; SQLite events are the replayable history.
-func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, emp *core.Employee, observed *observedChanges) (func() (string, error), func(), func(context.Context, int, int) error) {
+func (e *Engine) streamEvents(client *piruntime.Client, task *core.Task, runID string, emp *core.Employee, observed *observedChanges, detector *StuckDetector) (func() (string, error), func(), func(context.Context, int, int) error) {
+	taskID := task.ID
 	ch := make(chan piruntime.EventRecord, 256)
 	client.SubscribeEventsReliable(ch)
 	done := make(chan struct{})
@@ -55,168 +56,174 @@ func (e *Engine) streamEvents(client *piruntime.Client, taskID, runID string, em
 			cancel()
 		}
 	}()
-	var wip, pending, thinking strings.Builder
+	batch := e.newEventBatch(taskID, runID)
+	var wip strings.Builder
 	thought := 0 // bounded per Run; reasoning is shown in the member trace only
 	var streamErr error
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(32 * time.Millisecond)
-		defer ticker.Stop()
-		first := true
 		var messageIndex int
 		messageOpen := false
+		steeringReady := false
 		emit := func(kind, payload string) {
 			ctx, cancel := e.cleanupContext()
 			streamErr = errors.Join(streamErr, e.emit(ctx, taskID, runID, kind, payload))
 			cancel()
 		}
-		flushThinking := func() {
-			if thinking.Len() > 0 {
-				emit("thinking_delta", thinking.String())
-				thinking.Reset()
-			}
-		}
 		flush := func() {
-			flushThinking()
-			if pending.Len() > 0 {
-				emit("text_delta", pending.String())
-				pending.Reset()
+			if err := batch.flush(); err != nil && streamErr == nil {
+				streamErr = errors.Join(streamErr, err)
 			}
 		}
 		receipts := e.newRunCompactionReceipts(taskID, runID, emp)
-		defer func() { flush(); streamErr = errors.Join(streamErr, receipts.settle()) }()
-		for {
-			select {
-			case <-ticker.C:
+		defer func() {
+			if err := batch.close(); err != nil && !errors.Is(streamErr, err) {
+				streamErr = errors.Join(streamErr, err)
+			}
+			streamErr = errors.Join(streamErr, receipts.settle())
+		}()
+		for rec := range ch {
+			if rec.Type == "botsteam_internal_loop_round" {
 				flush()
-			case rec, ok := <-ch:
-				if !ok {
-					return
-				}
-				if rec.Type == "botsteam_internal_loop_round" {
-					flush()
+				if task.Persist {
+					emit("persist_round", string(rec.Data))
+				} else {
+					detector.reset()
 					emit("loop_round", string(rec.Data))
-					roundAck <- streamErr
+				}
+				roundAck <- streamErr
+				continue
+			}
+			if _, isCompaction := compactionEvent(rec.Type); isCompaction {
+				flush()
+				completed, err := receipts.observe(rec.Type, rec.Raw)
+				streamErr = errors.Join(streamErr, err)
+				if completed {
+					select {
+					case statsRequests <- struct{}{}:
+					default:
+					}
+				}
+				continue
+			}
+			if rec.Type != "message_update" {
+				flush()
+			}
+			// The RPC reader can enqueue the prompt ACK before its caller sets
+			// accepted. Recheck on subsequent frames until steering is active.
+			if rec.Type == "agent_settled" {
+				steeringReady = false
+			} else if !steeringReady && client.SteeringActive() {
+				steeringReady = true
+				e.wakeRunSteers(taskID, runID)
+			}
+			header := e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
+			if rec.Type == "message_update" {
+				e.prefixStagger.observeRun(runID)
+				// Partial-message updates repeat the whole message; decode only
+				// visible text and reasoning deltas.
+				if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) && !bytes.Contains(rec.Raw, []byte(`"thinking_delta"`)) {
 					continue
 				}
-				if _, isCompaction := compactionEvent(rec.Type); isCompaction {
-					flush()
-					completed, err := receipts.observe(rec.Type, rec.Raw)
-					streamErr = errors.Join(streamErr, err)
-					if completed {
+				var update struct {
+					AssistantMessageEvent struct {
+						Type  string `json:"type"`
+						Delta string `json:"delta"`
+					} `json:"assistantMessageEvent"`
+				}
+				if json.Unmarshal(rec.Raw, &update) != nil {
+					continue
+				}
+				if update.AssistantMessageEvent.Type == "thinking_delta" {
+					// Never part of WIP, handoff or the final reply.
+					if delta := update.AssistantMessageEvent.Delta; thought < maxRunThinkingBytes && delta != "" {
+						delta = store.BoundText(delta, maxRunThinkingBytes-thought)
+						thought += len(delta)
+						batch.add("thinking_delta", delta, rec.Timestamp, len(ch) > 0)
+					}
+				} else if update.AssistantMessageEvent.Type == "text_delta" {
+					text := update.AssistantMessageEvent.Delta
+					if wip.Len() < 7800 {
+						wip.WriteString(store.BoundText(text, 7800-wip.Len()))
+					}
+					batch.add("text_delta", text, rec.Timestamp, len(ch) > 0)
+				}
+			} else {
+				if rec.Type == "auto_retry_start" || rec.Type == "auto_retry_end" {
+					detector.reset()
+					if payload, ok := retryEventPayload(rec.Type, rec.Raw); ok {
+						emit(rec.Type, payload)
+					}
+				}
+				if rec.Type == "message_end" {
+					text := steerUserText(rec.Raw)
+					if detector != nil && streamErr == nil {
+						if n := detector.confirm(text); n != nil {
+							emit("stuck_nudge_delivered", n.payload())
+						}
+					}
+					streamErr = errors.Join(streamErr, e.observeSteerText(taskID, runID, text))
+				}
+				if rec.Type == "message_start" || rec.Type == "message_end" {
+					// Pi repeats full content on message_end. Persist only a local
+					// Run-scoped ordinal, never raw messages, prompts or duplicate text.
+					var boundary struct {
+						Message struct {
+							Role string `json:"role"`
+						} `json:"message"`
+					}
+					if json.Unmarshal(rec.Raw, &boundary) == nil && boundary.Message.Role == "assistant" {
+						if rec.Type == "message_end" {
+							e.prefixStagger.observeRun(runID)
+						}
+						if rec.Type == "message_start" || !messageOpen {
+							messageIndex++
+							messageOpen = true
+						}
+						if rec.Type == "message_end" {
+							ctx, cancel := e.cleanupContext()
+							streamErr = errors.Join(streamErr, e.emitForkableAssistantEnd(ctx, client, taskID, runID, messageIndex, rec.Raw))
+							cancel()
+						} else {
+							emit("assistant_message_start", fmt.Sprintf(`{"index":%d}`, messageIndex))
+						}
+						if rec.Type == "message_end" {
+							messageOpen = false
+						}
+					}
+				}
+				if rec.Type == "tool_execution_update" {
+					e.publishToolOutputDelta(taskID, rec.Raw)
+					continue
+				}
+				if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
+					if rec.Type == "tool_execution_start" {
+						e.prefixStagger.observeRun(runID)
+					}
+					payload := toolEventPayload(rec.Raw)
+					if rec.Type == "tool_execution_end" {
+						payload = e.projectCommandEnd(taskID, runID, header, payload)
+					}
+					observed.record(rec.Type, []byte(payload))
+					emit(rec.Type, payload)
+					if detector != nil && streamErr == nil {
+						if n := detector.toolEvent(rec.Type, rec.Raw, payload); n != nil {
+							emit("stuck_nudge", n.payload())
+							if streamErr == nil {
+								detector.enqueue()
+							}
+						}
+					}
+					if rec.Type == "tool_execution_end" {
 						select {
 						case statsRequests <- struct{}{}:
 						default:
 						}
 					}
-					continue
 				}
-				header := e.observeMemoryReceipt(taskID, runID, rec.Type, rec.Raw)
-				if rec.Type == "message_update" {
-					e.prefixStagger.observeRun(runID)
-					// Partial-message updates repeat the whole message; decode only
-					// visible text and reasoning deltas.
-					if !bytes.Contains(rec.Raw, []byte(`"text_delta"`)) && !bytes.Contains(rec.Raw, []byte(`"thinking_delta"`)) {
-						continue
-					}
-					var update struct {
-						AssistantMessageEvent struct {
-							Type  string `json:"type"`
-							Delta string `json:"delta"`
-						} `json:"assistantMessageEvent"`
-					}
-					if json.Unmarshal(rec.Raw, &update) != nil {
-						continue
-					}
-					if update.AssistantMessageEvent.Type == "thinking_delta" {
-						// Never part of WIP, handoff or the final reply.
-						if delta := update.AssistantMessageEvent.Delta; thought < maxRunThinkingBytes && delta != "" {
-							if pending.Len() > 0 {
-								flush() // keep text/thinking order in durable replay
-							}
-							delta = store.BoundText(delta, maxRunThinkingBytes-thought)
-							thought += len(delta)
-							thinking.WriteString(delta)
-							if first || thinking.Len() >= 4096 {
-								flushThinking()
-								first = false
-							}
-						}
-					} else if update.AssistantMessageEvent.Type == "text_delta" {
-						flushThinking()
-						text := update.AssistantMessageEvent.Delta
-						if wip.Len() < 7800 {
-							wip.WriteString(store.BoundText(text, 7800-wip.Len()))
-						}
-						pending.WriteString(text)
-						if first || pending.Len() >= 4096 {
-							flush()
-							first = false
-						}
-					}
-				} else {
-					flush() // Preserve text/tool/settle ordering in durable replay.
-					if rec.Type == "auto_retry_start" || rec.Type == "auto_retry_end" {
-						if payload, ok := retryEventPayload(rec.Type, rec.Raw); ok {
-							emit(rec.Type, payload)
-						}
-					}
-					if rec.Type == "message_end" {
-						streamErr = errors.Join(streamErr, e.observeSteer(taskID, runID, rec.Raw))
-					}
-					if rec.Type == "message_start" || rec.Type == "message_end" {
-						// Pi repeats full content on message_end. Persist only a local
-						// Run-scoped ordinal, never raw messages, prompts or duplicate text.
-						var boundary struct {
-							Message struct {
-								Role string `json:"role"`
-							} `json:"message"`
-						}
-						if json.Unmarshal(rec.Raw, &boundary) == nil && boundary.Message.Role == "assistant" {
-							if rec.Type == "message_end" {
-								e.prefixStagger.observeRun(runID)
-							}
-							if rec.Type == "message_start" || !messageOpen {
-								messageIndex++
-								messageOpen = true
-							}
-							if rec.Type == "message_end" {
-								ctx, cancel := e.cleanupContext()
-								streamErr = errors.Join(streamErr, e.emitForkableAssistantEnd(ctx, client, taskID, runID, messageIndex, rec.Raw))
-								cancel()
-							} else {
-								emit("assistant_message_start", fmt.Sprintf(`{"index":%d}`, messageIndex))
-							}
-							if rec.Type == "message_end" {
-								messageOpen = false
-							}
-						}
-					}
-					if rec.Type == "tool_execution_update" {
-						e.publishToolOutputDelta(taskID, rec.Raw)
-						continue
-					}
-					if rec.Type == "tool_execution_start" || rec.Type == "tool_execution_end" {
-						if rec.Type == "tool_execution_start" {
-							e.prefixStagger.observeRun(runID)
-						}
-						payload := toolEventPayload(rec.Raw)
-						if rec.Type == "tool_execution_end" {
-							payload = e.projectCommandEnd(taskID, runID, header, payload)
-						}
-						observed.record(rec.Type, []byte(payload))
-						emit(rec.Type, payload)
-						if rec.Type == "tool_execution_end" {
-							select {
-							case statsRequests <- struct{}{}:
-							default:
-							}
-						}
-					}
-					if rec.Type == ACPPlanEvent && emp.IsACPEmployee() {
-						if payload, ok := acpPlanPayload(rec.Raw); ok {
-							emit("todo_update", payload) // same durable checklist as a Pi Bot's todo_write
-						}
+				if rec.Type == ACPPlanEvent && emp.IsACPEmployee() {
+					if payload, ok := acpPlanPayload(rec.Raw); ok {
+						emit("todo_update", payload) // same durable checklist as a Pi Bot's todo_write
 					}
 				}
 			}

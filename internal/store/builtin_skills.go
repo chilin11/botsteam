@@ -16,7 +16,7 @@ var builtinSkillFS embed.FS
 
 var builtinSkillDefs = []struct{ name, description string }{
 	{"computer-use", "Computer Use 桌面操作：截屏观察并操作 macOS 应用（点击/拖拽/滚动/输入/按键/打开应用）— desktop GUI automation, screenshot, click, type, keyboard"},
-	{"browser-use", "Browser 浏览器操作：会话隔离的后台 Chromium，导航、AX 快照、UID 点击/填写、网页截图、JavaScript、console 与 CDP；browser navigation accessibility snapshot screenshot click fill evaluate"},
+	{"browser-use", "Browser 浏览器操作：会话隔离的后台 Chromium，导航、AX 快照、UID 点击/填写/按键、网页截图、JavaScript、console 与 CDP；browser navigation accessibility snapshot screenshot click fill press keyboard evaluate"},
 	{"imagegen", "图像生成与编辑：用设置中的默认图像模型生成图片、插画、海报、图标，参考图改图；image generation editing illustration photo banner icon GenerateImages"},
 }
 

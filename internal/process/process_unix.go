@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var termGrace = 150 * time.Millisecond
+
 type nativeSupervisor struct {
 	pid            int
 	boot, creation string
@@ -42,10 +44,17 @@ func (n *nativeSupervisor) terminate() error {
 		return err
 	}
 	_ = signal(syscall.SIGTERM)
-	if empty, e := n.empty(); e == nil && empty {
-		return nil
+	deadline := time.Now().Add(termGrace)
+	for {
+		if empty, err := n.empty(); err == nil && empty {
+			return nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		time.Sleep(min(10*time.Millisecond, remaining))
 	}
-	time.Sleep(150 * time.Millisecond)
 	return signal(syscall.SIGKILL)
 }
 func (n *nativeSupervisor) close()                     {}

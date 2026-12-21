@@ -66,7 +66,7 @@ func (e *Engine) fallbackAfter(ctx context.Context, j *job, t *core.Task, p *cor
 	}
 	f := &modelFallback{FromProvider: emp.ProviderID, FromModel: emp.ModelID, ToProvider: emp.FallbackProviderID, ToModel: emp.FallbackModelID, Code: failure.Code, Status: failure.Status, FailedRunID: runID, employee: *emp}
 	f.employee.ProviderID, f.employee.ModelID, f.employee.FastMode = emp.FallbackProviderID, emp.FallbackModelID, emp.FallbackFastMode
-	// The thinking level stays this Bot's; Pi clamps and reads it back at startup.
+	f.employee.ThinkingLevel = emp.FallbackThinkingLevel
 	if reason := e.fallbackAdmission(j, t, p, &f.employee); reason != "" {
 		payload, _ := json.Marshal(map[string]any{"from_provider": f.FromProvider, "from_model": f.FromModel, "to_provider": f.ToProvider, "to_model": f.ToModel, "code": f.Code, "reason": reason})
 		_ = e.emit(ctx, t.ID, runID, "model_fallback_skipped", string(payload))
@@ -84,6 +84,7 @@ func (e *Engine) fallbackAdmission(j *job, t *core.Task, p *core.Project, emp *c
 		return "bot_unavailable"
 	}
 	if emp.IsACPEmployee() {
+		emp.ThinkingLevel, emp.FastMode = "off", false
 		if emp.IsCoordinator() { // only an explicitly selected ACP coordinator can lead
 			return "antigravity_not_allowed"
 		}
@@ -99,10 +100,9 @@ func (e *Engine) fallbackAdmission(j *job, t *core.Task, p *core.Project, emp *c
 	if err != nil {
 		return "model_not_configured"
 	}
-	for _, m := range models {
-		if m.Provider == emp.ProviderID && m.ID == emp.ModelID {
-			return ""
-		}
+	if m, ok := piruntime.ThinkingModel(models, emp.ProviderID, emp.ModelID); ok {
+		emp.ThinkingLevel = m.ResolveThinking(emp.ThinkingLevel)
+		return ""
 	}
 	return "model_not_configured"
 }
@@ -152,13 +152,6 @@ func (e *Engine) attemptModel(j *job, p *core.Project, t *core.Task) (*core.Empl
 	}
 	next := j.fallback.employee
 	return &next, nil
-}
-
-func attemptFastMode(j *job, live *core.Employee) bool {
-	if j.fallback != nil {
-		return j.fallback.employee.FastMode // fallback_fast_mode, never the primary's switch
-	}
-	return live.FastMode
 }
 
 // attemptObserved carries the failed Run's observed changes into the fallback

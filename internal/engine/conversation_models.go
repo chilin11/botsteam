@@ -9,6 +9,7 @@ import (
 
 func employeeWithModel(emp *core.Employee, selection core.ModelSelection) *core.Employee {
 	resolved := *emp
+	resolved.FastMode = selection.EffectiveFastMode(emp)
 	resolved.ProviderID = selection.ProviderID
 	resolved.ModelID = selection.ModelID
 	resolved.ThinkingLevel = selection.ThinkingLevel
@@ -34,7 +35,7 @@ func (e *Engine) resolveTaskModel(ctx context.Context, project *core.Project, em
 			return nil, err
 		}
 		if selection != nil {
-			return employeeWithModel(emp, *selection), nil
+			return e.ResolveEmployeeModel(ctx, project, employeeWithModel(emp, *selection))
 		}
 	}
 	return e.ResolveEmployeeModel(ctx, project, emp)
@@ -53,7 +54,7 @@ func (e *Engine) resolveConversationEmployeeModel(ctx context.Context, project *
 		}
 		if conversation != nil && conversation.ProjectID == project.ID {
 			if selection, ok := conversation.ModelOverrides[emp.ID]; ok {
-				return employeeWithModel(emp, selection), nil
+				return e.ResolveEmployeeModel(ctx, project, employeeWithModel(emp, selection))
 			}
 		}
 	}

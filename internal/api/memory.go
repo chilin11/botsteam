@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -9,19 +8,17 @@ import (
 	"botsteam/internal/store"
 )
 
-func memoryError(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrCoreLimit) {
-		writeJSON(w, 409, map[string]string{"error": err.Error(), "code": "conflict", "reason": "core_limit"})
-		return
+func memorySummary(m core.MemoryEntry) core.MemorySummaryView {
+	text, source := store.EffectiveMemorySummary(m)
+	return core.MemorySummaryView{EffectiveSummary: text, SummarySource: source}
+}
+
+// A view project affects only path checks; never substitute it into the SQL filter.
+func memoryViewProject(r *http.Request, fallback string) string {
+	if view := r.URL.Query().Get("view_project_id"); view != "" {
+		return view
 	}
-	status := http.StatusBadRequest
-	if errors.Is(err, store.ErrMemoryConflict) {
-		status = http.StatusConflict
-	}
-	if errors.Is(err, store.ErrMemoryNotFound) {
-		status = http.StatusNotFound
-	}
-	writeError(w, status, err.Error())
+	return fallback
 }
 
 func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +27,7 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 	if raw := q.Get("all_projects"); raw != "" {
 		value, err := strconv.ParseBool(raw)
 		if err != nil {
-			writeError(w, 400, "invalid all_projects")
+			invalidMemoryRequest(w, "all_projects", "invalid all_projects")
 			return
 		}
 		f.AllEmployeeProjects = value
@@ -40,18 +37,18 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 		switch f.Scope {
 		case core.ScopeProject:
 			if f.ProjectID != "" && f.ProjectID != owner {
-				writeError(w, 400, "conflicting project owner")
+				invalidMemoryRequest(w, "owner_id", "conflicting project owner")
 				return
 			}
 			f.ProjectID = owner
 		case core.ScopeEmployee:
 			if f.EmployeeID != "" && f.EmployeeID != owner {
-				writeError(w, 400, "conflicting employee owner")
+				invalidMemoryRequest(w, "owner_id", "conflicting employee owner")
 				return
 			}
 			f.EmployeeID = owner
 		default:
-			writeError(w, 400, "owner_id requires project or employee scope")
+			invalidMemoryRequest(w, "owner_id", "owner_id requires project or employee scope")
 			return
 		}
 	}
@@ -61,27 +58,62 @@ func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 	if raw := q.Get("offset"); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 0 {
-			writeError(w, 400, "invalid offset")
+			invalidMemoryRequest(w, "offset", "invalid offset")
 			return
 		}
 		f.Offset = value
 	}
+	if q.Has("pin_tier") {
+		tier := core.MemoryPinTier(q.Get("pin_tier"))
+		if len(q["pin_tier"]) != 1 || f.Scope != core.ScopeEmployee || tier != "none" && tier != core.MemoryPinSummary && tier != core.MemoryPinTitle {
+			memoryWriteError(w, &store.MemoryInputError{Field: "pin_tier", Reason: "invalid_pin_tier", Message: "pin_tier requires employee scope and summary, title or none"})
+			return
+		}
+		if tier == "none" {
+			tier = core.MemoryPinNone
+		}
+		f.PinTier = &tier
+	}
+	switch f.Scope {
+	case "", core.ScopeEmployee, core.ScopeGlobal, core.ScopeProject, core.ScopeTask:
+	default:
+		memoryWriteError(w, &store.MemoryInputError{Field: "scope", Reason: "invalid_scope", Message: "invalid memory scope"})
+		return
+	}
+	if f.AllEmployeeProjects && (f.Scope != core.ScopeEmployee || f.EmployeeID == "" || f.ProjectID != "") {
+		invalidMemoryRequest(w, "all_projects", "all_projects requires an employee owner and no project filter")
+		return
+	}
+	if f.ProjectID == "" && f.Scope != core.ScopeGlobal && (f.Scope != core.ScopeEmployee || f.EmployeeID == "") {
+		invalidMemoryRequest(w, "scope", "missing memory owner")
+		return
+	}
+	switch f.Verification {
+	case "", core.VerificationRecorded, core.VerificationValidated, core.VerificationCandidate, core.VerificationRejected, core.VerificationStale:
+	default:
+		invalidMemoryRequest(w, "verification", "invalid verification")
+		return
+	}
+	if len(f.Query) > 1024 {
+		invalidMemoryRequest(w, "q", "memory query exceeds 1024 bytes")
+		return
+	}
 	f.Limit = 50
 	mems, err := s.store.ListMemories(r.Context(), f)
 	if err != nil {
-		memoryError(w, err)
+		memoryWriteError(w, err)
 		return
 	}
 	rows := make([]managedMemory, 0, len(mems))
 	names := map[string]string{}
-	fresh := s.memoryFreshness(r, f.ProjectID)
+	fresh := s.memoryFreshness(r, memoryViewProject(r, f.ProjectID))
 	for _, m := range mems {
 		name, seen := names[m.ProjectID]
 		if !seen && m.ProjectID != "" {
 			name = s.memoryProjectName(r, m.ProjectID)
 			names[m.ProjectID] = name
 		}
-		rows = append(rows, managedMemory{MemoryEntry: m, SourceProjectName: name, Freshness: fresh(m)})
+		rows = append(rows, managedMemory{MemoryEntry: m, MemorySummaryView: memorySummary(m), SourceProjectName: name, Freshness: fresh(m)})
 	}
 	writeJSON(w, 200, rows)
 }
@@ -101,6 +133,7 @@ func (s *Server) memoryProjectName(r *http.Request, id string) string {
 }
 
 type managedMemory struct {
+	core.MemorySummaryView
 	core.MemoryEntry
 	SourceProjectName string `json:"source_project_name,omitempty"`
 	// Freshness is the same staleness signal Bots receive at recall (e.g. a
@@ -110,7 +143,7 @@ type managedMemory struct {
 
 // memoryFreshness checks memories against one project's current files.
 func (s *Server) memoryFreshness(r *http.Request, projectID string) func(core.MemoryEntry) any {
-	if s.engine == nil || projectID == "" {
+	if s.engine == nil {
 		return func(core.MemoryEntry) any { return nil }
 	}
 	return s.engine.MemoryFreshnessCheck(r.Context(), projectID)
@@ -123,15 +156,15 @@ func (s *Server) handleMemoryHelpful(w http.ResponseWriter, r *http.Request) {
 		ProjectID string `json:"project_id"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeError(w, 400, "invalid memory feedback")
+		invalidMemoryRequest(w, "", "invalid memory feedback")
 		return
 	}
 	m, err := s.store.MarkMemoryHelpful(r.Context(), r.PathValue("id"), req.ProjectID)
 	if err != nil {
-		memoryError(w, err)
+		memoryWriteError(w, err)
 		return
 	}
-	writeJSON(w, 200, managedMemory{MemoryEntry: *m, Freshness: s.memoryFreshness(r, req.ProjectID)(*m)})
+	writeJSON(w, 200, managedMemory{MemoryEntry: *m, MemorySummaryView: memorySummary(*m), Freshness: s.memoryFreshness(r, req.ProjectID)(*m)})
 }
 
 func (s *Server) handleReviewMemory(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +175,7 @@ func (s *Server) handleReviewMemory(w http.ResponseWriter, r *http.Request) {
 		Evidence     string                  `json:"evidence"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeError(w, 400, "invalid memory review")
+		invalidMemoryRequest(w, "", "invalid memory review")
 		return
 	}
 	m, err := s.store.ReviewMemory(r.Context(), r.PathValue("id"), req.ProjectID, req.Revision, req.Verification, req.Evidence)
@@ -155,37 +188,37 @@ func (s *Server) handleReviewMemory(w http.ResponseWriter, r *http.Request) {
 		result.Code, result.Changed, result.ChangeType = "replaced", true, "verification"
 		result.Previous = &store.MemoryRef{ID: m.ID, Revision: req.Revision}
 	}
-	writeJSON(w, 200, result)
+	writeMemoryResult(w, 200, result)
 }
 
 func (s *Server) handleMemoryRevision(w http.ResponseWriter, r *http.Request) {
 	revision, err := strconv.Atoi(r.PathValue("revision"))
 	if err != nil || revision < 1 {
-		writeError(w, 400, "positive revision required")
+		invalidMemoryRequest(w, "revision", "positive revision required")
 		return
 	}
 	m, err := s.store.GetMemoryRevision(r.Context(), r.PathValue("id"), revision)
 	if err != nil {
-		memoryError(w, err)
+		memoryWriteError(w, err)
 		return
 	}
 	if m.ProjectID != r.URL.Query().Get("project_id") {
-		writeError(w, 404, "memory not found")
+		memoryWriteError(w, store.ErrMemoryNotFound)
 		return
 	}
-	writeJSON(w, 200, m)
+	writeJSON(w, 200, managedMemory{MemoryEntry: *m, MemorySummaryView: memorySummary(*m), SourceProjectName: s.memoryProjectName(r, m.ProjectID)})
 }
 
 // Authenticated user management only, never a runtime-token endpoint.
 func (s *Server) handleGetMemory(w http.ResponseWriter, r *http.Request) {
 	m, err := s.store.GetMemory(r.Context(), r.PathValue("id"))
 	if err != nil {
-		memoryError(w, err)
+		memoryWriteError(w, err)
 		return
 	}
 	if m == nil {
-		writeError(w, 404, "memory not found")
+		memoryWriteError(w, store.ErrMemoryNotFound)
 		return
 	}
-	writeJSON(w, 200, managedMemory{MemoryEntry: *m, SourceProjectName: s.memoryProjectName(r, m.ProjectID), Freshness: s.memoryFreshness(r, r.URL.Query().Get("project_id"))(*m)})
+	writeJSON(w, 200, managedMemory{MemoryEntry: *m, MemorySummaryView: memorySummary(*m), SourceProjectName: s.memoryProjectName(r, m.ProjectID), Freshness: s.memoryFreshness(r, memoryViewProject(r, r.URL.Query().Get("project_id")))(*m)})
 }

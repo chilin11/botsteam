@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/runlog"
 	"botsteam/internal/store"
 )
 
@@ -62,7 +63,7 @@ func (e *Engine) MarkCommandJobOriginReady(ctx context.Context, runID string) er
 }
 
 func (e *Engine) RevokeCommandJobOrigin(ctx context.Context, runID string) error {
-	return e.store.RevokeCommandJobOrigin(ctx, runID)
+	return errors.Join(e.store.RevokeCommandJobOrigin(ctx, runID), e.RevokeRunLogs(runID))
 }
 
 // admitCommandContinuation provides the common in-process admission section
@@ -107,4 +108,29 @@ func (e *Engine) admitCommandContinuation(ctx context.Context, candidate store.C
 		return false, err // same unsent reservation may be recovered; no network call yet
 	}
 	return true, nil
+}
+
+// RunLogManager is local to this engine. Only the authenticated runtime
+// bridge supplies the host data directory, never a command argument.
+func (m *CommandJobs) RunLogManager(dataDir string) *runlog.Manager {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.logs == nil && !m.closed {
+		m.logs = runlog.NewManager(dataDir)
+	}
+	return m.logs
+}
+
+func (e *Engine) RevokeRunLogs(runID string) error {
+	m := e.CommandJobs()
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	logs := m.logs
+	m.mu.Unlock()
+	if logs == nil {
+		return nil
+	}
+	return logs.RevokeRun(runID)
 }

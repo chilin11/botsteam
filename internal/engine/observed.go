@@ -19,17 +19,20 @@ const shellUntrackedMarker = "any file effects from shell are not tracked"
 // It is engine-observed evidence, unlike the model's own final report. Shell commands
 // can also modify files; those effects are not tracked and are reported separately.
 type observedChanges struct {
-	root         string
-	pending      map[string]string // toolCallId -> path while a write/edit is in flight
-	seen         map[string]bool
-	files        []string
-	shell        bool // a shell command succeeded
-	shellTried   bool // a shell command ended with an error; it may still have changed files
-	shellStarted bool // a request is not evidence of a successful process exit
+	root                    string
+	incomplete, unsupported bool
+	untrackedTool           bool
+	versions                map[string]store.FileObservation
+	pending                 map[string]string // toolCallId -> path while a write/edit is in flight
+	seen                    map[string]bool
+	files                   []string
+	shell                   bool // a shell command succeeded
+	shellTried              bool // a shell command ended with an error; it may still have changed files
+	shellStarted            bool // a request is not evidence of a successful process exit
 }
 
 func newObservedChanges(root string) *observedChanges {
-	return &observedChanges{root: root, pending: map[string]string{}, seen: map[string]bool{}}
+	return &observedChanges{root: root, versions: map[string]store.FileObservation{}, pending: map[string]string{}, seen: map[string]bool{}}
 }
 
 func (o *observedChanges) record(kind string, raw []byte) {
@@ -42,25 +45,45 @@ func (o *observedChanges) record(kind string, raw []byte) {
 		IsError            bool     `json:"isError"`
 		OutcomeUnconfirmed bool     `json:"outcomeUnconfirmed"`
 		ChangedPaths       []string `json:"changedPaths"`
+		PathsIncomplete    bool     `json:"pathsIncomplete"`
+		FileOutput         *bool    `json:"fileOutput"`
 		Args               struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Action string `json:"action"`
 		} `json:"args"`
 	}
-	if json.Unmarshal(raw, &event) != nil {
+	if json.Unmarshal(raw, &event) != nil || event.ToolName == "" {
+		o.incomplete = true
 		return
+	}
+	if event.PathsIncomplete || strings.Contains(event.ToolCallID, "[bounded]") {
+		o.incomplete = true
+	}
+	if event.ToolName != "bash" && event.ToolName != "powershell" && store.UntrackedToolEffect(event.ToolName, event.Args.Action, event.FileOutput) {
+		o.untrackedTool = true
 	}
 	switch kind {
 	case "tool_execution_start":
 		if event.ToolName == "bash" || event.ToolName == "powershell" {
 			o.shellStarted = true
 		}
-		if (event.ToolName == "write" || event.ToolName == "edit") && event.ToolCallID != "" && strings.TrimSpace(event.Args.Path) != "" {
-			o.pending[event.ToolCallID] = event.Args.Path
+		if event.ToolName == "write" || event.ToolName == "edit" {
+			if _, duplicate := o.pending[event.ToolCallID]; event.ToolCallID == "" || duplicate {
+				o.incomplete = true
+			} else {
+				o.pending[event.ToolCallID] = event.Args.Path
+			}
 		}
 	case "tool_execution_end":
 		path, ok := o.pending[event.ToolCallID]
 		delete(o.pending, event.ToolCallID)
 		if event.OutcomeUnconfirmed {
+			if event.ToolName == "write" || event.ToolName == "edit" {
+				o.incomplete = true
+			}
+			if event.ToolName == "bash" || event.ToolName == "powershell" {
+				o.shellStarted = true
+			}
 			return // no evidence of an edit or successful shell execution
 		}
 		if event.ToolName == "bash" || event.ToolName == "powershell" {
@@ -77,8 +100,12 @@ func (o *observedChanges) record(kind string, raw []byte) {
 			for _, path := range event.ChangedPaths {
 				o.add(path)
 			}
-		} else if ok {
+		} else if ok && strings.TrimSpace(path) != "" {
 			o.add(path)
+		} else if event.Args.Path != "" {
+			o.add(event.Args.Path)
+		} else {
+			o.incomplete = true
 		}
 	}
 }
@@ -90,12 +117,31 @@ func (o *observedChanges) add(path string) {
 			clean = rel
 		}
 	}
-	clean = store.BoundText(filepath.ToSlash(clean), 512)
-	if o.seen[clean] || len(o.files) >= maxObservedFiles {
+	clean = filepath.ToSlash(clean)
+	if len(clean) > 512 || strings.Contains(clean, "[bounded]") || strings.Contains(clean, "[redacted]") || !filepath.IsLocal(clean) || clean == "." {
+		o.incomplete = true
 		return
 	}
-	o.seen[clean] = true
-	o.files = append(o.files, clean)
+	if !o.seen[clean] {
+		if len(o.files) >= maxObservedFiles {
+			o.incomplete = true
+			return
+		}
+		o.seen[clean] = true
+		o.files = append(o.files, clean)
+	}
+	if o.unsupported {
+		return
+	}
+	observation, ok := observeDeliveryFile(o.root, clean)
+	if !ok || !observation.Exists {
+		o.incomplete = true
+	}
+	if ok {
+		o.versions[clean] = observation
+	} else {
+		delete(o.versions, clean)
+	}
 }
 
 // evidence describes only what the engine observed; it never claims tests passed.
@@ -118,6 +164,9 @@ func (o *observedChanges) evidence() string {
 		parts = append(parts, shellAttemptedNote)
 	} else if o.shellStarted {
 		parts = append(parts, "Shell outcome unconfirmed; "+shellUntrackedMarker+".")
+	}
+	if o.incomplete || o.unsupported || o.untrackedTool || len(o.pending) > 0 {
+		parts = append(parts, incompleteObservationNote)
 	}
 	if !o.shellStarted && !o.shell && !o.shellTried {
 		parts = append(parts, "Test results are model-reported only.")

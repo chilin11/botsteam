@@ -84,11 +84,21 @@ func (s *Server) previewURL(projectID, name string) string {
 	return "/preview/" + url.PathEscape(projectID) + "/" + s.previewToken(projectID) + "/" + strings.Join(parts, "/")
 }
 func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
-	if s.serveRemotePreviewURL(w, r) {
+	if !hasSelector(r.URL.Query()) && s.serveRemotePreviewURL(w, r) {
 		return
 	}
 	projectID, name := r.URL.Query().Get("project_id"), r.URL.Query().Get("path")
-	root, err := s.projectRoot(r, projectID)
+	target, err := s.viewTarget(r, projectID)
+	if err != nil {
+		writeError(w, 409, err.Error())
+		return
+	}
+	var root string
+	if target != nil {
+		root = target.Root
+	} else {
+		root, err = s.projectRoot(r, projectID)
+	}
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -114,7 +124,11 @@ func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "preview requires a regular file <=8 MiB")
 		return
 	}
-	writeJSON(w, 200, map[string]string{"url": s.previewURL(projectID, name), "path": name})
+	link := s.previewURL(projectID, name)
+	if target != nil {
+		link = s.scopedPreview(*target, name)
+	}
+	writeJSON(w, 200, map[string]string{"url": link, "path": name})
 }
 
 // Static preview documents are deliberately opaque sandbox origins. The only
@@ -122,16 +136,27 @@ func (s *Server) handlePreviewURL(w http.ResponseWriter, r *http.Request) {
 // credentials, network, popups, forms, frames or top-level navigation are granted.
 func (s *Server) handlePreviewAsset(w http.ResponseWriter, r *http.Request) {
 	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/preview/"), "/", 3)
-	if len(parts) != 3 || !equal(parts[1], s.previewToken(parts[0])) {
-		http.Error(w, "preview unavailable", 404)
-		return
+	var root, name string
+	var err error
+	managed := strings.HasPrefix(r.URL.Path, "/preview/wt/") && !(len(parts) == 3 && equal(parts[1], s.previewToken("wt")))
+	if managed {
+		root, name, err = s.managedAsset(r)
+		if err != nil {
+			http.Error(w, "preview unavailable", 404)
+			return
+		}
+	} else {
+		if len(parts) != 3 || !equal(parts[1], s.previewToken(parts[0])) {
+			http.Error(w, "preview unavailable", 404)
+			return
+		}
+		root, err = s.projectRoot(r, parts[0])
+		name = parts[2]
 	}
-	root, err := s.projectRoot(r, parts[0])
-	name := parts[2]
 	if strings.HasSuffix(name, "/") {
 		name += "index.html"
 	}
-	if s.serveRemotePreviewAsset(w, r, parts[0], name) {
+	if !managed && s.serveRemotePreviewAsset(w, r, parts[0], name) {
 		return
 	}
 	if err != nil {

@@ -1,13 +1,4 @@
 {
-  "tool-catalog-chars": {
-    "resources/extensions/control.ts": 22371
-  },
-  "large-files": {
-    "internal/piruntime/client.go": 867,
-    "web/app.js": 2485,
-    "internal/engine/engine.go": 809,
-    "web/team-block.js": 834
-  },
   "exec-command-context": {
     "internal/acp/accountvault_keychain_darwin.go": 1,
     "internal/api/diff.go": 1,

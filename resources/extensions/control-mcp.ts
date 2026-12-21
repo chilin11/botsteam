@@ -70,7 +70,7 @@ function mcpProbeReport(names: string[], declared: Map<string, string[]>, notice
   });
 }
 
-// Pi v1.8.0's compiled extension loader exports createMcpExtension but not
+// Pi v1.10.0's compiled extension loader exports createMcpExtension but not
 // pi-mcp's StreamableHttpTransport (see src/core/extensions/virtual-modules.ts).
 // The native transport captures global fetch in its constructor. Use a private,
 // per-Run marker (stripped at the boundary) to adapt only those MCP exchanges;
@@ -564,6 +564,16 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
   };
   const adapter = (index: number, owners: Set<string>) => new Proxy(pi,{get(target,key){
     if(key==="getMcpServers")return ()=>[];
+    // Pi 1.10 lets api() and script calls wait on a named server. Keep the
+    // native readiness promise, not its server-provided prompt text or raw errors.
+    if(key==="registerPendingNamespace")return (namespace: any, ready: Promise<void>)=>{
+      const server = entries[index].name;
+      const name = `mcp__${server}`;
+      if(namespace?.name !== name || !owners.has(server)) { void ready.catch(()=>{}); return; }
+      return target.registerPendingNamespace({name, aliases:[server]}, ready.catch(()=>{
+        throw new Error("MCP server unavailable. Check the connection and sign-in in BotsTeam Settings.");
+      }));
+    };
     if(key==="registerCommand"||key==="registerToolRenderer")return ()=>{};
     if(key==="setActiveTools")return (names: string[])=>{if(!frozen)target.setActiveTools(names);};
     if(key==="on")return (event: string,handler: any)=>{
@@ -590,11 +600,11 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
         live.set(rawTool, name);
         const names=declared.get(server)||[];if(!names.includes(tool))names.push(tool);declared.set(server,names);
       }
-      target.registerTool(guard(definition,(...args: any[])=>definition.execute(...args),{namespace:{name:`mcp__${match[1]}`}}));
+      target.registerTool(guard(definition,(...args: any[])=>definition.execute(...args),{namespace:{name:`mcp__${server}`, aliases:[server]}}));
     };
     const value=target[key];return typeof value==="function"?value.bind(target):value;
   }});
-  // Pi v1.8 owns MCP protocol negotiation and on-demand reconnect. The stdio
+  // Pi v1.10 owns MCP protocol negotiation and on-demand reconnect. The stdio
   // factory below must return a fresh transport per attempt, in the Run's group.
   // control.ts registers one native tool_search for both MCP and BotsTeam tools.
   entries.forEach((server,index)=>{

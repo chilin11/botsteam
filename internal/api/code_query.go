@@ -10,6 +10,7 @@ import (
 
 	"botsteam/internal/codequery"
 	"botsteam/internal/core"
+	"botsteam/internal/engine"
 	"botsteam/internal/permissions"
 	"botsteam/internal/remotessh"
 )
@@ -80,7 +81,15 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 			writeError(w, 409, "local project folder required")
 			return
 		}
-		root, err := filepath.EvalSymlinks(p.RootPath)
+		path := p.RootPath
+		if target, ok := engine.PreparedExecution(run.Context); ok {
+			if err := s.validateRunRoot(ctx, run); err != nil {
+				writeError(w, 409, err.Error())
+				return
+			}
+			path = target.Root
+		}
+		root, err := filepath.EvalSymlinks(path)
 		if err != nil || root != run.Root {
 			writeError(w, 409, "local project folder changed")
 			return
@@ -92,6 +101,9 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 		}
 		target = "local " + root
 		execute = func(ctx context.Context, q codequery.Request) (codequery.Result, error) {
+			if err := s.validateRunRoot(ctx, run); err != nil {
+				return codequery.Result{}, err
+			}
 			now, err := os.Lstat(root)
 			if err != nil || !os.SameFile(st, now) {
 				return codequery.Result{}, os.ErrNotExist

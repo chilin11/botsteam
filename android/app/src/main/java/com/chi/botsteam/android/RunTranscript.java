@@ -9,6 +9,10 @@ import java.util.List;
  */
 final class RunTranscript {
     private RunTranscript() {}
+    private static String speechText(ChatState.Run run, ChatState.Segment segment) {
+        String text = segment.text.toString();
+        return run.persistRound.isEmpty() ? text : text.replaceFirst("\\n<!-- PERSIST: (?:COMPLETE|CONTINUE|BLOCKED|REST \\d+) -->\\s*$", "");
+    }
     static void add(List<ChatState.Message> out, ChatState.Message source, String headline, String summary) {
         ChatState.Run run = source.run;
         if (run != null && run.unconfirmed && run.segments.isEmpty() && !run.captured.isEmpty()) {
@@ -38,7 +42,7 @@ final class RunTranscript {
         String finalSpeech = delivery;
         boolean replaceTail = false;
         if (!delivery.isEmpty() && tail != null && tail.kind == ChatState.Kind.SPEECH && tail.messageIndex == run.messageIndex && !run.speechBreak) {
-            String last = tail.text.toString(), joined = run.text.toString();
+            String last = speechText(run, tail), joined = run.text.toString();
             // Some logs saved the concatenation; others saved only the last Pi message. Don't echo either.
             if (delivery.startsWith(joined)) {
                 finalSpeech = delivery.substring(joined.length() - last.length()); replaceTail = true;
@@ -54,7 +58,7 @@ final class RunTranscript {
         }
         if (run != null) for (ChatState.Segment segment : run.segments) {
             if (segment.kind != ChatState.Kind.SPEECH) continue;
-            String text = segment.text.toString();
+            String text = speechText(run, segment);
             if (text.trim().isEmpty()) continue;
             boolean finalRow = segment == tail && replaceTail;
             String speech = finalRow ? (source.member ? delivery : finalSpeech) : text;

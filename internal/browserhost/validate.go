@@ -24,6 +24,7 @@ type Input struct {
 	Method     string          `json:"method,omitempty"`
 	Params     json.RawMessage `json:"params,omitempty"`
 	SnapshotID string          `json:"snapshot_id,omitempty"`
+	Key        string          `json:"key,omitempty"`
 }
 
 var scopePattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -92,6 +93,13 @@ func (in Input) Validate() error {
 		if !uidPattern.MatchString(in.UID) || !snapshotPattern.MatchString(in.SnapshotID) {
 			return errors.New("Browser click/fill require a real uid and snapshot_id from the latest snapshot")
 		}
+	case "press":
+		if in.Key == "" || len(in.Key) > 32 || strings.ContainsFunc(in.Key, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			return errors.New("Browser press requires key, e.g. Enter, Tab, Escape, ArrowDown or Control+k")
+		}
+		if (in.UID != "" || in.SnapshotID != "") && (!uidPattern.MatchString(in.UID) || !snapshotPattern.MatchString(in.SnapshotID)) {
+			return errors.New("Browser press with uid requires both uid and snapshot_id from the latest snapshot")
+		}
 	case "evaluate":
 		if strings.TrimSpace(in.Expression) == "" {
 			return errors.New("Browser evaluate requires expression")
@@ -109,7 +117,7 @@ func (in Input) Validate() error {
 	default:
 		return errors.New("unknown Browser action")
 	}
-	if in.Action != "navigate" && in.URL != "" || in.Action != "fill" && in.Text != "" || in.Action != "evaluate" && in.Expression != "" || in.Action != "console" && in.Limit != 0 || in.Action != "screenshot" && in.FullPage || in.Action != "cdp" && (in.Method != "" || len(in.Params) > 0) || in.Action != "click" && in.Action != "fill" && (in.UID != "" || in.SnapshotID != "") {
+	if in.Action != "navigate" && in.URL != "" || in.Action != "fill" && in.Text != "" || in.Action != "evaluate" && in.Expression != "" || in.Action != "console" && in.Limit != 0 || in.Action != "screenshot" && in.FullPage || in.Action != "cdp" && (in.Method != "" || len(in.Params) > 0) || in.Action != "click" && in.Action != "fill" && in.Action != "press" && (in.UID != "" || in.SnapshotID != "") || in.Action != "press" && in.Key != "" {
 		return errors.New("Browser input contains fields for another action")
 	}
 	return nil

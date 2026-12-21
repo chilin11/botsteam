@@ -16,7 +16,10 @@ type CommandEvent struct {
 	Tool                              string `json:"toolName"`
 	CallID                            string `json:"toolCallId"`
 	Args                              struct {
-		Command string `json:"command"`
+		Command string          `json:"command"`
+		Path    string          `json:"path"`
+		Action  string          `json:"action"`
+		URL     json.RawMessage `json:"url"`
 	} `json:"args"`
 	CommandTruncated bool     `json:"commandTruncated"`
 	IsError          bool     `json:"isError"`

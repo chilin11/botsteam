@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +50,10 @@ func (b *safeBuffer) String() string {
 
 // Client owns one process group and one RPC stream. It cannot be restarted.
 type Client struct {
+	observer          *RunObserver
+	firstPromptID     atomic.Pointer[string]
+	firstTextObserved bool // owned by the reader
+
 	cfg            Config
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
@@ -267,6 +270,10 @@ func (c *Client) Start(ctx context.Context) error {
 	env["PI_CODING_AGENT_DIR"] = c.cfg.AgentDir
 	env["BOTSTEAM_SYSTEM_PROMPT"] = c.cfg.SystemPrompt
 	delete(env, "BOTSTEAM_MCP_CONFIG")
+	delete(env, "BOTSTEAM_PLAN_CHALLENGE")
+	if c.cfg.PlanningReady != nil {
+		env["BOTSTEAM_PLAN_CHALLENGE"] = c.cfg.Env["BOTSTEAM_PLAN_CHALLENGE"]
+	}
 	codemodeEnv(c.cfg, env)
 	if len(c.cfg.MCPSnapshot) > 0 {
 		env["BOTSTEAM_MCP_CONFIG"] = filepath.Join(c.cfg.AgentDir, "botsteam-mcp.json")
@@ -443,8 +450,16 @@ func (c *Client) readLoop() {
 		}
 		rec.projectedEnd = projected
 		rec.Raw = append([]byte(nil), raw...)
-		rec.Timestamp = time.Now().UTC()
+		received := time.Now()
+		rec.Timestamp = received.UTC()
+		if rec.Type == "message_update" && !c.firstTextObserved && c.firstPromptID.Load() != nil && c.observer != nil && c.observer.FirstText != nil && visibleTextDelta(rec.Raw) {
+			c.firstTextObserved = true
+			c.observer.FirstText(received)
+		}
 		if rec.Type == "response" && rec.ID != "" {
+			if id := c.firstPromptID.Load(); id != nil && rec.ID == *id && rec.Success && c.observer.Ack != nil {
+				c.observer.Ack(received)
+			}
 			c.mu.Lock()
 			if ch, ok := c.pending[rec.ID]; ok {
 				delete(c.pending, rec.ID)
@@ -462,7 +477,7 @@ func (c *Client) readLoop() {
 				// Run pumps persist tool/settle events; losing one would corrupt
 				// observed changed_files and review decisions. Backpressure is
 				// safe because the pump drains until after it unsubscribes.
-				ch <- rec
+				c.enqueueReliable(ch, rec)
 				continue
 			}
 			select {
@@ -523,6 +538,11 @@ func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any,
 }
 
 func (c *Client) call(ctx context.Context, cmdType string, extra map[string]any, beforeWrite func() error, timeouts ...time.Duration) (*EventRecord, error) {
+	if cmdType == "prompt" || cmdType == "steer" || cmdType == "follow_up" {
+		if err := c.checkPlanningReady(); err != nil {
+			return nil, err
+		}
+	}
 	timeout := c.cfg.CommandTimeout
 	if len(timeouts) > 0 && timeouts[0] > 0 {
 		timeout = timeouts[0]
@@ -660,13 +680,7 @@ func (c *Client) SetModelAndThinking(ctx context.Context, provider, modelID, thi
 	if err != nil {
 		return nil, err
 	}
-	level := thinkingLevel
-	if level == "" {
-		level = "off"
-	}
-	if !slices.Contains(levels, level) && len(levels) > 0 {
-		level = levels[0]
-	}
+	level := c.runtimeThinking(provider, modelID, thinkingLevel, levels)
 	if _, err := c.Call(ctx, "set_thinking_level", map[string]any{"level": level}); err != nil {
 		return nil, err
 	}
@@ -749,5 +763,38 @@ func (c *Client) WaitClosed(ctx context.Context) error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return c.cleanupErr
+	}
+}
+
+// RunObserver must be installed before Start. Callbacks run on the wire goroutines.
+type RunObserver struct {
+	WriteStart, WriteComplete, Ack, FirstText func(time.Time)
+	Queue                                     func(depth int, full bool, blocked time.Duration)
+}
+
+func (c *Client) SetRunObserver(o *RunObserver) { c.observer = o }
+
+func visibleTextDelta(raw []byte) bool {
+	if !bytes.Contains(raw, []byte(`"text_delta"`)) {
+		return false
+	}
+	var update struct {
+		Event struct{ Type, Delta string } `json:"assistantMessageEvent"`
+	}
+	return json.Unmarshal(raw, &update) == nil && update.Event.Type == "text_delta" && strings.TrimSpace(update.Event.Delta) != ""
+}
+
+func (c *Client) enqueueReliable(ch chan EventRecord, rec EventRecord) {
+	if c.observer == nil || c.observer.Queue == nil {
+		ch <- rec
+		return
+	}
+	select {
+	case ch <- rec:
+		c.observer.Queue(len(ch), false, 0)
+	default:
+		start := time.Now()
+		ch <- rec
+		c.observer.Queue(cap(ch), true, time.Since(start))
 	}
 }

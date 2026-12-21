@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type PlannedWork struct {
@@ -31,19 +32,23 @@ type DelegationPlan struct {
 	Tasks         []PlannedWork `json:"tasks"`
 	// Review asks the engine to append one read-only review gate after the plan. The
 	// Leader decides per plan; small or trivial edits should not request it.
-	Review     bool   `json:"review,omitempty"`
-	ReviewerID string `json:"reviewer_id,omitempty"` // Empty keeps the default gate choice.
+	Review      bool   `json:"review,omitempty"`
+	ReviewScope string `json:"review_scope,omitempty"`
+	ReviewerID  string `json:"reviewer_id,omitempty"` // Empty keeps the default gate choice.
 }
 type PlanNode struct {
-	Key        string   `json:"key"`
-	TaskID     string   `json:"task_id"`
-	EmployeeID string   `json:"assigned_employee_id"`
-	Title      string   `json:"title"`
-	Acceptance string   `json:"acceptance"`
-	OwnedPaths []string `json:"owned_paths,omitempty"`
-	DependsOn  []string `json:"depends_on,omitempty"`
-	Kind       string   `json:"kind,omitempty"`
-	ReadOnly   bool     `json:"read_only,omitempty"`
+	Key         string   `json:"key"`
+	TaskID      string   `json:"task_id,omitempty"`
+	Description string   `json:"description,omitempty"`
+	External    []string `json:"dependency_task_ids,omitempty"`
+	EmployeeID  string   `json:"assigned_employee_id"`
+	Title       string   `json:"title"`
+	Acceptance  string   `json:"acceptance"`
+	OwnedPaths  []string `json:"owned_paths,omitempty"`
+	DependsOn   []string `json:"depends_on,omitempty"`
+	Kind        string   `json:"kind,omitempty"`
+	ReviewScope string   `json:"review_scope,omitempty"`
+	ReadOnly    bool     `json:"read_only,omitempty"`
 
 	Assessment *WorkAssessment `json:"assessment,omitempty"`
 
@@ -65,6 +70,9 @@ func orderPlan(plan DelegationPlan) ([]PlannedWork, error) {
 	}
 	if len(plan.SharedContext) > maxBatchSharedContext {
 		return nil, fmt.Errorf("shared_context must be at most %d bytes", maxBatchSharedContext)
+	}
+	if plan.ReviewScope != "" && (!plan.Review || plan.ReviewScope != "changes" && plan.ReviewScope != "content") {
+		return nil, errors.New("review_scope requires review=true and changes or content")
 	}
 	if plan.ReviewerID != "" && (!plan.Review || len(plan.ReviewerID) > 128) {
 		return nil, errors.New("reviewer_id requires review=true and an exact reviewer ID")
@@ -147,8 +155,12 @@ func (e *Engine) DelegatePlan(ctx context.Context, parentID string, plan Delegat
 // delegatePlan commits one plan for a live Leader. build runs under Engine.mu
 // after the parent is verified, so workflow round budgets cannot race.
 func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*core.Task) (DelegationPlan, *WorkflowRunRef, error)) (*PlanReceipt, error) {
+	submittedAt := time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.delegatePlanLocked(ctx, parentID, build, nil, submittedAt)
+}
+func (e *Engine) delegatePlanLocked(ctx context.Context, parentID string, build func(*core.Task) (DelegationPlan, *WorkflowRunRef, error), approval *activation, submittedAt time.Time) (*PlanReceipt, error) {
 	if e.closed {
 		return nil, ErrClosed
 	}
@@ -169,159 +181,129 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 		return nil, ErrProjectStopping
 	}
 	parentJob := e.jobs[parentID]
+	if approval != nil {
+		parentJob = approval.parent
+	}
+	marker, marked := ctx.Value(planningKey{}).(planningRun)
+	if marked && (parentJob == nil || parentJob.planning != marker.revision || parentJob.runID != marker.run || parentID != marker.root) {
+		return nil, store.ErrPlanRevision
+	}
 	if parentJob == nil || parentJob.ctx.Err() != nil || store.Terminal(parent.Status) {
 		return nil, errors.New("only the active coordinator can submit a plan")
-	}
-	project, err := e.store.GetProject(ctx, parent.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	leader, err := e.store.GetEmployee(ctx, parent.AssignedEmployeeID)
-	if err != nil {
-		return nil, err
-	}
-	if project == nil || leader == nil || leader.Role != "leader" || parent.Mode != core.ModeLeader || project.LeaderEmployeeID != leader.ID {
-		return nil, errors.New("delegation requires the configured coordinator in team mode")
 	}
 	plan, workflow, err := build(parent)
 	if err != nil {
 		return nil, err
 	}
-	ordered, err := orderPlan(plan)
+	proposal := parentJob.planning > 0
+	if proposal && (!marked || workflow != nil) {
+		return nil, errPlanMode
+	}
+	if proposal {
+		if marker.proof == nil {
+			return nil, store.ErrPlanReadonly
+		}
+		select {
+		case <-marker.proof.ready:
+		default:
+			return nil, store.ErrPlanReadonly
+		}
+	}
+	if parent.Control.UserInterrupted || parent.Control.DispatchPaused {
+		return nil, errors.New("dispatch paused by user interruption; summarize existing outcomes only; user must explicitly continue as a new request")
+	}
+	run, revision, scope := parentJob.runID, parentJob.planning, scopeOf(parentJob.ctx)
+	phase, settled := parentJob.phase, parentJob.childrenSettled
+	var prepared *preparedDispatch
+	if workflow == nil && !proposal && approval == nil {
+		e.mu.Unlock()
+		func() {
+			defer e.mu.Lock()
+			prepared, err = e.prepareDispatch(ctx, parent, plan, workflow, scope, false)
+		}()
+	} else {
+		prepared, err = e.prepareDispatch(ctx, parent, plan, workflow, scope, proposal)
+	}
 	if err != nil {
 		return nil, err
 	}
-	encoded, _ := json.Marshal(plan)
-	if workflow != nil {
-		encoded, _ = json.Marshal(struct {
-			Plan     DelegationPlan  `json:"plan"`
-			Workflow *WorkflowRunRef `json:"workflow"`
-		}{plan, workflow})
-	}
-	digest := sha256.Sum256(encoded)
-	hash := fmt.Sprintf("%x", digest[:])
-	assessments := make([]*WorkAssessment, 0, len(ordered)+1)
-	for _, work := range ordered {
-		assessments = append(assessments, work.Assessment)
-	}
-	if plan.Review {
-		assessments = append(assessments, nil)
-	}
-	if err := e.dispatchAllowed(ctx, parentID, assessments...); err != nil {
+	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	existing, err := e.store.TaskPlan(ctx, parentID, plan.ID)
+	if e.closed {
+		return nil, ErrClosed
+	}
+	if e.fencedLocked(parent.ProjectID, parent.ConversationID) {
+		return nil, ErrProjectStopping
+	}
+	if e.jobs[parentID] != parentJob || parentJob.ctx.Err() != nil || parentJob.runID != run || parentJob.planning != revision || scopeOf(parentJob.ctx) != scope ||
+		parentJob.phase != phase || parentJob.childrenSettled != settled || parentJob.questionsClosed {
+		return nil, store.ErrPlanStale
+	}
+	snap, ordered, receipt := prepared.snapshot, prepared.ordered, prepared.receipt
+	tasks, members, acpGrants := prepared.tasks, prepared.members, prepared.grants
+	project, encoded := &snap.Project, prepared.encoded
+	if prepared.existing != "" {
+		return e.replayDispatchLocked(ctx, parentID, prepared.existing, receipt.Hash, prepared.assessments, proposal || approval != nil)
+	}
+	seen := map[string]bool{}
+	for i, work := range ordered {
+		if work.Assessment == nil || work.Assessment.Escalates == "" {
+			continue
+		}
+		handoff, err := e.assessmentHandoff(ctx, parent, members[work.EmployeeID], work.Assessment, seen)
+		if err != nil {
+			return nil, fmt.Errorf("task %s: %w", work.Key, err)
+		}
+		if !proposal {
+			tasks[i].InputHandoff = handoff
+		}
+	}
+	if proposal || approval != nil {
+		directory := marker.directory
+		if approval != nil {
+			directory = approval.directory
+		} else if err := checkPlanReceiptSize(receipt); err != nil {
+			return nil, err
+		}
+		preview, binding, err := e.planEvidence(ctx, parentID, receipt, ordered, directory)
+		if err != nil {
+			return nil, err
+		}
+		if proposal {
+			if err = e.store.Propose(ctx, parentID, parentJob.runID, plan.ID, string(encoded), preview, binding, parentJob.planning); err != nil {
+				return nil, err
+			}
+			select {
+			case parentJob.yield <- struct{}{}:
+			default:
+			}
+			return receipt, nil
+		}
+		if preview != string(approval.draft.Preview) || binding != approval.draft.Binding {
+			return nil, store.ErrPlanStale
+		}
+	}
+	payload, _ := json.Marshal(receipt)
+	if approval != nil {
+		return e.activatePlan(ctx, approval, project, parent, tasks, members, acpGrants, receipt, string(payload), submittedAt)
+	}
+	existing, err := e.store.CommitDispatch(ctx, snap, tasks, string(payload))
 	if err != nil {
 		return nil, err
 	}
 	if existing != "" {
-		var receipt PlanReceipt
-		if json.Unmarshal([]byte(existing), &receipt) != nil {
-			return nil, errors.New("invalid stored plan")
-		}
-		if receipt.Hash != hash {
-			return nil, errors.New("plan_id already exists with different work; choose a new ID for a revised plan")
-		}
-		for i := range receipt.Tasks {
-			if receipt.Tasks[i].Kind == core.TaskKindReview {
-				receipt.Tasks[i].ReadOnly = true
-			}
-		}
-		return &receipt, nil
-	}
-	children, err := e.store.ListSubtasks(ctx, parentID)
-	if err != nil {
-		return nil, err
-	}
-	if len(children)+len(ordered) > 32 {
-		return nil, errors.New("task delegation budget exceeded (32 children)")
-	}
-	completed := make(map[string]bool, len(children))
-	for _, child := range children {
-		if child.Status == core.TaskCompleted && child.ProjectID == parent.ProjectID {
-			completed[child.ID] = true
-		}
-	}
-	receipt := &PlanReceipt{ID: plan.ID, Summary: plan.Summary, SharedContext: strings.TrimSpace(plan.SharedContext), Hash: hash, Tasks: []PlanNode{}, Workflow: workflow}
-	ids := map[string]string{}
-	tasks := make([]*core.Task, 0, len(ordered)+1)
-	members := make(map[string]*core.Employee)
-	acpGrants := make(map[string]bool) // keyed by task, not Bot: assessments can differ
-	hasReviewer := false
-	seenEscalations := map[string]bool{}
-	for _, work := range ordered {
-		target, err := e.delegationEmployeeFor(ctx, parent, parentJob, work.EmployeeID, workflow != nil, work.Assessment, work.ReadOnly)
-		if err != nil {
-			return nil, err
-		}
-		emp := target.Employee
-		members[emp.ID] = emp
-		if emp.Role == "leader" || emp.ID == leader.ID {
-			return nil, errors.New("plan targets must be worker members; recursive delegation is disabled")
-		}
-		hasReviewer = hasReviewer || (emp.Role == "reviewer" && emp.ID == work.EmployeeID)
-		handoff, err := e.assessmentHandoff(ctx, parent, emp, work.Assessment, seenEscalations)
-		if err != nil {
-			return nil, fmt.Errorf("task %s: %w", work.Key, err)
-		}
-		id := core.NewID("task")
-		ids[work.Key] = id
-		acpGrants[id] = target.allowACP
-		dependencies := make([]string, 0, len(work.DependencyTaskIDs)+len(work.DependsOn))
-		for _, source := range work.DependencyTaskIDs {
-			if !completed[source] {
-				ok, depErr := e.isEarlierCompletedConversationDeliverable(ctx, parent, source)
-				if depErr != nil {
-					return nil, depErr
-				}
-				if !ok {
-					return nil, fmt.Errorf("task %s: dependency_task_ids must name completed siblings under this parent or completed deliverables from an earlier settled turn in this conversation", work.Key)
-				}
-			}
-			dependencies = append(dependencies, source)
-		}
-		for _, dep := range work.DependsOn {
-			dependencies = append(dependencies, ids[dep])
-		}
-		tasks = append(tasks, &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parentID, AssignedEmployeeID: emp.ID, Title: work.Title, Description: work.Description + "\n\nAcceptance criteria:\n" + work.Acceptance, DependencyTaskIDs: dependencies, InputHandoff: handoff, Mode: core.ModeDirect, Status: core.TaskPending, ReadOnly: work.ReadOnly})
-		receipt.Tasks = append(receipt.Tasks, PlanNode{Key: work.Key, TaskID: id, EmployeeID: emp.ID, Title: work.Title, Acceptance: work.Acceptance, OwnedPaths: work.OwnedPaths, DependsOn: work.DependsOn, ReadOnly: work.ReadOnly, Assessment: work.Assessment, Level: emp.TaskLevel})
-	}
-	if hasReviewer && plan.ReviewerID != "" {
-		return nil, errors.New("use reviewer_id for the review gate, not alongside an ordinary reviewer task")
-	}
-	if plan.Review && !hasReviewer {
-		if len(children)+len(tasks) >= 32 {
-			return nil, errors.New("requested review exceeds the task delegation budget (32 children)")
-		}
-		rows, err := e.store.ListEmployees(ctx)
-		if err != nil {
-			return nil, err
-		}
-		routes := e.routesFor(ctx, parent, project)
-		routes.acp = routes.acp && workflow == nil && scopeOf(parentJob.ctx).leads(parent)
-		reviewer := routes.selectGateMember(rows, plan.ReviewerID)
-		if reviewer == nil || reviewer.ID == leader.ID {
-			return nil, errors.New("requested review needs an eligible reviewer: use team_list for an enabled reviewer with review capability; never silently replace an explicit choice")
-		}
-		if reviewer.IsACPEmployee() && !routes.remote {
-			return nil, ErrLocalACPReviewUnsupported
-		}
-		members[reviewer.ID] = reviewer
-		task, node := reviewGateTask(parent, reviewer.ID, plan, tasks, receipt.Tasks)
-		if reviewer.IsACPEmployee() {
-			acpGrants[task.ID] = true
-		}
-		tasks = append(tasks, task)
-		receipt.Tasks = append(receipt.Tasks, node)
-	}
-	payload, _ := json.Marshal(receipt)
-	if err = e.store.CreateDispatchTasks(ctx, tasks, string(payload)); err != nil {
-		return nil, err
+		return e.replayDispatchLocked(ctx, parentID, existing, receipt.Hash, prepared.assessments, false)
 	}
 	jobs := make([]*job, 0, len(tasks))
 	for _, task := range tasks {
 		child := e.newJobLocked(acpChildContext(parentJob.ctx, task, acpGrants[task.ID]), task)
+		child.submittedAt = submittedAt
 		child.admitted = members[task.AssignedEmployeeID]
+		if parentJob.approved && !child.admitted.IsACPEmployee() {
+			child.timings = &phaseClock{}
+			child.barrier = parentJob.barrier
+		}
 		jobs = append(jobs, child)
 	}
 	select {
@@ -334,12 +316,73 @@ func (e *Engine) delegatePlan(ctx context.Context, parentID string, build func(*
 	return receipt, nil
 }
 
+// Keep the existing plan-ID replay contract. An exact duplicate under a new
+// key is not a new assignment. Never infer equivalence from role/title alone,
+// silently drop a DAG node, or prevent a fresh check after a plan settles.
+func rejectRepeatedDispatch(plans []string, plan DelegationPlan, ordered []PlannedWork, children []core.Task) error {
+	seen := map[string]string{}
+	for _, work := range ordered {
+		key := work.Key
+		work.Key = ""
+		data, err := json.Marshal(work)
+		if err != nil {
+			return err
+		}
+		if first, ok := seen[string(data)]; ok {
+			return fmt.Errorf("tasks %q and %q duplicate the same assignment; use one owner and reference that step, or specify the different scope", first, key)
+		}
+		seen[string(data)] = key
+	}
+	active := map[string]bool{}
+	for _, child := range children {
+		if !store.Terminal(child.Status) {
+			active[child.ID] = true
+		}
+	}
+	if len(active) == 0 {
+		return nil
+	}
+	for _, raw := range plans {
+		var prior PlanReceipt
+		if json.Unmarshal([]byte(raw), &prior) != nil || prior.Workflow != nil {
+			continue
+		}
+		for _, step := range prior.Tasks {
+			if !active[step.TaskID] {
+				continue
+			}
+			plan.ID = prior.ID
+			data, err := json.Marshal(plan)
+			if err != nil {
+				return err
+			}
+			if fmt.Sprintf("%x", sha256.Sum256(data)) == prior.Hash {
+				return fmt.Errorf("identical plan %q is still active (task %s); wait for its delivery instead of dispatching again", prior.ID, step.TaskID)
+			}
+			break
+		}
+	}
+	return nil
+}
+
 const reviewGateKey = "review_gate"
 const reviewSkippedPrefix = "[Review skipped]"
 
 // reviewGateTask appends a reviewer node that waits for every implementation task.
 // Dependencies are direct so the reviewer receives each delivery's changed files.
 func reviewGateTask(parent *core.Task, reviewerID string, plan DelegationPlan, tasks []*core.Task, nodes []PlanNode) (*core.Task, PlanNode) {
+	node := reviewGateNode(reviewerID, plan, nodes)
+	deps := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		deps = append(deps, task.ID)
+	}
+	title, acceptance := node.Title, node.Acceptance
+	id := core.NewID("task")
+	task := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: reviewerID, Title: title, Description: scopedReviewBrief(node.ReviewScope) + "\n\nPlan summary: " + store.BoundText(plan.Summary, 2048) + "\n\nAcceptance criteria:\n" + acceptance, DependencyTaskIDs: deps, Mode: core.ModeDirect, Status: core.TaskPending, Kind: core.TaskKindReview, ReadOnly: true}
+	node.TaskID = id
+	return task, node
+}
+func reviewGateNode(reviewerID string, plan DelegationPlan, nodes []PlanNode) PlanNode {
 	key := reviewGateKey
 	for used := true; used; {
 		used = false
@@ -350,26 +393,23 @@ func reviewGateTask(parent *core.Task, reviewerID string, plan DelegationPlan, t
 			}
 		}
 	}
-	deps, keys := make([]string, 0, len(tasks)), make([]string, 0, len(nodes))
-	for i, task := range tasks {
-		deps = append(deps, task.ID)
-		keys = append(keys, nodes[i].Key)
+	keys := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		keys = append(keys, node.Key)
 	}
 	acceptance := "First line is APPROVE or CHANGES_REQUESTED; every finding cites path:line with a concrete fix."
 	title := "Review · " + store.BoundText(plan.Summary, 200)
-	id := core.NewID("task")
-	task := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: reviewerID, Title: title, Description: reviewGateBrief + "\n\nPlan summary: " + store.BoundText(plan.Summary, 2048) + "\n\nAcceptance criteria:\n" + acceptance, DependencyTaskIDs: deps, Mode: core.ModeDirect, Status: core.TaskPending, Kind: core.TaskKindReview, ReadOnly: true}
-	return task, PlanNode{Key: key, TaskID: id, EmployeeID: reviewerID, Title: title, Acceptance: acceptance, DependsOn: keys, Kind: core.TaskKindReview, ReadOnly: true}
+	return PlanNode{Key: key, EmployeeID: reviewerID, Title: title, Acceptance: acceptance, DependsOn: keys, ReviewScope: plan.ReviewScope, Kind: core.TaskKindReview, ReadOnly: true}
 }
 
 // reviewHasWork reports whether any completed dependency produced observable changes.
 // Shell activity counts conservatively because its file effects are not tracked.
 func reviewHasWork(deps []*core.Task) bool {
 	for _, dep := range deps {
-		if dep.Handoff == nil || !strings.HasPrefix(dep.Handoff.TestEvidence, "Engine observed") {
+		if dep.Handoff == nil || !strings.HasPrefix(dep.Handoff.TestEvidence, "Engine observed no successful write/edit tool calls.") {
 			return true // no engine observation available: review rather than guess
 		}
-		if len(dep.Handoff.ChangedFiles) > 0 || strings.Contains(dep.Handoff.TestEvidence, shellUntrackedMarker) {
+		if len(dep.Handoff.ChangedFiles) > 0 || strings.Contains(dep.Handoff.TestEvidence, shellUntrackedMarker) || strings.Contains(dep.Handoff.TestEvidence, incompleteObservationNote) {
 			return true
 		}
 	}

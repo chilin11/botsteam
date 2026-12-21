@@ -87,7 +87,7 @@ func TestReadOnlyRunBlocksMutationsAndAllowsReadTools(t *testing.T) {
 	if !run.ReadOnly {
 		t.Fatal("ReadOnly flag not preserved by Lookup")
 	}
-	for _, allowed := range []string{"read", "grep", "find", "ls", "code_query", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "todo_write", "ask_user", "web_search", "Browser", "computer_screenshot"} {
+	for _, allowed := range []string{"read", "grep", "find", "ls", "code_query", "memory_list", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "todo_write", "ask_user", "web_search", "Browser", "computer_screenshot"} {
 		if !run.AllowsTool(allowed) {
 			t.Fatalf("read-only run unexpectedly blocked %q", allowed)
 		}
@@ -112,5 +112,29 @@ func TestReadOnlyRunBlocksMutationsAndAllowsReadTools(t *testing.T) {
 	}
 	if len(broker.List("")) != 0 {
 		t.Fatal("read-only rejections created approval entries")
+	}
+}
+
+func TestRoleToolRepoMap(t *testing.T) {
+	root := t.TempDir()
+	ctx := WithLocalPiRepoMap(t.Context(), root, "o200k_base")
+	run := Run{Context: ctx, Root: root, ToolCapabilities: []string{"files"}}
+	if !run.AllowsTool("repo_map") {
+		t.Fatal("ordinary Pi denied")
+	}
+	for _, change := range []func(*Run){
+		func(r *Run) { r.Context = t.Context() }, func(r *Run) { r.Context = WithLocalPiRepoMap(ctx, root, "unknown") }, func(r *Run) { r.Root = RemoteRootKey("a", "b") }, func(r *Run) { r.ReviewOnly = true }, func(r *Run) { r.ReadOnly = true }, func(r *Run) { r.ToolCapabilities = []string{} }, func(r *Run) { r.WorkspaceMissing = "missing" },
+	} {
+		r := run
+		change(&r)
+		if r.AllowsTool("repo_map") {
+			t.Fatal("unexpected grant")
+		}
+	}
+	run.ReadOnly = true
+	for _, name := range []string{"write", "edit", "bash", "powershell", "plugin_call", "mcp__server__call", "tool_search"} {
+		if run.AllowsTool(name) {
+			t.Fatal(name)
+		}
 	}
 }

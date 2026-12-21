@@ -5,18 +5,33 @@
   class HistorySearch {
     constructor(options) { this.o = options; this.generation = 0; this.hits = []; this.before = 0; this.loading = false; }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
+    // ⌘⇧F / Ctrl+Shift+F is owned by BotsTeamAppCommands ("search" presses this button),
+    // so IME, modal, platform-modifier and menu-echo rules match every other shortcut.
     init(button) {
+      this.button = button;
       button?.addEventListener("click", () => this.open());
-      document.addEventListener("keydown", event => {
-        if (event.isComposing || event.keyCode === 229 || event.repeat || event.altKey || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== "f") return;
-        if (document.querySelector("dialog[open], .grok-modal-overlay.active")) return;
-        event.preventDefault(); this.open();
-      });
+      this.localize();
     }
-    // query: optional text from the sidebar search box; searched right away.
+    shortcut() {
+      const nav = globalThis.navigator, apple = /Mac|iPhone|iPad/.test(nav?.platform || nav?.userAgent || "");
+      return apple ? {label: "⌘⇧F", aria: "Meta+Shift+F"} : {label: "Ctrl+Shift+F", aria: "Control+Shift+F"};
+    }
+    // Button hint follows the language and keyboard; call again after a language switch.
+    localize() {
+      if (!this.button) return;
+      const {label, aria} = this.shortcut();
+      this.button.title = this.text(`搜索聊天记录 · ${label}`, `Search chat history · ${label}`);
+      this.button.setAttribute("aria-keyshortcuts", aria);
+    }
+    // query: optional text (sidebar search box, quick-jump panel); searched right away.
     open(query = "") {
-      if (this.dialog?.open) { this.input.focus(); return; }
+      const text = typeof query === "string" ? query.trim() : "";
+      if (this.dialog?.open) {
+        if (text && text !== this.input.value.trim()) { this.input.value = text; this.reset(); this.search(); }
+        this.input.focus(); return;
+      }
       if (document.querySelector("dialog[open], .grok-modal-overlay.active")) return;
+      this.localize();
       this.returnFocus = document.activeElement;
       this.scope = this.o.project()?.id || "";
       const dialog = this.dialog = node("dialog", "history-search-dialog");
@@ -40,7 +55,7 @@
       });
       input.addEventListener("input", changed); scope.addEventListener("change", changed);
       dialog.addEventListener("close", () => { this.reset(); dialog.remove(); this.returnFocus?.focus?.({preventScroll:true}); });
-      dialog.append(head, form, scopeLabel, hint, status, this.results, more); document.body.append(dialog); dialog.showModal(); this.reset(); input.focus(); if (typeof query === "string" && query.trim()) { input.value = query.trim(); this.search(); }
+      dialog.append(head, form, scopeLabel, hint, status, this.results, more); document.body.append(dialog); dialog.showModal(); this.reset(); input.focus(); if (text) { input.value = text; this.search(); }
     }
     reset() {
       clearTimeout(this.timer); this.abort?.abort(); this.generation++;

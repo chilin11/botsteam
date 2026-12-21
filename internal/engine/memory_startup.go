@@ -19,7 +19,6 @@ const (
 	memoryStartupFull        = 2
 	memoryStartupCards       = 2
 	memoryCardRepresentation = "card"
-	memoryCardSummaryRunes   = 120
 )
 
 func coreFingerprint(mems []core.MemoryEntry) string {
@@ -50,15 +49,14 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 		return err
 	}
 	skip := map[string]bool{}
+	for id := range packet.employeeSkip {
+		skip[id] = true
+	}
 	for _, m := range coreMems {
 		skip[m.ID] = true
 	}
-	mems = slices.DeleteFunc(mems, func(m core.MemoryEntry) bool { return skip[m.ID] })
-	budget := memoryStartupBudget
-	if len(packet.Core) > 0 {
-		b, _ := json.Marshal(packet.Core)
-		budget += len(b)
-	}
+	mems = slices.DeleteFunc(mems, func(m core.MemoryEntry) bool { return skip[m.ID] || m.PinTier != core.MemoryPinNone })
+	budget := memoryStartupBudget + packet.Core.packedBytes() + packet.EmployeeCore.packedBytes()
 	full, cards := 0, 0
 	offer := func(row recalledMemory, allowFull bool) {
 		if allowFull {
@@ -92,7 +90,7 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 	if cards >= memoryStartupCards {
 		return nil
 	}
-	return e.offerCrossMemories(ctx, t, env, query, pins, skip, func(row recalledMemory) bool {
+	return e.offerCrossMemories(ctx, t, env, query, pins, skip, packet.employeePolicy, func(row recalledMemory) bool {
 		offer(row, false)
 		return cards < memoryStartupCards
 	})
@@ -100,7 +98,7 @@ func (e *Engine) attachStartupMemories(ctx context.Context, t *core.Task, p *cor
 
 // offerCrossMemories finds the Bot's strongly matching memories that the
 // same-project, same-environment startup search excludes by design.
-func (e *Engine) offerCrossMemories(ctx context.Context, t *core.Task, env, query string, pins map[string]int, skip map[string]bool, offer func(recalledMemory) bool) error {
+func (e *Engine) offerCrossMemories(ctx context.Context, t *core.Task, env, query string, pins map[string]int, skip map[string]bool, snapshot store.MemoryPolicy, offer func(recalledMemory) bool) error {
 	evidence := store.CrossMemoryEvidence(query)
 	if evidence == nil {
 		return nil
@@ -112,10 +110,13 @@ func (e *Engine) offerCrossMemories(ctx context.Context, t *core.Task, env, quer
 	policy, _ := e.store.ProjectMemoryPolicy(ctx, t.ProjectID) // errors fail closed to off
 	names := map[string]string{}
 	for _, m := range mems {
-		if skip[m.ID] || pins[m.ID] == m.Revision || m.ProjectID == t.ProjectID && m.SourceEnvironment == env || !evidence(m) {
+		if m.PinTier != core.MemoryPinNone || skip[m.ID] || pins[m.ID] == m.Revision || m.ProjectID == t.ProjectID && m.SourceEnvironment == env || !evidence(m) {
 			continue
 		}
 		if m.ProjectID != "" && m.ProjectID != t.ProjectID {
+			if snapshot != policy {
+				continue
+			}
 			switch policy.CrossProject {
 			case store.MemorySummary: // explicit opt-in
 			case store.MemoryRefOnly:
@@ -149,12 +150,9 @@ func memoryCardRow(row recalledMemory) recalledMemory {
 	if row.Representation == refOnly {
 		return row
 	}
-	summary := []rune(row.Content)
-	if len(summary) > memoryCardSummaryRunes {
-		summary = append(summary[:memoryCardSummaryRunes-1], '…')
-	}
+	summary, source := store.EffectiveMemorySummary(core.MemoryEntry{Content: row.Content, Summary: row.authoredSummary})
 	return recalledMemory{ID: row.ID, Revision: row.Revision, Scope: row.Scope, ProjectID: row.ProjectID, LearnedIn: row.LearnedIn,
-		Trust: row.Trust, Kind: row.Kind, Title: row.Title, Content: string(summary), Verification: row.Verification,
+		Trust: row.Trust, Kind: row.Kind, Title: row.Title, Content: summary, SummarySource: source, Verification: row.Verification,
 		Retrieval: row.Retrieval, Applicability: row.Applicability, Freshness: row.Freshness,
 		Representation: memoryCardRepresentation, ReadRequired: true}
 }

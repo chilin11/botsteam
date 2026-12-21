@@ -89,24 +89,60 @@
       const rate = this.cache(tokens);
       return `${this.number(tokens?.total)} Tokens${rate === "—" ? "" : ` · ${this.text("缓存", "Cache")} ${rate}`}`;
     }
-    speed(sample) {
+    speedRate(sample) {
       if (![sample?.output_tokens, sample?.duration_ms, sample?.measured_calls].every(n => Number.isSafeInteger(n) && n > 0)) return "";
       const rounded = Math.round(sample.output_tokens / sample.duration_ms * 1000);
-      return `${rounded || "<1"} tok/s${sample.partial ? this.text("（部分）", " (partial)") : ""}`;
+      return String(rounded || "<1");
+    }
+    speed(sample) {
+      const rate = this.speedRate(sample);
+      return rate ? rate + " tok/s" + (sample.partial ? this.text("（部分）", " (partial)") : "") : "";
     }
     speedDetail(sample) {
-      if (!this.speed(sample)) return "";
+      if (!this.speedRate(sample)) return "";
       return this.text(`已测 ${this.exact(sample.measured_calls)} 次请求：${this.exact(sample.output_tokens)} 输出 token ÷ ${this.exact(sample.duration_ms)} ms；并行请求分别计时，不含工具和任务等待。`, `Measured ${this.exact(sample.measured_calls)} requests: ${this.exact(sample.output_tokens)} output tokens / ${this.exact(sample.duration_ms)} ms. Parallel request times are added; tools and time between requests are excluded.`);
     }
     // Exact counts stay one hover away instead of filling the table.
     detail(tokens) { return tokens ? parts.map(([key, zh, en]) => `${this.text(zh, en)} ${this.exact(tokens[key])}`).join(" · ") : ""; }
+    metrics(data, speed, ended) {
+      const cells = [];
+      const add = (kind, value, unit, before = false) => {
+        const cell = node("span", "usage-metric is-" + kind);
+        if (cells.length) cell.appendChild(node("span", "usage-separator", " · "));
+        const number = node("strong", "usage-value", value), label = node("span", "usage-unit", unit);
+        if (before) cell.append(label, number); else cell.append(number, label);
+        cells.push(cell);
+        return cell;
+      };
+      if (data.tokens) {
+        add("tokens", this.number(data.tokens.total), " Tokens");
+        const rate = this.cache(data.tokens);
+        if (rate !== "—") add("cache", rate, this.text("缓存 ", "Cache "), true);
+      }
+      if (speed) {
+        const cell = add("speed", speed, " tok/s");
+        if (data.speed.partial) cell.appendChild(node("span", "usage-partial", this.text("（部分）", " (partial)")));
+        cell.title = this.speedDetail(data.speed);
+      }
+      const notes = [];
+      if (ended) notes.push(this.text(...ended));
+      if (!data.complete && data.tokens) notes.push(this.text("不完整", "incomplete"));
+      if (notes.length) add("note", notes.join(" · "), "");
+      return cells;
+    }
     render(entry) {
       const data = entry.data;
+      // Streaming another turn must not rebuild settled tables or move their scroll/focus.
+      const names = data?.bots.map(bot => this.o.name(bot.employee_id) || bot.employee_id);
+      const language = this.o.language();
+      if (data && entry.painted === data && entry.language === language && names.every((name, i) => name === entry.names[i])) return;
+      entry.painted = data; entry.names = names; entry.language = language;
       // A read in flight already holds its line (title only), so the numbers fill in
       // place instead of inserting a new line under every settled round.
       entry.el.hidden = !data && !entry.error && !entry.loading && !entry.timer;
       entry.title.textContent = this.text("本轮用量", "Usage this turn");
       if (!data) {
+        entry.meta.title = "";
         entry.meta.textContent = entry.error ? this.text("读取失败", "Failed to load") : "";
         if (entry.error) {
           const retry = node("button", "text-btn", this.text("重试", "Retry")); retry.type = "button";
@@ -119,13 +155,13 @@
       const idle = data.status && data.status !== "completed" && data.bots.every(bot => !bot.runs);
       if (idle) { entry.el.hidden = true; return; }
       // Unknown figures (e.g. an ACP Run without speed or cache data) are left out, never labelled "unknown".
-      const count = data.bots.length, total = data.tokens ? this.figure(data.tokens) : "";
+      const count = data.bots.length;
       // A stopped or failed round still spent these tokens; say how it ended instead of hiding it.
       const ended = { cancelled: ["已停止", "stopped"], failed: ["失败", "failed"], interrupted: ["已中断", "interrupted"] }[data.status];
-      const speed = this.speed(data.speed);
+      const speed = this.speedRate(data.speed);
       // Nothing measured at all (e.g. only ACP Runs without usage records): no usage line.
-      if (!total && !speed) { entry.el.hidden = true; return; }
-      entry.meta.textContent = [total, speed, ended ? this.text(...ended) : "", data.complete || !total ? "" : this.text("不完整", "incomplete")].filter(Boolean).join(" · ");
+      if (!data.tokens && !speed) { entry.el.hidden = true; return; }
+      entry.meta.replaceChildren(...this.metrics(data, speed, ended));
       entry.meta.title = this.detail(data.tokens);
       entry.el.dataset.complete = String(data.complete);
       const table = node("table", "turn-usage-table"), head = node("thead", ""), headings = node("tr", ""), body = node("tbody", "");
@@ -138,12 +174,20 @@
       const appendCounts = (row, tokens, sample) => {
         const blank = value => value === "—" ? "" : value;
         for (const value of [blank(this.number(tokens?.total)), ...(cache ? [blank(this.cache(tokens))] : [])]) { const cell = node("td", "turn-usage-number", value); if (value) cell.title = this.detail(tokens); row.appendChild(cell); }
-        if (speed) { const value = this.speed(sample), cell = node("td", "turn-usage-number", value); if (value) cell.title = this.speedDetail(sample); row.appendChild(cell); }
+        if (speed) {
+          const rate = this.speedRate(sample), cell = node("td", "turn-usage-number");
+          if (rate) {
+            cell.textContent = rate + " tok/s";
+            if (sample.partial) cell.appendChild(node("span", "usage-partial", this.text("（部分）", " (partial)")));
+            cell.title = this.speedDetail(sample);
+          }
+          row.appendChild(cell);
+        }
       };
-      for (const bot of data.bots) {
+      for (const [i, bot] of data.bots.entries()) {
         const row = node("tr", "turn-usage-bot"), identity = node("th", "turn-usage-identity"); identity.scope = "row";
         const uncertain = known(bot) && bot.partial_runs;
-        identity.appendChild(node("strong", "", this.o.name(bot.employee_id) || bot.employee_id));
+        identity.appendChild(node("strong", "", names[i]));
         identity.appendChild(node("span", "turn-usage-model", (bot.models || []).join(" · ") || this.text("无模型调用", "No model calls")));
         if (uncertain) {
           const note = node("span", "turn-usage-uncertain", this.text(`${bot.partial_runs} 次过程采样`, `${bot.partial_runs} partial`));
@@ -165,7 +209,7 @@
       const after = new Map(), visible = new Set(entries.filter((_, i) => nodes[i]).map(entry => entry.id));
       // Anchor after the last visible root entry, never a hidden member reply.
       for (const group of groups) {
-        const last = group.entries.findLast(entry => visible.has(entry.id));
+        const last = group.entries.findLast(entry => visible.has(entry.id) && entry.kind !== "restore");
         if (!last) continue;
         const cards = [changes?.(group), this.card(group)].filter(Boolean).map(card => window.BotsTeamTurnChanges?.restore ? window.BotsTeamTurnChanges.restore(card) : card);
         if (cards.length) after.set(last.id, cards);

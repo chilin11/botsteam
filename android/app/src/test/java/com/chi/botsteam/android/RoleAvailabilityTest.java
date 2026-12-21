@@ -39,6 +39,42 @@ public class RoleAvailabilityTest {
         assertTrue("the Coordinator may have a fallback model", RoleAvailability.fallbackChoice(true, "cpa", "gpt-5", "claude", "opus"));
         assertFalse(RoleAvailability.fallbackChoice(false, "cpa", "gpt-5", "", "opus"));
     }
+    @Test public void fallbackThinkingNeedsTheServerFieldAndAFallbackModel() {
+        // org.json is an unmocked stub in JVM tests: exercise the pure overload.
+        assertTrue("legacy empty value still means the server supports the field", RoleAvailability.canSetFallbackThinking("", "cpa", "opus"));
+        assertTrue(RoleAvailability.canSetFallbackThinking("high", "cpa", "opus"));
+        assertFalse("older computer omits the field", RoleAvailability.canSetFallbackThinking(null, "cpa", "opus"));
+        assertFalse(RoleAvailability.canSetFallbackThinking(Boolean.TRUE, "cpa", "opus"));
+        assertFalse("no fallback model", RoleAvailability.canSetFallbackThinking("", "", ""));
+        assertFalse(RoleAvailability.canSetFallbackThinking("", "cpa", " "));
+    }
+
+    @Test public void newFallbackModelUsesItsOwnDefaultLevel() {
+        assertEquals("high", RoleAvailability.fallbackThinkingFor("cpa", "opus", Arrays.asList("off", "low", "high"), "high"));
+        assertEquals("unsupported default falls back to medium", "medium", RoleAvailability.fallbackThinkingFor("cpa", "opus", Arrays.asList("low", "medium", "high"), "xhigh"));
+        assertEquals("first level that is not off", "low", RoleAvailability.fallbackThinkingFor("cpa", "opus", Arrays.asList("off", "low", "high"), ""));
+        assertEquals("off", RoleAvailability.fallbackThinkingFor("cpa", "fast", Collections.singletonList("off"), ""));
+        assertEquals("clearing the fallback clears its level", "", RoleAvailability.fallbackThinkingFor("", "", Arrays.asList("low", "high"), "high"));
+        assertEquals("unlisted model: the computer picks its default", "", RoleAvailability.fallbackThinkingFor("cpa", "gone", null, ""));
+    }
+
+    @Test public void legacyEmptyFallbackLevelShowsTheEffectiveDefault() {
+        assertEquals("默认(高)", RoleAvailability.fallbackThinkingLabel("", Arrays.asList("off", "low", "high"), "high", true));
+        assertEquals("Default (Low)", RoleAvailability.fallbackThinkingLabel("", Arrays.asList("off", "low", "high"), "", false));
+        assertEquals("Default", RoleAvailability.fallbackThinkingLabel("", null, "", false));
+        assertEquals("超高", RoleAvailability.fallbackThinkingLabel("xhigh", Arrays.asList("low", "xhigh"), "low", true));
+    }
+
+    @Test public void defaultThinkingMatchesTheServerOrder() {
+        assertEquals("low", MobileFeatures.defaultThinking(Arrays.asList("low", "medium"), "low"));
+        assertEquals("medium", MobileFeatures.defaultThinking(Arrays.asList("low", "medium"), "max"));
+        assertEquals("minimal", MobileFeatures.defaultThinking(Arrays.asList("off", "minimal", "low"), ""));
+        assertEquals("off", MobileFeatures.defaultThinking(Collections.singletonList("off"), null));
+        assertEquals("off", MobileFeatures.defaultThinking(Collections.emptyList(), ""));
+        assertEquals("same model keeps a supported level", "low", MobileFeatures.preferredThinking(Arrays.asList("off", "low", "high"), "high", true, "low"));
+        assertEquals("high", MobileFeatures.preferredThinking(Arrays.asList("off", "low", "high"), "high", false, "low"));
+    }
+
     @Test public void fallbackNoticeUsesFixedCopyAndBoundedModelIds() {
         assertEquals("cpa/gpt-5 失败（服务商限流），此 Bot 已改用备用模型 claude/opus 继续本任务；失败那次可能留下部分改动。",
                 ProviderNotice.fallbackText("cpa/gpt-5", "claude/opus", "rate_limit", "", true));

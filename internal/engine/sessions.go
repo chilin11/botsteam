@@ -44,6 +44,7 @@ type sessionPlan struct {
 
 // Delivery cursors are committed only after a settled turn, not prompt acceptance.
 type sessionMarker struct {
+	PiWitness           *piWitness        `json:"pi_turn_witness,omitempty"`
 	PrivateEpoch        int64             `json:"private_memory_epoch,omitempty"`
 	TaskID              string            `json:"task_id"`
 	WorkItem            string            `json:"work_item,omitempty"` // member work item (Leader turn or retry chain) of TaskID
@@ -444,19 +445,53 @@ func contextHashes(prompt promptPayload, team []teamMember) (teamSHA, rulesSHA s
 	return shortHash(string(t)), shortHash(string(r))
 }
 
+// A prior turn's valid checkpoint cannot stand in for this task after dispatch.
+func (e *Engine) preparePiLeaderResume(ctx context.Context, plan *sessionPlan, taskID string, firstAttempt bool) error {
+	if plan.kind == sessionNewTurn {
+		reentry := !firstAttempt
+		if !reentry {
+			var err error
+			reentry, err = e.store.PiLeaderReentry(ctx, taskID)
+			if err != nil {
+				return err
+			}
+		}
+		if reentry {
+			plan.coldPiSession()
+		}
+	}
+	plan.confirmPiResume(taskID)
+	return nil
+}
+
+// A checkpoint alone is not history. Never send just a delegation update
+// to a missing, mismatched or header-only Pi session.
+func (plan *sessionPlan) confirmPiResume(taskID string) {
+	if plan.kind != sessionDelegated {
+		return
+	}
+	if plan.marker.TaskID == taskID && plan.marker.SessionID == plan.id && plan.id != "" && plan.hasPiHistory() {
+		return
+	}
+	plan.coldPiSession()
+}
+
 // resumePromptSince is the only new input of a resumed Leader session: child
 // statuses and bounded deliveries, without repeating the original task context.
 // A nil cursor treats every finished child as unseen.
 func (e *Engine) resumePromptSince(ctx context.Context, task *core.Task, cursor map[string]string) (string, map[string]string, error) {
-	rows, err := e.childrenWithDeliveries(ctx, task.ID)
+	rows, err := e.store.ResumeChildren(ctx, task.ID, cursor)
 	if err != nil {
 		return "", nil, err
 	}
 	deliveries, omitted, next := readyDeliveriesSince(rows, cursor)
-	children := []childState{}
-	for _, child := range rows {
-		children = append(children, childState{child.ID, child.AssignedEmployeeID, child.Status, child.Title, child.Control})
+	children, err := e.deliveryStates(ctx, task, rows, cursor, next)
+	if err != nil {
+		return "", nil, err
 	}
+	return e.renderResume(ctx, task, rows, children, deliveries, omitted, next)
+}
+func (e *Engine) renderResume(ctx context.Context, task *core.Task, rows []core.Task, children []childState, deliveries []childDelivery, omitted []string, next map[string]string) (string, map[string]string, error) {
 	control, err := e.store.TaskControl(ctx, task.ID)
 	if err != nil {
 		return "", nil, err

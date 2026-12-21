@@ -85,6 +85,13 @@ func TestProductionCommandJobRuntimeAndRoutes(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || w.Code != 200 || receipt.State != "exited" || receipt.ExitCode == nil || *receipt.ExitCode != 0 || receipt.Background || !strings.Contains(receipt.Output, "fixture-output") {
 		t.Fatalf("command receipt %d %s", w.Code, w.Body.String())
 	}
+	marker := filepath.Join(root, "detached-ran")
+	if w := post(token, `{"name":"bash","call_id":"bash-detach","args":{"command":"touch `+marker+` &"}}`); w.Code != 400 || !strings.Contains(w.Body.String(), "Not run") {
+		t.Fatalf("detached command must be refused with guidance: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("refused command ran: %v", err)
+	}
 	for _, name := range []string{"task_wait", "task_stop"} {
 		w = post(token, fmt.Sprintf(`{"name":%q,"call_id":%q,"args":{"job_id":%q}}`, name, name, receipt.JobID))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"exited"`) {

@@ -198,6 +198,13 @@ func (s *Server) pendingNotificationActions(ctx context.Context) ([]notification
 			add("p:", "permission_pending", p.ID, p.TaskID, p.RunID)
 		}
 	}
+	drafts, err := s.store.PendingPlans(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for draft, task := range drafts {
+		add("q:", "question_pending", draft, task, "")
+	}
 	questions, err := s.engine.PendingQuestionReferences()
 	if err != nil {
 		return nil, nil, err

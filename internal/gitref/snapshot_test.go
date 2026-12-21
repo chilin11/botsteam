@@ -37,6 +37,31 @@ func initTestRepo(t *testing.T) string {
 	return dir
 }
 
+func TestTurnBeforeIsCreateOnlyAndAfterCanAdvance(t *testing.T) {
+	ctx, dir := context.Background(), initTestRepo(t)
+	capture := func(stage string) string {
+		t.Helper()
+		oid, err := CaptureTurnRef(ctx, dir, "team", stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return oid
+	}
+	before := capture("before")
+	firstAfter := capture("after")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("member change\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := capture("before"); got != before {
+		t.Fatalf("reentry replaced baseline: %s -> %s", before, got)
+	}
+	lastAfter := capture("after")
+	base, target, err := ReviewTrees(ctx, dir, "team")
+	if err != nil || base != before || target != lastAfter || target == firstAfter {
+		t.Fatalf("before=%s after=%s firstAfter=%s err=%v", base, target, firstAfter, err)
+	}
+}
+
 func TestCaptureTurnRefScratchIndexAndOverview(t *testing.T) {
 	ctx := context.Background()
 	dir := initTestRepo(t)
@@ -121,7 +146,13 @@ func TestPruneOldRefsKeepsNewestTurns(t *testing.T) {
 		tagRef(fmt.Sprintf("task_%03d", i), 1_000_000+i)
 	}
 	tagRef("task_zzz_newest", 2_000_000) // alphabetically last, chronologically newest
+	if err := ProtectRecovery(ctx, dir, "protected", tree, tree); err != nil {
+		t.Fatal(err)
+	}
 	pruneOldRefs(ctx, dir)
+	if err := VerifyRecovery(ctx, dir, "protected", tree, tree); err != nil {
+		t.Fatal("recovery was pruned", err)
+	}
 	if _, ok := ResolveRef(ctx, dir, RefPrefix+"task_zzz_newest/before^{tree}"); !ok {
 		t.Fatal("newest turn ref was pruned")
 	}

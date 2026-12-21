@@ -12,6 +12,7 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/process"
+	"botsteam/internal/runlog"
 	"botsteam/internal/store"
 )
 
@@ -33,15 +34,16 @@ var (
 // receipts never include an exit code; Background records whether the tool
 // returned before the OS process completed.
 type CommandJobResult struct {
-	JobID        string `json:"job_id"`
-	State        string `json:"state"`
-	Background   bool   `json:"background"`
-	NotifyOnExit bool   `json:"notifyOnExit"`
-	Revision     int64  `json:"revision"`
-	ExitCode     *int   `json:"exit_code,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	Output       string `json:"output,omitempty"`
-	Truncated    bool   `json:"truncated,omitempty"`
+	ModelReport  *runlog.Report `json:"-"`
+	JobID        string         `json:"job_id"`
+	State        string         `json:"state"`
+	Background   bool           `json:"background"`
+	NotifyOnExit bool           `json:"notifyOnExit"`
+	Revision     int64          `json:"revision"`
+	ExitCode     *int           `json:"exit_code,omitempty"`
+	Reason       string         `json:"reason,omitempty"`
+	Output       string         `json:"output,omitempty"`
+	Truncated    bool           `json:"truncated,omitempty"`
 }
 
 func commandJobResult(j store.CommandJob) CommandJobResult {
@@ -59,6 +61,7 @@ func commandJobResult(j store.CommandJob) CommandJobResult {
 // argv inspection, a private cwd and an idle workspace are not proofs. The
 // bundled Pi currently supplies no such launcher; its Bash stays foreground.
 type CommandBash struct {
+	LogRun          *runlog.Run
 	Owner           store.CommandJobOwner
 	TaskID          string
 	RunID           string
@@ -71,6 +74,8 @@ type CommandBash struct {
 }
 
 type managedCommand struct {
+	report     *runlog.Report
+	logRun     *runlog.Run
 	mu         sync.Mutex // serializes cancellation, detach, and finalization
 	id         string
 	unwatch    func() bool
@@ -85,6 +90,7 @@ type managedCommand struct {
 
 // CommandJobs owns supervisors independently of their original Run tokens.
 type CommandJobs struct {
+	logs            *runlog.Manager
 	store           *store.Store
 	hub             *CommandOutputHub
 	backgroundAfter time.Duration
@@ -142,8 +148,9 @@ func (m *CommandJobs) RunBash(ctx context.Context, b CommandBash) (CommandJobRes
 		cmd = exec.Command("/bin/bash", "--noprofile", "--norc", "-c", b.Command)
 		cmd.Dir = b.Root
 	}
-	state := &managedCommand{id: core.NewID("cmd"), done: make(chan struct{})}
+	state := &managedCommand{logRun: b.LogRun, id: core.NewID("cmd"), done: make(chan struct{})}
 	w := &commandOutputWriter{hub: m.hub, taskID: b.TaskID, callID: b.ToolCallID}
+	w.Capture = runlog.NewCapture(w.publish)
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = commandLaunchEnv(), nil, w, w
 
 	// Register and start under the manager gate so Close cannot miss a child.
@@ -207,7 +214,9 @@ func (m *CommandJobs) RunBash(ctx context.Context, b CommandBash) (CommandJobRes
 		}
 		<-state.done
 	}
-	return commandJobResult(state.result), errors.Join(err, state.err)
+	result := commandJobResult(state.result)
+	result.ModelReport = state.report
+	return result, errors.Join(err, state.err)
 }
 
 func (m *CommandJobs) failStart(job store.CommandJob, reason string) (CommandJobResult, error) {
@@ -285,13 +294,20 @@ loop:
 	if timeout != nil {
 		timeout.Stop()
 	}
-	w.close()
+	log := w.Finish()
+	wait := s.supervisor.Wait()
+	if s.supervisor.CleanupError() != nil || errors.Is(wait, exec.ErrWaitDelay) {
+		log.Complete = false
+	}
+	if log.Truncated {
+		report := s.logRun.Save(s.id, log)
+		s.report = &report
+	}
 	tail := m.hub.supervisedTail(w.taskID, w.callID)
 	s.mu.Lock()
 	s.terminal = true
 	s.clearForeground()
 	state, why, code, natural := "failed", "exit_unconfirmed", (*int)(nil), false
-	wait := s.supervisor.Wait()
 	var exit *exec.ExitError
 	switch {
 	case s.supervisor.CleanupError() != nil || errors.Is(wait, exec.ErrWaitDelay):
@@ -391,6 +407,7 @@ func (m *CommandJobs) SetNotifyOnExit(ctx context.Context, id string, owner stor
 func (m *CommandJobs) Close(ctx context.Context) error {
 	m.mu.Lock()
 	m.closed = true
+	logs := m.logs
 	all := make([]*managedCommand, 0, len(m.live))
 	for _, s := range m.live {
 		all = append(all, s)
@@ -410,6 +427,9 @@ func (m *CommandJobs) Close(ctx context.Context) error {
 				err = errors.Join(err, process.ErrCleanupUnknown)
 			}
 		}
+	}
+	if logs != nil {
+		err = errors.Join(err, logs.Close())
 	}
 	return err
 }

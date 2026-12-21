@@ -185,6 +185,12 @@ func (e *Engine) acpRun(taskID, runID string) bool {
 	return j != nil && j.runID == runID && core.IsACPProvider(j.runProvider)
 }
 
+// Receipt payloads never carry text, query terms or pagination state.
+type MemoryRecallExposure struct {
+	core.InputReference
+	Representation string `json:"representation"`
+}
+
 // pinMemoryReceipt pins the memory rows a successful memory_search delivered.
 func (e *Engine) pinMemoryReceipt(taskID, runID string, texts []string) {
 	type item struct {
@@ -217,7 +223,7 @@ func (e *Engine) pinMemoryReceipt(taskID, runID string, texts []string) {
 		e.mu.Unlock()
 		return
 	}
-	delivered := []core.InputReference{}
+	delivered := []MemoryRecallExposure{}
 	for _, ref := range refs {
 		addMemoryPin(&j.memory.checkpoint, ref.ID, ref.Revision)
 		if _, exists := j.memory.receipts[ref.ID]; exists || len(j.memory.receipts) < memoryCheckpointLimit {
@@ -226,7 +232,10 @@ func (e *Engine) pinMemoryReceipt(taskID, runID string, texts []string) {
 			j.memory.receiptsOverflow = true
 		}
 		switch ref.Representation {
-		case "deferred", "card", refOnly: // pin exposure, but do not count a card as a delivered body
+		case "snippet", "card":
+			delivered = append(delivered, MemoryRecallExposure{ref.InputReference, ref.Representation})
+			continue
+		case "deferred", refOnly:
 			continue
 		case "parts":
 			if !ref.Done || j.memory.completedPages[ref.InputReference] || len(j.memory.completedPages) >= memoryCheckpointLimit {
@@ -236,13 +245,23 @@ func (e *Engine) pinMemoryReceipt(taskID, runID string, texts []string) {
 				j.memory.completedPages = map[core.InputReference]bool{}
 			}
 			j.memory.completedPages[ref.InputReference] = true
+		case "", "full": // legacy full search results
+		default:
+			continue
 		}
-		delivered = append(delivered, ref.InputReference)
+		delivered = append(delivered, MemoryRecallExposure{ref.InputReference, "full"})
 	}
 	e.mu.Unlock()
-	e.recordMemoryDelivery(taskID, runID, delivered)
+	e.recordMemoryExposure(taskID, runID, delivered)
 }
 func (e *Engine) recordMemoryDelivery(taskID, runID string, refs []core.InputReference) {
+	rows := make([]MemoryRecallExposure, 0, len(refs))
+	for _, ref := range refs {
+		rows = append(rows, MemoryRecallExposure{ref, "full"})
+	}
+	e.recordMemoryExposure(taskID, runID, rows)
+}
+func (e *Engine) recordMemoryExposure(taskID, runID string, refs []MemoryRecallExposure) {
 	if len(refs) == 0 {
 		return
 	}
@@ -252,9 +271,13 @@ func (e *Engine) recordMemoryDelivery(taskID, runID string, refs []core.InputRef
 	_ = e.emit(ctx, taskID, runID, "memory_recalled", string(payload))
 	ids := make([]string, 0, len(refs))
 	for _, ref := range refs {
-		ids = append(ids, ref.ID)
+		if ref.Representation == "full" {
+			ids = append(ids, ref.ID)
+		}
 	}
-	_ = e.store.RecordMemoryAccess(ctx, ids, time.Now().UTC())
+	if len(ids) > 0 {
+		_ = e.store.RecordMemoryAccess(ctx, ids, time.Now().UTC())
+	}
 }
 
 // Persist after the reliable event stream drains, including accepted prompts

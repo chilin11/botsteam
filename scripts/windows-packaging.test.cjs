@@ -83,7 +83,7 @@ test('Mac packager options preserve the existing plist, icon, version and resour
 test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', async () => {
   const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
   const names = source.match(/for \(const name of \[(.*?)\]\) \{/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'notifications.cjs', 'transpile-vendor.cjs', 'vendor']);
+  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'browser-picker.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'unresponsive.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'notifications.cjs', 'quick-entry.cjs', 'transpile-vendor.cjs', 'vendor']);
   assert.match(source, /resources\/packaging\/PkgInfo/);
   assert.match(source, /Contents\/PkgInfo/);
   assert.match(source, /models\.dev-LICENSE\.txt/);
@@ -209,6 +209,24 @@ test('native build and CI retain real CGO tests and smoke before artifact upload
     assert.ok(packages.has(`./internal/${pkg}`), `native Windows tests must cover ${pkg}`);
   }
   assert.ok(windows.indexOf('node scripts/windows-smoke.cjs build/electron/BotsTeam-win32-x64') < windows.indexOf('uses: actions/upload-artifact@v4'));
+});
+
+test('both Windows workflows run the same native Go packages and desktop regressions', async () => {
+  const lists = {};
+  for (const name of ['build.yml', 'build-windows.yml']) {
+    const workflow = await fs.readFile(path.join(project, '.github/workflows', name), 'utf8');
+    const job = workflow.slice(workflow.indexOf('  build-windows:'));
+    const goTests = job.match(/^\s+run: go test -count=1 -v ([^\r\n]+)/m)?.[1];
+    const nodeTests = job.match(/^\s+run: node --test ([^\r\n]+)/m)?.[1];
+    assert.ok(goTests && nodeTests, name);
+    lists[name] = { go: goTests.trim().split(/\s+/).sort(), node: nodeTests.trim().split(/\s+/).sort() };
+    for (const pkg of ['sshmcp', 'gitref', 'worktree', 'runlog', 'mcpconfig', 'remoteaccess']) assert.ok(lists[name].go.includes(`./internal/${pkg}`), `${name} must cover ${pkg}`);
+    for (const file of ['scripts/windows-runtime.test.cjs', 'scripts/quick-entry.test.cjs', 'desktop/lifecycle.test.cjs', 'desktop/browser-host-mute.test.cjs',
+      'desktop/unresponsive.test.cjs', 'desktop/browser-picker.test.cjs', 'desktop/browser-host-idle.test.cjs']) {
+      assert.ok(lists[name].node.includes(file), `${name} must run ${file}`);
+    }
+  }
+  assert.deepEqual(lists['build-windows.yml'], lists['build.yml'], 'the manual Windows workflow mirrors build.yml');
 });
 
 test('both Windows workflows run the same parity tests before building', async () => {

@@ -24,6 +24,10 @@ func (s *Server) routeLoopJobs() {
 			writeError(w, 400, "invalid Loop request")
 			return
 		}
+		if req.PlanFirst {
+			planError(w, 400, "plan_first_unsupported_mode")
+			return
+		}
 		job, err := s.engine.CreateLoopJob(r.Context(), req)
 		if err != nil {
 			writeLoopError(w, err)

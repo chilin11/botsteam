@@ -114,54 +114,68 @@ func validateConcurrentOwnedPaths(ordered []PlannedWork) error {
 	return nil
 }
 
-// TaskOwnedPaths returns the normalized write paths declared for a delegated
-// task in its coordinator plan receipt, if any.
+// One per preparation, never updated or shared across attempts. The same
+// receipt supplies the prompt, sibling scopes and the broker's write claims.
+type planView struct {
+	nodes  []PlanNode
+	byID   map[string]PlanNode
+	shared map[string]string
+	owned  map[string][]string
+}
+
+func (e *Engine) loadPlanView(ctx context.Context, parentID string) (planView, error) {
+	if parentID == "" {
+		return planView{}, nil
+	}
+	plans, err := e.store.TaskPlans(ctx, parentID)
+	if err != nil {
+		return planView{}, err
+	}
+	v := planView{byID: map[string]PlanNode{}, shared: map[string]string{}, owned: map[string][]string{}}
+	for _, raw := range plans {
+		var receipt PlanReceipt
+		if err := json.Unmarshal([]byte(raw), &receipt); err != nil {
+			return planView{}, fmt.Errorf("invalid persisted assignment plan: %w", err)
+		}
+		if len(receipt.Tasks) == 0 {
+			return planView{}, errors.New("empty persisted assignment plan")
+		}
+		for _, node := range receipt.Tasks {
+			if _, dup := v.byID[node.TaskID]; dup || node.TaskID == "" {
+				return planView{}, errors.New("ambiguous persisted assignment plan")
+			}
+			paths, err := normalizeOwnedPaths(node.OwnedPaths)
+			if err != nil {
+				return planView{}, err
+			}
+			node.OwnedPaths = paths
+			v.nodes = append(v.nodes, node)
+			v.byID[node.TaskID] = node
+			v.shared[node.TaskID] = receipt.SharedContext
+			v.owned[node.TaskID] = paths
+		}
+	}
+	return v, nil
+}
+
+type preparedScopeKey struct{}
+type preparedScope struct {
+	taskID, parentID string
+	paths            []string
+}
+
 func (e *Engine) TaskOwnedPaths(ctx context.Context, task *core.Task) []string {
 	if e == nil || e.store == nil || task == nil || task.ParentID == "" || task.ReadOnly {
 		return nil
 	}
-	nodes, err := e.planNodes(ctx, task.ParentID)
+	if scope, ok := ctx.Value(preparedScopeKey{}).(preparedScope); ok && scope.taskID == task.ID && scope.parentID == task.ParentID {
+		return append([]string(nil), scope.paths...)
+	}
+	view, err := e.loadPlanView(ctx, task.ParentID)
 	if err != nil {
-		return nil
-	}
-	for _, node := range nodes {
-		if node.TaskID == task.ID && len(node.OwnedPaths) > 0 {
-			return append([]string(nil), node.OwnedPaths...)
-		}
-	}
-	return nil
-}
-
-// taskPlanMeta returns the batch shared_context for task's own plan receipt
-// and a map of taskID -> declared owned_paths for all nodes under task.ParentID.
-func (e *Engine) taskPlanMeta(ctx context.Context, task *core.Task) (sharedContext string, ownedByTask map[string][]string, err error) {
-	if e == nil || e.store == nil || task == nil || task.ParentID == "" {
-		return "", nil, nil
-	}
-	plans, err := e.store.TaskPlans(ctx, task.ParentID)
-	if err != nil {
-		return "", nil, err
-	}
-	ownedByTask = map[string][]string{}
-	for _, raw := range plans {
-		var receipt PlanReceipt
-		if json.Unmarshal([]byte(raw), &receipt) != nil {
-			continue
-		}
-		inThisPlan := false
-		for _, node := range receipt.Tasks {
-			if len(node.OwnedPaths) > 0 {
-				ownedByTask[node.TaskID] = node.OwnedPaths
-			}
-			if node.TaskID == task.ID {
-				inThisPlan = true
-			}
-		}
-		if inThisPlan && strings.TrimSpace(receipt.SharedContext) != "" {
-			sharedContext = receipt.SharedContext
-		}
-	}
-	return sharedContext, ownedByTask, nil
+		return []string{"."}
+	} // Legacy caller: claim the whole root rather than dropping restrictions.
+	return append([]string(nil), view.owned[task.ID]...)
 }
 
 // siblingScopes returns compact metadata for sibling tasks under the same
@@ -235,24 +249,4 @@ func (e *Engine) isEarlierCompletedConversationDeliverable(ctx context.Context, 
 		depParent.ConversationID == currentParent.ConversationID &&
 		depParent.Status == core.TaskCompleted &&
 		depParent.CreatedAt.Before(currentParent.CreatedAt), nil
-}
-
-// validTaskDependency checks whether dep may be consumed as a dependency of
-// task (either a sibling under the same parent, or a completed deliverable from
-// an earlier settled turn of the same conversation).
-func (e *Engine) validTaskDependency(ctx context.Context, task, dep *core.Task) (bool, error) {
-	if task == nil || dep == nil || task.ParentID == "" || dep.ProjectID != task.ProjectID {
-		return false, nil
-	}
-	if dep.ParentID == task.ParentID {
-		return true, nil
-	}
-	if dep.Status != core.TaskCompleted || task.ConversationID == "" || dep.ConversationID != task.ConversationID {
-		return false, nil
-	}
-	parent, err := e.store.GetTask(ctx, task.ParentID)
-	if err != nil || parent == nil {
-		return false, err
-	}
-	return e.isEarlierCompletedConversationDeliverable(ctx, parent, dep.ID)
 }

@@ -38,6 +38,12 @@ func (e *Engine) persistAttemptOutcome(ctx context.Context, t *core.Task, out at
 		status, rs = core.TaskInterrupted, core.RunFailed
 		summary = "Reply captured, but Pi did not confirm completion after an oversized output record. Inspect results and command receipts before retrying."
 	}
+	if errors.Is(out.err, errStuckDetected) {
+		status, rs = core.TaskFailed, core.RunFailed
+		captured, out.finalText, typed = "", "", nil
+		reason = errStuckDetected.Error()
+		summary = "Execution stopped after repeated tool calls without progress. Inspect existing changes and unresolved work before retrying."
+	}
 	if out.contextErr != nil {
 		captured = ""
 		status, rs = core.TaskCancelled, core.RunAborted
@@ -66,7 +72,7 @@ func (e *Engine) persistAttemptOutcome(ctx context.Context, t *core.Task, out at
 	if captured != "" {
 		err = e.store.FinalizeTaskWithUnconfirmedReply(ctx, t.ID, out.runID, summary, reason, h, captured, diagnosis)
 	} else {
-		err = e.store.FinalizeTaskWithReply(ctx, t.ID, out.runID, status, rs, summary, reason, h, out.finalText, diagnosis)
+		err = e.store.FinalizeDelivery(ctx, t.ID, out.runID, status, rs, summary, reason, h, out.finalText, diagnosis, out.observed.version())
 	}
 	return status, rs, err
 }

@@ -18,7 +18,11 @@ func validateModelSelection(selection *core.ModelSelection) error {
 	if selection == nil {
 		return nil
 	}
-	for _, value := range []string{selection.ProviderID, selection.ModelID, selection.ThinkingLevel} {
+	values := []string{selection.ProviderID, selection.ModelID}
+	if selection.ThinkingLevel != "" {
+		values = append(values, selection.ThinkingLevel)
+	}
+	for _, value := range values {
 		if value == "" || len(value) > 1024 || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\x00\r\n") {
 			return ErrInvalidModelSelection
 		}
@@ -30,6 +34,9 @@ func validateModelSelection(selection *core.ModelSelection) error {
 // A nil selection restores inheritance. The returned revision is the exact commit.
 func (s *Store) UpdateConversationModel(ctx context.Context, id, projectID, employeeID string, revision int, selection *core.ModelSelection) (*core.Conversation, error) {
 	if employeeID == "" || len(employeeID) > 128 || revision < 0 {
+		return nil, ErrInvalidModelSelection
+	}
+	if selection != nil && selection.ThinkingLevel == "" {
 		return nil, ErrInvalidModelSelection
 	}
 	if err := validateModelSelection(selection); err != nil {
@@ -59,6 +66,15 @@ func (s *Store) UpdateConversationModel(ctx context.Context, id, projectID, empl
 	// preference of an already dispatchable Bot, not a way to enable one.
 	if selection != nil {
 		if _, err := dispatchEmployee(ctx, tx, employeeID); err != nil {
+			return nil, err
+		}
+	}
+	var isolated bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_execution WHERE conversation_id=? AND mode='managed_worktree')`, id).Scan(&isolated); err != nil {
+		return nil, err
+	}
+	if isolated {
+		if err = checkExecutionModel(ctx, tx, employeeID, "", selection); err != nil {
 			return nil, err
 		}
 	}
@@ -111,6 +127,13 @@ func freezeConversationModelTx(ctx context.Context, tx *sql.Tx, task *core.Task)
 	}
 	if err = validateModelSelection(&selection); err != nil {
 		return err
+	}
+	if selection.FastMode == nil {
+		var emp core.Employee
+		if err := tx.QueryRowContext(ctx, `SELECT provider_id, model_id, service_tier='fast' FROM employees WHERE id=?`, task.AssignedEmployeeID).Scan(&emp.ProviderID, &emp.ModelID, &emp.FastMode); err != nil {
+			return err
+		}
+		selection.FastMode = new(selection.EffectiveFastMode(&emp))
 	}
 	data, err := json.Marshal(selection)
 	if err != nil {

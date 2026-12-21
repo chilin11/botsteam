@@ -31,7 +31,11 @@ var (
 	ErrNoScreenshot  = errors.New("use open_app for the intended app, then take computer_screenshot in this run before sending input")
 	ErrScreenCapture = errors.New("macOS Screen Recording permission is not granted to BotsTeam (System Settings → Privacy & Security → Screen Recording), then restart BotsTeam")
 	ErrAccessibility = errors.New("macOS Accessibility permission is not granted to BotsTeam (System Settings → Privacy & Security → Accessibility), then retry")
+	ErrUserActive    = errors.New("the user is using the mouse or keyboard right now and their input takes priority; nothing was sent. Wait (computer_action wait, about 2000 ms), take a new computer_screenshot and continue only once the user has stopped; use ask_user if unsure")
 )
+
+// UserIdleWindow: real user input this recent pauses standing-grant automation.
+const UserIdleWindow = time.Second
 
 // Runner transports one JSON request to the named helper; the real transport
 // uses stdin so typed text never appears in process listings.
@@ -84,6 +88,9 @@ type Service struct {
 	prompted map[string]bool
 	run      Runner
 	goos     string
+	// lastInput ends the most recent helper input on this shared desktop, any run.
+	lastInput time.Time
+	now       func() time.Time
 }
 
 func New() *Service { return newService(execRunner, runtime.GOOS) }
@@ -94,7 +101,7 @@ func NewWithRunner(run Runner, goos string) *Service {
 }
 
 func newService(run Runner, goos string) *Service {
-	return &Service{frames: map[string]frame{}, prompted: map[string]bool{}, run: run, goos: goos}
+	return &Service{frames: map[string]frame{}, prompted: map[string]bool{}, run: run, goos: goos, now: time.Now}
 }
 
 type Status struct {
@@ -192,6 +199,8 @@ func (s *Service) helper(ctx context.Context, payload map[string]any, dest any) 
 			return errFocus
 		case "protected":
 			return errors.New("input to BotsTeam or a system approval interface is prohibited; ask the user to handle approvals")
+		case "user_active":
+			return ErrUserActive
 		}
 		return fmt.Errorf("native helper failed: %.200s", reply.Error)
 	}
@@ -340,7 +349,11 @@ func (a Action) needsPointer() bool {
 	return false
 }
 
-func (s *Service) Act(ctx context.Context, runID string, a Action) (map[string]any, error) {
+// ActOptions: YieldToUser is set when no person approved this specific action
+// (a standing grant), so live user input must win over automation.
+type ActOptions struct{ YieldToUser bool }
+
+func (s *Service) Act(ctx context.Context, runID string, a Action, opts ...ActOptions) (map[string]any, error) {
 	if s.goos != "darwin" {
 		return nil, ErrUnsupported
 	}
@@ -363,6 +376,12 @@ func (s *Service) Act(ctx context.Context, runID string, a Action) (map[string]a
 		}
 	}
 	payload := map[string]any{}
+	if len(opts) > 0 && opts[0].YieldToUser {
+		payload["user_idle_ms"] = UserIdleWindow.Milliseconds()
+		if !s.lastInput.IsZero() {
+			payload["own_input_ago_ms"] = max(0, s.now().Sub(s.lastInput).Milliseconds())
+		}
+	}
 	f, observed := s.frames[runID]
 	if a.Action == "open_app" {
 		s.forget(runID) // even an uncertain activation requires a fresh observation
@@ -407,7 +426,11 @@ func (s *Service) Act(ctx context.Context, runID string, a Action) (map[string]a
 	case "open_app":
 		payload["op"], payload["app"] = "open_app", a.App
 	}
-	if err := s.helper(ctx, payload, nil); err != nil {
+	err := s.helper(ctx, payload, nil)
+	if !errors.Is(err, ErrUserActive) {
+		s.lastInput = s.now()
+	}
+	if err != nil {
 		s.forget(runID)
 		return nil, err // delivery may be uncertain; never retry input
 	}

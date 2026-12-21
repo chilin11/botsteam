@@ -23,10 +23,13 @@ func (s *Store) migrateV2() error {
 	// employees.service_tier stores per-Bot GPT Fast mode ("fast" = on;
 	// "auto" / "default" = off). Existing column, no schema bump required.
 	columns := map[string][]string{
-		"tasks":     {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "read_only INTEGER NOT NULL DEFAULT 0"},
-		"handoffs":  {"headline TEXT NOT NULL DEFAULT ''"},
-		"memories":  {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME", "aliases_json TEXT NOT NULL DEFAULT '[]'", "source_environment TEXT NOT NULL DEFAULT ''", "helpful_count INTEGER NOT NULL DEFAULT 0"},
-		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75", "tool_capabilities TEXT NOT NULL DEFAULT 'null'", "service_tier TEXT NOT NULL DEFAULT 'auto'", "disabled INTEGER NOT NULL DEFAULT 0", "dispatch_focus TEXT NOT NULL DEFAULT ''", "fallback_employee_id TEXT REFERENCES employees(id) ON DELETE SET NULL CHECK (fallback_employee_id <> id)", "fallback_provider_id TEXT NOT NULL DEFAULT ''", "fallback_model_id TEXT NOT NULL DEFAULT ''", "fallback_fast_mode INTEGER NOT NULL DEFAULT 0"},
+		"tasks":    {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "read_only INTEGER NOT NULL DEFAULT 0", "persist INTEGER NOT NULL DEFAULT 0"},
+		"handoffs": {"headline TEXT NOT NULL DEFAULT ''"},
+		"memories": {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME", "aliases_json TEXT NOT NULL DEFAULT '[]'", "source_environment TEXT NOT NULL DEFAULT ''", "helpful_count INTEGER NOT NULL DEFAULT 0",
+			`summary TEXT NOT NULL DEFAULT '' CHECK(length(summary)<=120)`,
+			`pin_tier TEXT NOT NULL DEFAULT '' CHECK(pin_tier IN ('','title','summary') AND (pin_tier='' OR (scope='employee' AND employee_id<>'' AND verification IN ('recorded','validated'))))`,
+		},
+		"employees": {"avatar TEXT NOT NULL DEFAULT '🤖'", "auto_compact INTEGER NOT NULL DEFAULT 1", "compact_threshold INTEGER NOT NULL DEFAULT 75", "tool_capabilities TEXT NOT NULL DEFAULT 'null'", "service_tier TEXT NOT NULL DEFAULT 'auto'", "disabled INTEGER NOT NULL DEFAULT 0", "dispatch_focus TEXT NOT NULL DEFAULT ''", "fallback_employee_id TEXT REFERENCES employees(id) ON DELETE SET NULL CHECK (fallback_employee_id <> id)", "fallback_provider_id TEXT NOT NULL DEFAULT ''", "fallback_model_id TEXT NOT NULL DEFAULT ''", "fallback_thinking_level TEXT NOT NULL DEFAULT ''", "fallback_fast_mode INTEGER NOT NULL DEFAULT 0"},
 	}
 	for table, definitions := range columns {
 		rows, e := tx.Query(`PRAGMA table_info(` + table + `)`)
@@ -71,6 +74,8 @@ func (s *Store) migrateV2() error {
  CREATE TABLE IF NOT EXISTS skills (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), employee_id TEXT NOT NULL REFERENCES employees(id), name TEXT NOT NULL, description TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL, active INTEGER NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE(project_id,employee_id,name));
  CREATE TABLE IF NOT EXISTS skill_revisions (skill_id TEXT NOT NULL REFERENCES skills(id), revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(skill_id,revision));
  CREATE TABLE IF NOT EXISTS task_controls (task_id TEXT PRIMARY KEY REFERENCES tasks(id), revision INTEGER NOT NULL DEFAULT 1, user_interrupted INTEGER NOT NULL DEFAULT 0, dispatch_paused INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', blocked_by TEXT NOT NULL DEFAULT '', retry_of TEXT NOT NULL DEFAULT '', replacement_task_id TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS ix_memories_employee_core ON memories(employee_id,pin_tier,created_at,id)
+ WHERE scope='employee' AND verification IN ('recorded','validated') AND pin_tier<>'';
  CREATE INDEX IF NOT EXISTS ix_memory_key ON memories(scope,project_id,employee_id,task_id,content_key);
  CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL DEFAULT '', title_source TEXT NOT NULL DEFAULT 'default', archived INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL);
  CREATE INDEX IF NOT EXISTS ix_conversations_project ON conversations(project_id, archived, updated_at);
@@ -81,6 +86,7 @@ func (s *Store) migrateV2() error {
  CREATE INDEX IF NOT EXISTS ix_steer_recipients_root ON steer_recipients(root_steer_id);
  CREATE INDEX IF NOT EXISTS ix_steer_task_status ON steer_messages(task_id,status,created_at);
  CREATE INDEX IF NOT EXISTS ix_tasks_conversation ON tasks(conversation_id, created_at);
+ CREATE INDEX IF NOT EXISTS ix_tasks_root_page ON tasks(project_id,conversation_id,channel,created_at,id) WHERE parent_id='';
  `)
 	if err != nil {
 		return err

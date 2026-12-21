@@ -173,6 +173,12 @@ final class ApiClient implements AutoCloseable {
         throw new Failure(0, "Expected a JSON array response.");
     }
 
+    /** A GET whose answer may be an object or an array (e.g. a bounded task page vs. an older full list). */
+    Object get(String path) throws IOException {
+        Object value = request("GET", path, null);
+        return value == JSONObject.NULL ? new JSONArray() : value;
+    }
+
     JSONObject send(String method, String path, JSONObject body) throws IOException {
         return object(request(method, path, body));
     }

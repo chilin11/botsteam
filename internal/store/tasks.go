@@ -14,13 +14,13 @@ import (
 
 type scanner interface{ Scan(...any) error }
 
-const taskColumns = `id,project_id,parent_id,title,description,assigned_employee_id,mode,status,result_summary,result_commit_sha,created_at,updated_at,input_handoff_json,input_version,dependency_ids_json,channel,kind,conversation_id,read_only`
+const taskColumns = `id,project_id,parent_id,title,description,assigned_employee_id,mode,status,result_summary,result_commit_sha,created_at,updated_at,input_handoff_json,input_version,dependency_ids_json,channel,kind,conversation_id,read_only,persist`
 
 func scanTask(row scanner) (*core.Task, error) {
 	var t core.Task
 	var input, deps string
 	var readOnly int
-	err := row.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Title, &t.Description, &t.AssignedEmployeeID, &t.Mode, &t.Status, &t.ResultSummary, &t.ResultCommitSHA, &t.CreatedAt, &t.UpdatedAt, &input, &t.InputVersion, &deps, &t.Channel, &t.Kind, &t.ConversationID, &readOnly)
+	err := row.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.Title, &t.Description, &t.AssignedEmployeeID, &t.Mode, &t.Status, &t.ResultSummary, &t.ResultCommitSHA, &t.CreatedAt, &t.UpdatedAt, &input, &t.InputVersion, &deps, &t.Channel, &t.Kind, &t.ConversationID, &readOnly, &t.Persist)
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +154,10 @@ func scanHandoff(row scanner) (*core.HandoffContract, error) {
 func (s *Store) TaskHandoffs(ctx context.Context, ids []string) (map[string]*core.HandoffContract, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.taskHandoffs(ctx, ids)
+}
+
+func (s *Store) taskHandoffs(ctx context.Context, ids []string) (map[string]*core.HandoffContract, error) {
 	out := make(map[string]*core.HandoffContract, len(ids))
 	const batch = 500 // far below SQLite's bound-parameter limit
 	for start := 0; start < len(ids); start += batch {
@@ -185,6 +189,10 @@ func (s *Store) TaskHandoffs(ctx context.Context, ids []string) (map[string]*cor
 func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listTasksLocked(ctx, where, args...)
+}
+
+func (s *Store) listTasksLocked(ctx context.Context, where string, args ...any) ([]core.Task, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE `+where+` ORDER BY created_at,id`, args...)
 	if err != nil {
 		return nil, err
@@ -322,12 +330,12 @@ func (f PreRunFailure) fields() map[string]string {
 // FinalizeStartupFailure records a failure that escaped the attempt. runID, when
 // non-empty, is the attempt's own Run; it is closed only if still unfinished.
 func (s *Store) FinalizeStartupFailure(ctx context.Context, taskID, runID, summary string, h *core.HandoffContract, cause PreRunFailure) error {
-	return s.finalizeTask(ctx, taskID, runID, core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause, "")
+	return s.finalizeTask(ctx, taskID, runID, core.TaskFailed, core.RunFailed, summary, "", h, "", nil, &cause, "", nil)
 }
 
 // FinalizeTask commits the task, run and output together; terminal tasks are never rewritten.
 func (s *Store) FinalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract) error {
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil, nil, "")
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, "", nil, nil, "", nil)
 }
 
 // FinalizeTaskWithReply preserves the authoritative final assistant text in the
@@ -337,7 +345,7 @@ func (s *Store) FinalizeTaskWithReply(ctx context.Context, taskID, runID string,
 	if len(failures) > 0 {
 		failure = failures[0]
 	}
-	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure, nil, "")
+	return s.finalizeTask(ctx, taskID, runID, status, runStatus, summary, errMsg, h, reply, failure, nil, "", nil)
 }
 
 // FinalizeTaskWithUnconfirmedReply preserves an exact observed assistant
@@ -347,10 +355,10 @@ func (s *Store) FinalizeTaskWithUnconfirmedReply(ctx context.Context, taskID, ru
 		!failure.UnconfirmedCompletion() {
 		return errors.New("invalid unconfirmed Pi completion")
 	}
-	return s.finalizeTask(ctx, taskID, runID, core.TaskInterrupted, core.RunFailed, summary, errMsg, h, "", failure, nil, captured)
+	return s.finalizeTask(ctx, taskID, runID, core.TaskInterrupted, core.RunFailed, summary, errMsg, h, "", failure, nil, captured, nil)
 }
 
-func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure, startup *PreRunFailure, captured string) error {
+func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status core.TaskStatus, runStatus core.RunStatus, summary, errMsg string, h *core.HandoffContract, reply string, failure *core.PiFailure, startup *PreRunFailure, captured string, version *DeliveryVersion) error {
 	if !Terminal(status) {
 		return errors.New("terminal task status required")
 	}
@@ -415,6 +423,12 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 			return err
 		}
 	}
+	if version != nil && h != nil {
+		version.HandoffRevision = h.Revision
+		if err = saveDeliveryVersion(ctx, tx, taskID, runID, *version, now); err != nil {
+			return err
+		}
+	}
 	output := map[string]any{"status": status, "summary": summary}
 	if startup != nil {
 		// An empty event run_id alone does not prove there was no earlier Run
@@ -439,6 +453,11 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 	// complete reply, even if FinalResult arrived immediately before cancellation.
 	if runStatus == core.RunSettled && (status == core.TaskCompleted || status == core.TaskFailed) && reply != "" {
 		output["reply"] = reply
+		if status == core.TaskCompleted {
+			if reports := steerReportStates(ctx, tx, taskID, runID, reply); len(reports) > 0 {
+				output["steer_reports"] = reports
+			}
+		}
 	}
 	payload, err := json.Marshal(output)
 	if err != nil {
@@ -447,7 +466,7 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 	if _, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,type,payload,created_at) VALUES(?,?,?,?,?)`, taskID, runID, "task_"+string(status), string(payload), now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitEvents(ctx, tx, taskID)
 }
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) error {
 	s.mu.Lock()
@@ -457,14 +476,22 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	// The applying cursor denotes the first uncertain file. Never replay a
+	// publication after restart; keep its protected refs and execution fence.
+	if _, err = tx.ExecContext(ctx, `UPDATE restore_operations SET state=CASE WHEN state='applying' THEN 'needs_reconciliation' ELSE 'rejected' END,reason='engine_restarted' WHERE state IN ('preparing','prepared','applying')`); err != nil {
+		return err
+	}
 	if err = s.recoverRemoteExecutions(ctx, tx); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
+	if err = checkPendingPlans(ctx, tx); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='aborted',exit_code=130,error_message='engine restarted; run interrupted',finished_at=? WHERE finished_at IS NULL AND id NOT IN (SELECT run_id FROM remote_executions WHERE state='unknown')`, now); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status='interrupted',result_summary=CASE WHEN result_summary='' THEN 'Engine restarted before task finished; inspect workspace before retry.' ELSE result_summary END,updated_at=? WHERE status IN ('pending','running') AND id NOT IN (SELECT task_id FROM remote_executions WHERE state='unknown')`, now); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE tasks SET status='interrupted',result_summary=CASE WHEN result_summary='' THEN 'Engine restarted before task finished; inspect workspace before retry.' ELSE result_summary END,updated_at=? WHERE status IN ('pending','running') AND id NOT IN (SELECT root_task_id FROM task_plan_drafts WHERE state='awaiting_confirmation') AND id NOT IN (SELECT task_id FROM remote_executions WHERE state='unknown')`, now); err != nil {
 		return err
 	}
 	return tx.Commit()

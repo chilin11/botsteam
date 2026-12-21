@@ -127,6 +127,26 @@ func (e *Engine) compactIdleTask(ctx context.Context, taskID, instructions, trig
 		e.mu.Unlock()
 	}()
 
+	var managed *core.ExecutionTarget
+	if !emp.IsACPEmployee() && !remoteProject(p) && t.ConversationID != "" {
+		selected, err := e.store.ConversationExecution(compactCtx, p.ID, t.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if selected.Mode == "closed" {
+			return nil, store.ErrExecutionClosed
+		}
+		if selected.Ref.BindingID != "" {
+			if !e.ManagedExecutionAvailable() {
+				return nil, store.ErrExecutionBroker
+			}
+			managed, err = e.ResolveViewTarget(compactCtx, p.ID, t.ConversationID, selected.Ref)
+			if err != nil {
+				return nil, err
+			}
+			p.RootPath = managed.Root
+		}
+	}
 	root := p.RootPath
 	remote := remoteProject(p)
 	acpChat := emp.IsACPEmployee()
@@ -156,12 +176,16 @@ func (e *Engine) compactIdleTask(ctx context.Context, taskID, instructions, trig
 			return nil, err
 		}
 	}
-	if e.opts.PrepareRun != nil && !remote {
+	if (e.opts.PrepareRun != nil || managed != nil) && !remote {
 		runtimeProject := *p
 		runtimeProject.RootPath = root
 		// Host-only setup/cleanup, NOT a Run: no persisted execution, prompt,
 		// activeRuns registration or runtime-tool authority is created.
-		setup, err = e.opts.PrepareRun(compactCtx, t, &runtimeProject, emp, "")
+		if managed != nil {
+			setup, err = e.opts.PrepareManagedRun(compactCtx, t, &runtimeProject, emp, "", *managed)
+		} else {
+			setup, err = e.opts.PrepareRun(compactCtx, t, &runtimeProject, emp, "")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("prepare compaction: %w", err)
 		}
@@ -188,6 +212,7 @@ func (e *Engine) compactIdleTask(ctx context.Context, taskID, instructions, trig
 	if core.LoopToolsAvailable(t, p) {
 		env["BOTSTEAM_LOOP_TOOLS"] = "1" // same tool loadout as this Bot's normal runs
 	}
+	applyFastModeEnv(env, e.opts.AgentDir, emp)
 	autoCompact := false // this client exclusively performs ONE native compact
 	config := piruntime.Config{PiPath: e.opts.PiPath, WorkDir: root, AgentDir: e.opts.AgentDir, SystemPrompt: system, ExtensionPath: setup.ExtensionPath, Env: env, MCPSnapshot: setup.MCPSnapshot, ProviderID: emp.ProviderID, ModelID: emp.ModelID, ThinkingLevel: emp.ThinkingLevel, AutoCompaction: &autoCompact, SessionDir: plan.dir, SessionID: plan.id, SessionFile: plan.file}
 	// Same tool loadout as normal runs (codemode included when enabled).
@@ -353,6 +378,9 @@ func (e *Engine) idleContextLocked(ctx context.Context, id string) (*core.Task, 
 	emp, err = e.resolveConversationEmployeeModel(ctx, p, emp, t.ConversationID)
 	if err != nil {
 		return fail(fmt.Errorf("%w: %w", ErrContextUnavailable, err))
+	}
+	if err = e.checkCompactionWorkspace(ctx, p, t, emp); err != nil {
+		return fail(err)
 	}
 	var plan sessionPlan
 	namespace := ""

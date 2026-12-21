@@ -289,3 +289,12 @@ test('an empty, hidden inbox skips the scroll read/write but still reports the c
   await f.snapshot([]);assert.equal(f.container.children.length,0);assert.equal(f.container.hidden,true,'answered/withdrawn questions still collapse the inbox');
   reads=writes=0;const before=changes;f.inbox.render();assert.equal(reads+writes,0);assert.equal(changes,before+1);
 });
+
+test('app wiring: questions dock beside approvals (non-modal) and re-check when approvals appear or clear',()=>{
+  const wiring=app.match(/^    if\(window\.BotsTeamPrompts\)questionDialog=.*$/m)?.[0];assert.ok(wiring);
+  assert.match(wiring,/approvals:\(\)=>approvalCards\.size>0/);assert.match(wiring,/dock:\(\)=>\{const parent=document\.querySelector\("\.composer-inbox"\),before=document\.getElementById\("approval-banner"\)/);
+  const render=app.slice(app.indexOf('function renderPermissions('),app.indexOf('async function resolvePermission('));
+  assert.match(render,/if\(hadCards!==approvalCards\.size>0\)questionDialog\?\.refresh\(\);/);
+  const html=web('index.html');assert.ok(html.indexOf('class="composer-inbox"')<html.indexOf('id="approval-banner"'),'the docked stack goes before the approvals, inside the composer inbox');
+  assert.match(web('style.css'),/\.composer-inbox > \.question-stack\.is-docked \{[^}]*flex: 0 3 auto/,'questions yield space to the approval card first');
+});

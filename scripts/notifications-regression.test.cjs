@@ -354,12 +354,13 @@ test('desktop accepts only status enums and opaque references; all visible text 
   for (const [key, [zh, en]] of Object.entries(N.WORDS)) assert.ok(web.includes(`${key}: ["${zh}", "${en}"]`) || web.includes(`${key}: ["${zh}", "${en}"],`), key);
 });
 
-function desktopFixture({ origin = 'http://127.0.0.1:8099/', supported = true } = {}) {
-  const notes = [], sent = [], events = {};
+function desktopFixture({ origin = 'http://127.0.0.1:8099/', supported = true, showError = null } = {}) {
+  const notes = [], sent = [], events = {}, failures = [];
   class Notification {
     static isSupported() { return supported; }
     constructor(options) { this.options = options; this.handlers = {}; this.closed = false; notes.push(this); }
-    on(event, fn) { this.handlers[event] = fn; } show() { this.shown = true; } close() { this.closed = true; this.handlers.close?.(); }
+    on(event, fn) { this.handlers[event] = fn; } close() { this.closed = true; this.handlers.close?.(); }
+    show() { if (showError) throw new Error(showError); this.shown = true; }
   }
   const state = { visible: true, focused: true, minimized: false };
   const win = { isDestroyed: () => false, isVisible: () => state.visible, isFocused: () => state.focused, isMinimized: () => state.minimized,
@@ -367,10 +368,43 @@ function desktopFixture({ origin = 'http://127.0.0.1:8099/', supported = true } 
     on: (event, fn) => { events[event] = fn; },
     webContents: { getURL: () => origin, on: (event, fn) => { events[`wc:${event}`] = fn; }, mainFrame: { send: (...args) => sent.push(args) } } };
   let saved = null;
-  const d = new N.DesktopNotifications({ Notification, window: () => win, baseURL: 'http://127.0.0.1:8099', language: () => 'zh', downloads: () => saved !== false, saveDownloads: v => { saved = v; }, now: () => 5000000 });
+  const d = new N.DesktopNotifications({ Notification, window: () => win, baseURL: 'http://127.0.0.1:8099', language: () => 'zh', downloads: () => saved !== false, saveDownloads: v => { saved = v; }, now: () => 5000000, onFailed: error => failures.push(error) });
   d.attach(win, { on: (event, fn) => { events[`pm:${event}`] = fn; } });
-  return { d, notes, sent, events, state, saved: () => saved };
+  return { d, notes, sent, events, state, failures, saved: () => saved };
 }
+
+test('a native toast that fails (Windows "failed") is reported once and the session falls back to in-app results', () => {
+  const f = desktopFixture();
+  assert.deepEqual(f.d.show(notice()), { submitted: true });
+  assert.equal(typeof f.notes[0].handlers.failed, 'function', 'every toast listens for failed');
+  f.notes[0].handlers.failed({}, 'Toast notification failed: no AppUserModelID');
+  assert.deepEqual(f.failures, ['Toast notification failed: no AppUserModelID']);
+  assert.deepEqual(f.d.close({ server_id: SERVER, id: c(42) }), { ok: true });
+  assert.equal(f.notes[0].closed, false, 'the failed handle was already dropped');
+  assert.deepEqual(f.d.state(), { foreground: true, recent_input: false, supported: false });
+  assert.deepEqual(f.sent.filter(entry => entry[0] === 'botsteam:notification-window-changed').at(-1), ['botsteam:notification-window-changed', { foreground: true, recent_input: false, supported: false }], 'the renderer learns the system channel is unavailable');
+  assert.deepEqual(f.d.show(notice({ id: c(43) })), { submitted: false }, 'later notices stay in the inbox only');
+  assert.equal(f.notes.length, 1);
+  f.notes[0].handlers.failed({}, 'again');
+  assert.equal(f.failures.length, 1, 'reported once per session');
+  // A background download whose toast fails after showing gets the in-app result instead.
+  const g = desktopFixture(), fallbacks = [];
+  g.state.focused = false;
+  assert.equal(g.d.downloadDone({ state: 'completed', savePath: '/tmp/a', manager: 'Explorer', shell: {}, fallback: () => fallbacks.push('in-app') }), 'system');
+  assert.deepEqual(fallbacks, []);
+  g.notes[0].handlers.failed({}, 'blocked');
+  assert.deepEqual(fallbacks, ['in-app']);
+  assert.equal(g.d.downloadDone({ state: 'interrupted', manager: 'Explorer', shell: {}, fallback: () => fallbacks.push('again') }), 'in-app', 'no further toasts this session');
+  assert.equal(g.notes.length, 1); assert.deepEqual(fallbacks, ['in-app'], 'the caller shows the returned in-app result itself');
+  // show() throwing is the same failure, reported synchronously without a fallback callback.
+  const h = desktopFixture({ showError: 'toast blocked' }), late = [];
+  h.state.focused = false;
+  assert.equal(h.d.downloadDone({ state: 'completed', manager: 'Explorer', shell: {}, fallback: () => late.push(1) }), 'in-app');
+  assert.deepEqual(late, []); assert.deepEqual(h.failures, ['toast blocked']);
+  const i = desktopFixture({ showError: 'toast blocked' });
+  assert.deepEqual(i.d.show(notice()), { submitted: false });
+  assert.deepEqual(i.d.show(notice()), { submitted: false }, 'still deduplicated');
+});
 
 test('desktop shows each (server,id) once, closes by reference and focuses the window on click', () => {
   const f = desktopFixture();
@@ -430,6 +464,10 @@ test('download results: foreground stays in-app, background notifies without fil
 
 test('Electron wiring: narrow IPC behind the trusted-sender check; web Notification stays denied', () => {
   const main = read('desktop/main.cjs'), preload = read('desktop/preload.cjs');
+  const aumid = main.indexOf("if (process.platform === 'win32') app.setAppUserModelId('com.chi.botsteam');");
+  assert.ok(aumid > 0 && aumid < main.indexOf('app.requestSingleInstanceLock()') && aumid < main.indexOf('app.whenReady()'), 'Windows toasts get an AppUserModelID before any window or notification');
+  assert.match(main, /onFailed: error =>/);
+  assert.match(main, /fallback: \(\) => \{ if \(!tracked\) report\(\); \}/);
   for (const channel of ['notification-show', 'notification-close', 'notification-window', 'notification-download-setting']) {
     assert.ok(main.includes(`ipc('botsteam:${channel}'`), `${channel} uses ipc(), which re-checks trustedAppSender`);
     assert.ok(preload.includes(`'botsteam:${channel}'`), channel);

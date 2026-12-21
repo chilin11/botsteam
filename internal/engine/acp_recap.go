@@ -159,6 +159,12 @@ type attemptPromptPlan struct {
 }
 
 func (e *Engine) prepareAttemptPrompt(ctx context.Context, missingRoot string, t *core.Task, p *core.Project, emp *core.Employee, root string, plan sessionPlan, leaderTurn, coordinatingACP, remote bool) (attemptPromptPlan, error) {
+	if leaderTurn && !emp.IsACPEmployee() && plan.kind == sessionDelegated {
+		// The selected session already has its instructions, skills and roster.
+		// Only the delegation delta is assembled by resumePromptSince.
+		system := systemPrompt(emp, core.AllowsToolCapability(emp.ToolCapabilities, "planning"))
+		return attemptPromptPlan{prompt: promptPayload{system: system, workspaceMissing: missingRoot}, teamSHA: plan.marker.TeamSHA, rulesSHA: plan.marker.RulesSHA}, nil
+	}
 	if coordinatingACP && plan.kind == sessionDelegated {
 		// Defer full coordinator assembly (project instructions, roster, workflows,
 		// recap, skills, children) until agy fails to reopen the matching session.
@@ -175,6 +181,18 @@ func (e *Engine) prepareAttemptPrompt(ctx context.Context, missingRoot string, t
 	prompt, _, refs, err := e.assemble(WithMissingWorkspace(ctx, missingRoot), t, p, emp, root)
 	if err != nil {
 		return attemptPromptPlan{}, err
+	}
+	// A fresh Pi session has no native history (including cold resumes after
+	// delegation or provider changes). Restore decisions, not queue entries.
+	// ACP makes the same decision only after its actual session ID is known.
+	if leaderTurn && !emp.IsACPEmployee() && plan.kind == sessionFresh && t.ParentID == "" && t.Loop == nil {
+		prior, err := e.priorCoordinatorCorrections(ctx, t.ID)
+		if err != nil {
+			return attemptPromptPlan{}, err
+		}
+		if prior != "" {
+			prompt.full += "\n\n" + prior
+		}
 	}
 	var team []teamMember
 	reviewGate := ""
@@ -263,5 +281,5 @@ func (e *Engine) priorCoordinatorCorrections(ctx context.Context, taskID string)
 		return "", err
 	}
 	b, err := json.Marshal(prior)
-	return "Earlier confirmed user corrections to this task, oldest first (preserve decisions; do not repeat actions):\n" + string(b) + "\n\n", err
+	return "Earlier confirmed user corrections to this task, oldest first (preserve decisions; do not repeat actions):\n" + string(b) + "\n" + steerCloseout + "\n\n", err
 }

@@ -65,7 +65,7 @@ func TestForkProjectionOwnsAttachmentsAfterSourceDeletion(t *testing.T) {
 	if err = s.UpdateTaskStatus(ctx, later.ID, core.TaskCancelled); err != nil {
 		t.Fatal(err)
 	}
-	in := ForkCommit{SourceTaskID: task.ID, EventID: event.ID, RequestID: "key", ConversationID: "conv_fork_fixture", SourceAnchor: witness, EntryID: "abc12345", Body: "anchor reply", SeedDirectory: "c-fork", SeedSessionID: "bt-fork", SeedSHA256: strings.Repeat("b", 64), Model: &core.ModelSelection{ProviderID: "removed-provider", ModelID: "removed-model", ThinkingLevel: "off"}}
+	in := ForkCommit{SourceTaskID: task.ID, EventID: event.ID, RequestID: "key", ConversationID: "conv_fork_fixture", SourceAnchor: witness, EntryID: "abc12345", Body: "anchor reply", SeedDirectory: "c-fork", SeedSessionID: "bt-fork", SeedSHA256: strings.Repeat("b", 64), Model: &core.ModelSelection{ProviderID: "removed-provider", ModelID: "removed-model"}}
 	result, err := s.CommitFork(ctx, in)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestForkProjectionOwnsAttachmentsAfterSourceDeletion(t *testing.T) {
 		t.Fatal("wrong projected body", events[1])
 	}
 	conv, err := s.GetConversation(ctx, result.ConversationID)
-	if err != nil || conv.ModelOverrides[employee].ModelID != "removed-model" {
+	if err != nil || conv.ModelOverrides[employee].ModelID != "removed-model" || conv.ModelOverrides[employee].ThinkingLevel != "" {
 		t.Fatal("lost anchor model selection", err)
 	}
 	newAnchor, _, err := s.InspectFork(ctx, id, events[2].ID, "branch-of-branch")

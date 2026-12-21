@@ -29,9 +29,13 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 	if taskID == "" {
 		return nil, errors.New("task_id required")
 	}
+	m, planning := ctx.Value(planningKey{}).(planningRun)
+	if planning && (m.root != taskID || !PlanningTool(name)) {
+		return nil, errPlanMode
+	}
 	load := e.store.GetTask
 	switch name {
-	case "memory_search", "memory_save", "memory_forget", "task_history", "skill_list", "skill_read", "skill_save":
+	case "memory_list", "memory_search", "memory_save", "memory_forget", "task_history", "skill_list", "skill_read", "skill_save":
 		load = e.store.GetTaskIdentity
 	}
 	t, err := load(ctx, taskID)
@@ -53,10 +57,22 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return e.teamDirectory(ctx, t)
 	case "delegate_tasks":
 		var plan DelegationPlan
-		if err := decodeArgs(args, &plan); err != nil {
+		decode := decodeArgs
+		if planning && len(args) <= 128*1024 {
+			decode = decodeToolObject
+		}
+		if err := decode(args, &plan); err != nil {
 			return nil, err
 		}
-		return e.DelegatePlan(ctx, t.ID, plan)
+		receipt, err := e.DelegatePlan(ctx, t.ID, plan)
+		if planning && err == nil {
+			drafts, err := e.store.Drafts(ctx, t.ID)
+			if err != nil || len(drafts) == 0 {
+				return nil, store.ErrPlanRevision
+			}
+			return map[string]any{"draft_id": drafts[0].ID, "revision": m.revision, "state": "drafting", "plan_id": plan.ID, "dispatch_started": false}, nil
+		}
+		return receipt, err
 	case "workflow_list":
 		return e.workflowList(ctx, t)
 	case "workflow_run":
@@ -67,6 +83,8 @@ func (e *Engine) RuntimeTool(ctx context.Context, taskID, name string, args json
 		return e.loopCreateTool(ctx, t, args)
 	case "loop_stop":
 		return e.loopStopTool(ctx, t, args)
+	case "memory_list":
+		return e.listMemoryDirectory(ctx, t, args)
 	case "memory_search":
 		result, err := e.recallMemory(ctx, t, args)
 		if err == nil {

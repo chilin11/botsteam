@@ -66,24 +66,26 @@ func (s *Store) FeedbackMemory(ctx context.Context, id string, f MemoryFeedback)
 	if err != nil {
 		return out, err
 	}
-	var m core.MemoryEntry
 	// Hide both the requested and current restricted revision before CAS:
 	// guessing a different revision must not reveal the current editor.
 	args := append([]any{id}, scopeArgs(task.ProjectID, task.AssignedEmployeeID, task.ID)...)
-	args = append(args, task.ProjectID, task.ProjectID, task.ID, f.Revision)
-	err = tx.QueryRowContext(ctx, `SELECT id,revision,verification,helpful_count FROM memories v
- WHERE id=? AND (`+taskMemoryScopeSQL+`) AND NOT (`+restrictedMemorySQL("?,v.revision")+`)`, args...).Scan(&m.ID, &m.Revision, &m.Verification, &m.HelpfulCount)
+	args = append(args, task.ProjectID, task.ProjectID, task.ID, f.Revision, opaqueExposure)
+	m, err := scanMemory(tx.QueryRowContext(ctx, `SELECT `+memoryColumns+` FROM memories v
+ WHERE id=? AND (`+taskMemoryScopeSQL+`) AND (`+restrictedMemorySQL("?,v.revision")+`)<>?`, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, ErrMemoryNotFound
 	}
 	if err != nil {
 		return out, err
 	}
+	if !safeMemoryLabel(*m) {
+		return out, ErrMemoryNotFound
+	}
 	if m.Revision != f.Revision {
-		return out, conflictTx(ctx, tx, &m, "revision_mismatch")
+		return out, conflictTx(ctx, tx, m, "revision_mismatch")
 	}
 	if m.Verification != core.VerificationValidated && m.Verification != core.VerificationRecorded {
-		return out, conflictTx(ctx, tx, &m, "inactive")
+		return out, conflictTx(ctx, tx, m, "inactive")
 	}
 	var collision bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memory_feedback WHERE request_id=? AND NOT(memory_id=? AND revision=? AND project_id=? AND task_id=? AND type=?))`, f.RequestID, id, f.Revision, f.ProjectID, f.TaskID, f.Type).Scan(&collision)

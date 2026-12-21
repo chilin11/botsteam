@@ -65,4 +65,21 @@ public class PermissionModesTest {
                 PermissionModes.titles(Arrays.asList("future_cap", "sudo", "file_write"), false));
         assertEquals("项目文件写入、终端命令", PermissionModes.titles(Arrays.asList("shell", "file_write"), true));
     }
+
+    @Test public void approvalScopesFollowTheComputer() throws Exception {
+        assertTrue("an older computer omits allowed_scopes", PermissionModes.projectScopeAllowed(new org.json.JSONObject().put("id", "x")));
+        assertTrue(PermissionModes.projectScopeAllowed(new org.json.JSONObject().put("allowed_scopes", new org.json.JSONArray().put("once").put("project"))));
+        assertFalse(PermissionModes.projectScopeAllowed(new org.json.JSONObject().put("allowed_scopes", new org.json.JSONArray().put("once"))));
+    }
+
+    @Test public void policyWritesEchoTheBindingOnlyWhenKnown() throws Exception {
+        assertNull(PermissionModes.bindingRevision(new org.json.JSONObject().put("capabilities", new org.json.JSONArray())));
+        assertEquals(Long.valueOf(7), PermissionModes.bindingRevision(new org.json.JSONObject().put("binding_revision", 7)));
+        org.json.JSONObject old = PermissionModes.policyWrite("p", Collections.singletonList("shell"), null);
+        assertFalse(old.has("expected_binding_revision")); assertEquals("shell", old.getJSONArray("capabilities").getString(0));
+        assertEquals(7L, PermissionModes.policyWrite("p", Collections.emptyList(), 7L).getLong("expected_binding_revision"));
+        assertTrue(PermissionModes.staleBinding(409, "{\"error\":\"project permission binding changed\",\"code\":\"stale_binding\"}"));
+        assertFalse(PermissionModes.staleBinding(409, "{\"code\":\"other\"}"));
+        assertFalse(PermissionModes.staleBinding(500, "{\"code\":\"stale_binding\"}"));
+    }
 }

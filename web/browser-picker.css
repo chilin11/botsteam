@@ -1,0 +1,24 @@
+/* Native Browser element picker (web/browser.js) and its composer draft chips (web/review-comments.js). */
+.browser-pick-toggle[hidden] { display: none; }
+.browser-pick-toggle[aria-pressed="true"],
+.browser-pick-toggle.is-active { color: var(--accent-primary); background: var(--bg-active); }
+.browser-pick-toggle:disabled { opacity: .45; cursor: default; }
+.browser-pick-status { max-width: 260px; font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-pick-status[data-tone="error"] { color: var(--accent-rose); }
+.browser-pick-status[hidden] { display: none; }
+
+.browser-element-chip .review-chip-jump { padding-left: 8px; }
+.browser-element-chip-icon {
+  flex: none; width: 12px; height: 12px; background: var(--text-muted);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='5'/%3E%3Cpath d='M12 3v4M12 17v4M3 12h4M17 12h4'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='5'/%3E%3Cpath d='M12 3v4M12 17v4M3 12h4M17 12h4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.browser-element-chip .review-chip-preview { max-width: 28ch; }
+.browser-element-chip.is-new { animation: browser-element-in .18s ease-out; }
+.browser-element-chip.is-flash { animation: browser-element-flash .6s ease-in-out 2; }
+@keyframes browser-element-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+@keyframes browser-element-flash { 50% { border-color: var(--accent-primary); background: var(--bg-active); } }
+@media (prefers-reduced-motion: reduce) {
+  .browser-element-chip.is-new, .browser-element-chip.is-flash { animation: none; }
+  .browser-element-chip.is-flash { border-color: var(--accent-primary); }
+}

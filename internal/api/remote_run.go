@@ -20,6 +20,8 @@ import (
 	"time"
 )
 
+type remotePiCatalogKey struct{}
+
 // remoteToolNames freezes the remote tool allowlist from the same role groups
 // and Leader rule as the local extension. Plugins, MCP, Computer Use, catalog,
 // compaction and BrowserPreview are never offered remotely.
@@ -28,14 +30,14 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 	if t.Kind == core.TaskKindReview {
 		run := permissions.Run{ReviewOnly: true, ToolCapabilities: caps}
 		var allowed []string
-		for _, name := range []string{"read", "ls", "find", "grep", "task_result", "task_history", "memory_search", "skill_list", "skill_read"} {
+		for _, name := range []string{"read", "ls", "find", "grep", "task_result", "task_history", "memory_list", "memory_search", "skill_list", "skill_read"} {
 			if run.AllowsTool(name) {
 				allowed = append(allowed, name)
 			}
 		}
 		return allowed
 	}
-	tools := []string{"todo_write", "ask_user", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "GenerateImages", "web_search"}
+	tools := []string{"todo_write", "ask_user", "memory_list", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "GenerateImages", "web_search"}
 	if !t.ReadOnly {
 		tools = append(tools, "memory_save", "memory_forget", "skill_save")
 	}
@@ -46,12 +48,9 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 			tools = append(tools, "read", "write", "edit", "ls", "grep", "find", "code_query")
 		}
 	}
-	if !t.ReadOnly && core.AllowsToolCapability(caps, "shell") {
-		if remoteOS == "windows" {
-			tools = append(tools, "powershell")
-		} else {
-			tools = append(tools, "bash")
-		}
+	// Only the POSIX SSH shell has a remote executor. Never activate native PowerShell.
+	if !t.ReadOnly && remoteOS != "windows" && core.AllowsToolCapability(caps, "shell") {
+		tools = append(tools, "bash")
 	}
 	if core.AllowsToolCapability(caps, "browser") {
 		tools = append(tools, "Browser", "preview_file")
@@ -106,10 +105,12 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	fence := fmt.Sprintf("%d:%s", status.Epoch, runNonce)
 	binding := &remoteToolBinding{runID: runID, authority: target.AuthorityID, ref: ref, tools: tools, fence: fence}
 	var ownedPaths []string
+	unattended := false
 	if s.engine != nil {
 		ownedPaths = s.engine.TaskOwnedPaths(ctx, task)
+		unattended = s.engine.UnattendedTask(ctx, task)
 	}
-	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly}
+	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly, Unattended: unattended}
 	cwdDir := "ssh-agent-cwd"
 	if acp {
 		cwdDir = "ssh-acp-cwd"
@@ -134,6 +135,11 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	svc.mu.Unlock()
 	var socket, extension string
 	var env map[string]string
+	var catalog []string
+	if !acp {
+		catalog = remoteToolNames(task, emp, target.OS)
+		ctx = context.WithValue(ctx, remotePiCatalogKey{}, catalog)
+	}
 	life, cancel := context.WithCancel(ctx)
 	broker := s.services.Permissions
 	token, unregister := broker.Register(life, run)
@@ -179,9 +185,12 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 			return engine.RunSetup{}, err
 		}
 	} else {
-		allowed, _ := json.Marshal(remoteToolNames(task, emp, target.OS))
+		allowed, _ := json.Marshal(catalog)
 		extension = s.services.ExtensionPath
-		env = map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL, "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_SSH_TOOLS": string(allowed)}
+		env = map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL, "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_SSH_TOOLS": string(allowed), "BOTSTEAM_DEFER_TOOLS": "0"}
+		if _, planning := engine.PlanningContext(ctx, ctx, task.ID, runID); !readOnly && !planning {
+			env["BOTSTEAM_DEFER_TOOLS"] = "1"
+		}
 	}
 	return engine.RunSetup{
 		ExtensionPath: extension, WorkDir: cwd, Env: env,

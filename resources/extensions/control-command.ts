@@ -36,12 +36,12 @@ export function argumentBridge(name: string, parameters: any, call: Bridge) {
 export function commandBridgeTimeout(data: any) {
   if (data?.name !== "bash") return 45_000; // wait <= 30s plus reply margin
   const seconds = data?.args?.timeout;
-  return ((Number.isInteger(seconds) && seconds > 0 && seconds <= 21600 ? seconds : 21600) + 30) * 1000;
+  return ((Number.isInteger(seconds) && seconds > 0 && seconds <= 21600 ? seconds : 600) + 30) * 1000; // Go default: 600s
 }
 
 export function attachCommandJobs(pi: any, call: Bridge, ownTools: Set<string>) {
   const tools = {
-    bash: { description: "Run Bash through the application's supervisor. Local commands stay foreground unless the host can prove write isolation. A running job receipt is not a successful exit.", parameters: object({command: text, timeout: integer(1, 21600)}, ["command"]) },
+    bash: { description: "Run Bash through the application's supervisor. Local commands stay foreground unless the host can prove write isolation. Processes cannot outlive the call: its process group is stopped on return, so trailing &, nohup, disown and setsid are refused with guidance. A running job receipt is not a successful exit. Large output is summarized; when log_ref is present, use read or grep on that handle during this Run only.", parameters: object({command: text, timeout: {...integer(1, 21600), description: "Seconds; default 600. Returns as soon as the command ends, so set it generously for long builds/tests."}}, ["command"]) },
     task_wait: { description: "Observe a command job owned by this chat and Bot. A wait timeout does not stop the job.", parameters: object({job_id: text, timeout_ms: integer(0, 30000)}, ["job_id"]) },
     task_stop: { description: "Stop a command job owned by this chat and Bot. Does not restart or replay the command.", parameters: object({job_id: text}, ["job_id"]) },
   };
@@ -55,7 +55,7 @@ export function attachCommandJobs(pi: any, call: Bridge, ownTools: Set<string>) 
         const isError = name === "bash" && receipt.state !== "running" && (receipt.state !== "exited" || exit !== 0);
         return {
           content: [{type: "text", text: JSON.stringify(receipt)}],
-          structuredContent: {job_id: receipt.job_id, state: receipt.state, background: receipt.background, truncated: receipt.truncated === true, ...(exit === undefined ? {} : {exit_code: exit})},
+          structuredContent: {job_id: receipt.job_id, ...(receipt.total_lines !== undefined ? {run_log:true} : {}), state: receipt.state, background: receipt.background, truncated: receipt.truncated === true, ...(exit === undefined ? {} : {exit_code: exit})},
           isError,
         };
       },

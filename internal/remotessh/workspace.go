@@ -5,9 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 )
 
 type fileRequest struct {
+	RunNonce  string              `json:"run_nonce,omitempty"`
+	Operation string              `json:"operation,omitempty"`
+	Limit     int                 `json:"limit,omitempty"`
+	Target    string              `json:"target,omitempty"`
 	Workspace WorkspaceRef        `json:"workspace"`
 	Path      string              `json:"path"`
 	Expected  string              `json:"expected,omitempty"`
@@ -25,9 +30,11 @@ type uploadFields struct {
 	Abort  bool   `json:"abort,omitempty"`
 }
 type remoteWorkspace struct {
-	c   *connection
-	ref WorkspaceRef
-	run *ToolRun // nil for explicit user file APIs, frozen session for model tools
+	targetMu           sync.Mutex
+	targetPath, target string
+	c                  *connection
+	ref                WorkspaceRef
+	run                *ToolRun // nil for explicit user file APIs, frozen session for model tools
 }
 
 func (m *Manager) Resolve(ctx context.Context, id, absolute string) (WorkspaceRef, error) {
@@ -68,11 +75,7 @@ func (m *Manager) OpenWorkspace(ctx context.Context, id string, ref WorkspaceRef
 func (w *remoteWorkspace) Ref() WorkspaceRef { return w.ref }
 func (w *remoteWorkspace) Close() error      { return nil }
 func (w *remoteWorkspace) call(ctx context.Context, kind, p, expected, content string, out any) error {
-	handle := ""
-	if w.run != nil {
-		handle = w.run.request.RunHandle
-	}
-	return w.c.peer.call(ctx, handle, kind, fileRequest{Workspace: w.ref, Path: p, Expected: expected, Content: content}, out)
+	return w.request(ctx, kind, fileRequest{Workspace: w.ref, Path: p, Expected: expected, Content: content}, out)
 }
 func (w *remoteWorkspace) List(ctx context.Context, p string) ([]FileEntry, error) {
 	var out []FileEntry
@@ -110,7 +113,7 @@ func (w *remoteWorkspace) Rules(ctx context.Context) ([]RuleSnapshot, error) {
 // ReadChunk fetches one raw byte range; older helpers reject the request kind.
 func (w *remoteWorkspace) ReadChunk(ctx context.Context, p string, offset int64, length int) (FileChunk, error) {
 	var out FileChunk
-	e := w.c.peer.call(ctx, "", "read_chunk", fileRequest{Workspace: w.ref, Path: p, Offset: offset, Length: length}, &out)
+	e := w.request(ctx, "read_chunk", fileRequest{Workspace: w.ref, Path: p, Offset: offset, Length: length}, &out)
 	if e != nil && e.Error() == "helper request kind forbidden" {
 		return out, ErrHelperOutdated
 	}
@@ -146,6 +149,19 @@ func (w *remoteWorkspace) CheckCredentialPath(ctx context.Context, p string, may
 	if mayCreate {
 		mode = "create"
 	}
+	if w.modern() {
+		var stamp string
+		if err := w.call(ctx, "credential_check_v1", p, mode, "", &stamp); err != nil {
+			return err
+		}
+		if stamp == "" {
+			return ErrUnsupported
+		}
+		w.targetMu.Lock()
+		w.targetPath, w.target = p, stamp
+		w.targetMu.Unlock()
+		return nil
+	}
 	err := w.call(ctx, "credential_check_v1", p, mode, "", nil)
 	if err != nil && err.Error() == "helper request kind forbidden" {
 		return ErrHelperOutdated
@@ -164,11 +180,7 @@ func (w *remoteWorkspace) Find(ctx context.Context, req search.FindRequest) (sea
 	return out, w.search(ctx, findCredentialSafe, search.GrepRequest{Pattern: req.Pattern, Path: req.Path, Limit: req.Limit}, &out)
 }
 func (w *remoteWorkspace) search(ctx context.Context, kind string, req search.GrepRequest, out any) error {
-	handle := ""
-	if w.run != nil {
-		handle = w.run.request.RunHandle
-	}
-	e := w.c.peer.call(ctx, handle, kind, fileRequest{Workspace: w.ref, Search: &req}, out)
+	e := w.request(ctx, kind, fileRequest{Workspace: w.ref, Search: &req}, out)
 	if e != nil && e.Error() == "helper request kind forbidden" {
 		return ErrHelperOutdated
 	}

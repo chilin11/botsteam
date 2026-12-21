@@ -47,8 +47,9 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	auto := &core.MemoryEntry{Scope: core.ScopeEmployee, ProjectID: p.ID, EmployeeID: emp.ID, Title: "Electron clipboard permission", Content: "AUTO_PRIVATE_CANARY clipboard permission reference", Verification: core.VerificationValidated, SourceEnvironment: memoryEnvironment(p)}
-	manual := &core.MemoryEntry{Scope: core.ScopeEmployee, ProjectID: p.ID, EmployeeID: emp.ID, Title: "manualreference private title", Content: "MANUAL_PRIVATE_CANARY check applicability", Verification: core.VerificationValidated}
-	for _, m := range []*core.MemoryEntry{auto, manual} {
+	manual := &core.MemoryEntry{Scope: core.ScopeEmployee, ProjectID: p.ID, EmployeeID: emp.ID, Title: "manualreference private title", Content: "MANUAL_PRIVATE_CANARY check applicability. NeverReturnRemainder.", Verification: core.VerificationValidated}
+	pin := &core.MemoryEntry{Scope: core.ScopeEmployee, EmployeeID: emp.ID, Title: "Pinned lesson", Summary: "Verify the current settings.", Content: "NeverReturnPinBody", PinTier: core.MemoryPinSummary, Verification: core.VerificationValidated}
+	for _, m := range []*core.MemoryEntry{auto, manual, pin} {
 		if err = s.SaveMemory(ctx, m); err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +162,7 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 	}
 	first := run("Fix Electron clipboard permission")
 	plan := e.planSession(ctx, first, emp)
-	if plan.marker.Memory == nil || plan.marker.Memory.Pins[auto.ID] != 1 || plan.marker.Memory.Pins[manual.ID] != 1 {
+	if plan.marker.Memory == nil || plan.marker.Memory.Pins[auto.ID] != 1 || plan.marker.Memory.Pins[manual.ID] != 1 || plan.marker.Memory.Pins[pin.ID] != 1 || len(plan.marker.Memory.EmployeeCoreProvided) != 1 {
 		t.Fatalf("actual prompt/tool receipt not pinned: %+v", plan.marker.Memory)
 	}
 	mu.Lock()
@@ -170,6 +171,14 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(string(firstBodies), "AUTO_PRIVATE_CANARY") || !strings.Contains(string(firstBodies), "MANUAL_PRIVATE_CANARY") {
 		t.Fatal("Pi did not receive actual reference bodies")
+	}
+	if !strings.Contains(firstPrompt, pin.Summary) || strings.Contains(string(firstBodies), "NeverReturn") {
+		t.Fatal("wrong employee or L2 projection")
+	}
+	for _, id := range []string{pin.ID, manual.ID} {
+		if m, err := s.GetMemory(ctx, id); err != nil || m.AccessCount != 0 {
+			t.Fatal("card counted as full", id, err)
+		}
 	}
 	latest, _ := s.GetLatestRunByTask(ctx, first.ID)
 	var input struct {
@@ -187,7 +196,7 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 		if strings.Contains(event.Payload, "PRIVATE_CANARY") || strings.Contains(event.Payload, "manualreference private title") {
 			t.Fatalf("private memory leaked through %s", event.Type)
 		}
-		if event.Type == "memory_recalled" && strings.Contains(event.Payload, manual.ID) {
+		if event.Type == "memory_recalled" && strings.Contains(event.Payload, manual.ID) && strings.Contains(event.Payload, `"representation":"card"`) {
 			sawReceipt = true
 		}
 	}
@@ -203,7 +212,7 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 	last := bodies[len(bodies)-1]
 	nextPrompt = memoryFixtureText(last[len(last)-1].Content)
 	mu.Unlock()
-	if !strings.Contains(nextPrompt, `"invalidated"`) || !strings.Contains(nextPrompt, auto.ID) || strings.Contains(nextPrompt, "AUTO_PRIVATE_CANARY") {
+	if !strings.Contains(nextPrompt, `"invalidated"`) || !strings.Contains(nextPrompt, auto.ID) || strings.Contains(nextPrompt, "AUTO_PRIVATE_CANARY") || strings.Contains(nextPrompt, pin.ID) {
 		t.Fatalf("next Go prompt did not revoke old reference: %s", nextPrompt)
 	}
 	if _, err = e.CompactTask(ctx, second.ID, ""); err != nil {
@@ -215,7 +224,7 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 	refreshed := memoryFixtureText(last[len(last)-1].Content)
 	calls := len(bodies)
 	mu.Unlock()
-	if !strings.Contains(refreshed, `"recheck_earlier_references":true`) || !strings.Contains(refreshed, "ALL memory claims") || strings.Contains(refreshed, "PRIVATE_CANARY") {
+	if !strings.Contains(refreshed, `"recheck_earlier_references":true`) || !strings.Contains(refreshed, "ALL memory claims") || strings.Contains(refreshed, "PRIVATE_CANARY") || !strings.Contains(refreshed, pin.Summary) {
 		t.Fatalf("compaction lost generic refresh: %s", refreshed)
 	}
 	t.Logf("actual bundled Pi: %d local requests, prompt hash/receipt/privacy/revocation/compact refresh verified", calls)

@@ -1,6 +1,18 @@
 package core
 
-const MemoryCoreBudget = 2048
+const (
+	MemoryCoreBudget         = 2048
+	MemorySummaryMaxRunes    = 120
+	EmployeeCoreSummaryLimit = 4
+	EmployeeCoreTitleLimit   = 8
+	EmployeeCoreLimit        = 12
+	EmployeeCoreBudget       = 1024
+)
+
+type MemorySummaryView struct {
+	EffectiveSummary string `json:"effective_summary,omitempty"`
+	SummarySource    string `json:"summary_source,omitempty"`
+}
 
 // MemoryExposure records representation only, never the contents of a prompt.
 type MemoryExposure struct {

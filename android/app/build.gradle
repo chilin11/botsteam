@@ -11,8 +11,8 @@ android {
         applicationId 'com.chi.botsteam.android'
         minSdk 26
         targetSdk 36
-        versionCode 22
-        versionName '3.19-native'
+        versionCode 23
+        versionName '3.20-native'
         testInstrumentationRunner 'com.chi.botsteam.android.SmokeTestRunner'
     }
     buildFeatures {
@@ -31,6 +31,8 @@ android {
 
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+    // Pure-logic tests parse real JSON; the android.jar org.json is only stubs on the JVM.
+    testImplementation 'org.json:json:20240303'
 }
 
 // PresetBotTest reads these catalogs directly; a translation-only edit must also rerun it.

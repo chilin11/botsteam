@@ -12,6 +12,15 @@ type onceApproval struct {
 	approved                      bool
 }
 
+// AskOnce asks the user about exactly this tool call: project, default and
+// Run grants never apply, and the request can only be approved once.
+func (b *Broker) AskOnce(ctx context.Context, run Run, callID, capability, resource, reason string) error {
+	if callID == "" || len(callID) > 256 {
+		return ErrDenied
+	}
+	return b.ask(ctx, run, capability, resource, reason, callID, "")
+}
+
 // AskFileOnce authorizes only the current invocation. It never inherits a
 // project/default/Run grant, and a duplicate call ID cannot reuse consent.
 func (b *Broker) AskFileOnce(ctx context.Context, run Run, callID, operation, resource string) error {

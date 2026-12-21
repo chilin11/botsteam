@@ -96,7 +96,7 @@ test('cancelling the download confirmation clears only its own preflight notice'
     const window={BotsTeamWorkspace:{isRemote:()=>false,has:()=>true}};
     const draftKey=()=> 'scope', showNotice=message=>{text=message;return ++noticeVersion};
     const apiFetch=async()=>({ok:true,json:async()=>({name:'fixture.apk',bytes:1})});
-    const formatBytes=()=> '1 B', confirm=()=>false;
+    const formatBytes=()=> '1 B', confirm=()=>false, hostFileRefusal=()=> '';
     ${source}
     return {run:downloadRemote, text:()=>text};
   `);

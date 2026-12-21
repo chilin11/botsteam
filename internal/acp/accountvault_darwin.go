@@ -253,9 +253,27 @@ func openVaultWithKey(dir string, key func(string, bool) ([]byte, error)) (home 
 			_ = os.Remove(dir)
 		}
 	}()
-	l := &accountLease{dir: dir, image: filepath.Join(dir, vaultImageName)}
-	if d, e := l.disk(); e != nil || d != nil {
-		return "", nil, errors.New("cannot open account vault: an earlier attachment may still be active; eject it first")
+	l := &accountLease{dir: dir, image: filepath.Join(dir, vaultImageName), mount: filepath.Join(dir, vaultMountName)}
+	d, err := l.disk()
+	if err != nil {
+		return "", nil, err
+	}
+	if d != nil {
+		// The directory lock excludes live leases. Never adopt a leftover mount:
+		// verify and normally eject it, then authenticate again for a fresh lease.
+		old := *l
+		old.attachmentPID = d.PID
+		old.imageID, err = privateVaultPath(old.image, false)
+		if err != nil {
+			return "", nil, err
+		}
+		old.fsID, err = old.verify()
+		if err != nil {
+			return "", nil, err
+		}
+		if err = old.detach(); err != nil {
+			return "", nil, err
+		}
 	}
 	_, err = privateVaultPath(l.image, false)
 	fresh := errors.Is(err, os.ErrNotExist)
@@ -305,7 +323,6 @@ func openVaultWithKey(dir string, key func(string, bool) ([]byte, error)) (home 
 	// this account's own directory, so it can only ever hold this account's
 	// image. Old leases still cannot act on a later mount: release removes the
 	// lease before detaching, and verify() pins the attachment PID and fsid.
-	l.mount = filepath.Join(dir, vaultMountName)
 	if err := prepareVaultMount(l.mount); err != nil {
 		return "", nil, err
 	}

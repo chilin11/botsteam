@@ -7,24 +7,25 @@ import (
 
 	"botsteam/internal/core"
 	"botsteam/internal/gitref"
+	"botsteam/internal/store"
 )
 
 // captureTurnSnapshot captures a best-effort read-only hidden Git Ref snapshot
 // for local root turns so Turn Diff covers shell commands and ACP edits too.
-func captureTurnSnapshot(p *core.Project, t *core.Task, root, stage string) {
+func captureTurnSnapshot(db *store.Store, p *core.Project, t *core.Task, root, stage string) {
 	if p == nil || t == nil || t.ParentID != "" || root == "" || remoteProject(p) || core.IsDirectorylessProject(p) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, _ = gitref.CaptureTurnRef(ctx, root, t.ID, stage)
+	captureBoundary(ctx, db, t, root, stage)
 }
 
 // startTurnSnapshot starts a local root turn snapshot asynchronously so the
 // pre-turn Git tree capture overlaps with runtime startup and ACP handshake.
 // Call wait before writing task attachments or sending a prompt to the agent,
 // and defer stop so early errors or cancellations never leak the goroutine.
-func startTurnSnapshot(ctx context.Context, p *core.Project, t *core.Task, root, stage string) (wait func(), stop func()) {
+func startTurnSnapshot(ctx context.Context, db *store.Store, p *core.Project, t *core.Task, root, stage string) (wait func(), stop func()) {
 	if p == nil || t == nil || t.ParentID != "" || root == "" || remoteProject(p) || core.IsDirectorylessProject(p) {
 		return func() {}, func() {}
 	}
@@ -33,9 +34,23 @@ func startTurnSnapshot(ctx context.Context, p *core.Project, t *core.Task, root,
 	go func() {
 		defer close(done)
 		defer cancel()
-		_, _ = gitref.CaptureTurnRef(snapCtx, root, t.ID, stage)
+		captureBoundary(snapCtx, db, t, root, stage)
 	}()
 	return sync.OnceFunc(func() { <-done }), sync.OnceFunc(func() { cancel(); <-done })
+}
+
+func captureBoundary(ctx context.Context, db *store.Store, t *core.Task, root, stage string) error {
+	tree, err := gitref.CaptureTurnRef(ctx, root, t.ID, stage)
+	if err != nil || db == nil {
+		return err
+	}
+	b := store.TurnBoundary{Tree: tree}
+	if st, err := gitref.InspectRestore(ctx, root); err == nil {
+		if rev, err := db.ProjectBindingRevision(ctx, t.ProjectID); err == nil {
+			b.Identity, b.Head, b.Index, b.Binding = st.Identity, st.Head, st.Index, rev
+		}
+	}
+	return db.SaveTurnBoundary(ctx, t.ID, stage, b)
 }
 
 // WorkspaceSafety reports whether destructive rollback/restore is safe on projectID.
@@ -105,4 +120,52 @@ func (e *Engine) CheckWorkspaceSafety(ctx context.Context, projectID, conversati
 		out.Reason = "isolated_worktree"
 	}
 	return out, nil
+}
+
+// TaskRestoreBinding validates the producing task, not just whichever workspace
+// happens to be selected now. A restarted restore may only be inspected.
+func (e *Engine) TaskRestoreBinding(ctx context.Context, t *core.Task, lease *core.ExecutionBinding, reconcile bool) (*core.ExecutionBinding, error) {
+	ref, err := e.store.TaskExecution(ctx, t.ID)
+	if err != nil || ref.BindingID == "" {
+		return nil, err
+	}
+	current, err := e.store.ConversationExecution(ctx, t.ProjectID, t.ConversationID)
+	if err != nil || current.Ref != ref || current.Mode != "managed_worktree" {
+		return nil, store.ErrExecutionTask
+	}
+	b, err := e.store.ExecutionBinding(ctx, ref.BindingID)
+	if err != nil || b.ProjectID != t.ProjectID || b.ConversationID != t.ConversationID || b.Generation != ref.Generation || b.ProjectBindingRevision != ref.ProjectBindingRevision {
+		return nil, store.ErrExecutionChanged
+	}
+	switch b.State {
+	case core.BindingReady, core.BindingRetained:
+		if lease != nil {
+			return nil, store.ErrExecutionLease
+		}
+	case core.BindingLeased:
+		if lease == nil || lease.ID != b.ID || lease.LeasePurpose != "restore" || e.store.ValidateExecutionLease(ctx, *lease) != nil {
+			return nil, store.ErrExecutionLease
+		}
+	case core.BindingQuarantined:
+		if !reconcile || b.LeasePurpose != "restore" {
+			return nil, store.ErrExecutionChanged
+		}
+	default:
+		return nil, store.ErrExecutionChanged
+	}
+	if busy, err := e.store.ExecutionBusy(ctx, b.ID); err != nil || busy || e.opts.PreviewActive != nil && e.opts.PreviewActive(b.ID, b.Generation) {
+		return nil, store.ErrExecutionBusy
+	}
+	if _, err = e.verifyBinding(ctx, b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+func (e *Engine) CheckBoundRestoreSafety(ctx context.Context, b core.ExecutionBinding) (*WorkspaceSafety, error) {
+	busy, err := e.store.ExecutionBusy(ctx, b.ID)
+	if err != nil {
+		return nil, err
+	}
+	git, linked := gitref.WorktreeStatus(ctx, b.CanonicalRoot)
+	return &WorkspaceSafety{ProjectID: b.ProjectID, IsGit: git, IsWorktree: linked, SafeToRollback: git && linked && !busy}, nil
 }

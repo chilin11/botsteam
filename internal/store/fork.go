@@ -103,7 +103,7 @@ func (s *Store) RecordForkAssistantEnd(ctx context.Context, taskID, runID, paylo
 	if _, err = tx.ExecContext(ctx, `INSERT INTO fork_message_anchors(event_id,session_directory,session_id,digest,entry_id) VALUES(?,?,?,?,?)`, id, a.Directory, a.SessionID, a.Digest, a.EntryID); err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, taskID); err != nil {
 		return nil, err
 	}
 	return &core.Event{ID: id, TaskID: taskID, RunID: runID, Type: "assistant_message_end", Payload: payload, CreatedAt: now}, nil

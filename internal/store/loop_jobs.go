@@ -366,7 +366,7 @@ func (s *Store) StartLoopIteration(ctx context.Context, job *core.LoopJob, task 
 	} else if n != 1 {
 		return ErrLoopConflict
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, t.ID); err != nil {
 		return err
 	}
 	j.Runs++

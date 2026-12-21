@@ -55,7 +55,9 @@ func TestDuckSearchTransport(t *testing.T) {
 			client := newWebSearchHTTP()
 			client.Transport = duckFixtureTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
-				if r.Method != http.MethodGet || r.URL.Scheme != "https" || r.URL.Host != "html.duckduckgo.com" || r.URL.Path != "/html/" || r.URL.Query().Get("q") != query || len(r.URL.Query()) != 1 || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+				// DuckDuckGo's bot check rejects GET and non-browser agents, so the query
+				// travels only in the form body of a POST, never in the URL.
+				if r.ParseForm() != nil || r.Method != http.MethodPost || r.URL.Scheme != "https" || r.URL.Host != "html.duckduckgo.com" || r.URL.Path != "/html/" || r.URL.RawQuery != "" || r.PostForm.Get("q") != query || len(r.PostForm) != 1 || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.Header.Get("User-Agent") != duckSearchUA || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 					t.Fatalf("unexpected provider request: %v", r)
 				}
 				return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {"https://example.org/other"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil

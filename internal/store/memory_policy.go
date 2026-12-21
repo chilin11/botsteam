@@ -45,8 +45,12 @@ func scopeArgs(project, employee, task string) []any {
 func (s *Store) ProjectMemoryPolicy(ctx context.Context, id string) (MemoryPolicy, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return memoryPolicyFor(ctx, s.db, id)
+}
+
+func memoryPolicyFor(ctx context.Context, q rowQuerier, id string) (MemoryPolicy, error) {
 	p := MemoryPolicy{ProjectID: id, CrossProject: MemoryOff}
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(m.cross_project,'ref_only'),COALESCE(m.revision,0),m.project_id IS NULL FROM projects p LEFT JOIN project_memory_policy m ON m.project_id=p.id WHERE p.id=?`, id).Scan(&p.CrossProject, &p.Revision, &p.Defaulted)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(m.cross_project,'ref_only'),CASE WHEN typeof(m.revision)='integer' THEN m.revision ELSE 0 END,m.project_id IS NULL FROM projects p LEFT JOIN project_memory_policy m ON m.project_id=p.id WHERE p.id=?`, id).Scan(&p.CrossProject, &p.Revision, &p.Defaulted)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrMemoryNotFound
 	}
@@ -58,6 +62,20 @@ func (s *Store) ProjectMemoryPolicy(ctx context.Context, id string) (MemoryPolic
 	}
 	return p, nil
 }
+
+// Bind the supplied identity and the receiving policy to the same snapshot as
+// the runtime SELECT. A missing or invalid policy cannot authorize a read.
+func taskMemoryPolicy(ctx context.Context, tx *sql.Tx, project, employee, task string) (MemoryPolicy, error) {
+	t, err := memoryAudience(ctx, tx, project, task)
+	if err != nil {
+		return MemoryPolicy{}, err
+	}
+	if project == "" || task == "" || employee != t.AssignedEmployeeID {
+		return MemoryPolicy{}, ErrMemoryNotFound
+	}
+	return memoryPolicyFor(ctx, tx, project)
+}
+
 func (s *Store) SetProjectMemoryPolicy(ctx context.Context, id, mode string, expected int64) (MemoryPolicy, error) {
 	var zero MemoryPolicy
 	if !validMemoryPolicy(mode) || expected < 0 {

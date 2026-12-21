@@ -75,13 +75,40 @@ function windowForeground(win, locked = false) {
 
 class DesktopNotifications {
   // options: Notification, window(), baseURL, language(), downloads(),
-  // saveDownloads(enabled), now()
+  // saveDownloads(enabled), now(), onFailed(error)
   constructor(options) {
-    this.o = options; this.seen = new Set(); this.handles = new Map(); this.locked = false; this.lastInput = -Infinity; this.lastEmit = '';
+    this.o = options; this.seen = new Set(); this.handles = new Map(); this.locked = false; this.lastInput = -Infinity; this.lastEmit = ''; this.nativeFailed = false;
   }
   now() { return this.o.now ? this.o.now() : Date.now(); }
   english() { return this.o.language?.() === 'en'; }
-  supported() { try { return !!this.o.Notification?.isSupported(); } catch { return false; } }
+  supported() {
+    if (this.nativeFailed) return false;
+    try { return !!this.o.Notification?.isSupported(); } catch { return false; }
+  }
+  // Windows reports a toast it could not create or show (for example a missing
+  // AppUserModelID or notifications blocked by the system) only through 'failed'.
+  // Later toasts would fail the same way, so this session falls back to in-app
+  // results and the renderer is told the system channel is unavailable.
+  nativeFailure(error) {
+    const first = !this.nativeFailed;
+    this.nativeFailed = true;
+    if (first) { try { this.o.onFailed?.(String(error || 'unknown error')); } catch { /* reporting must not throw */ } }
+    this.emit();
+  }
+  // Returns false when the toast failed while showing (the caller falls back);
+  // a later 'failed' event runs fallback() instead.
+  display(note, fallback) {
+    let shown = false, failed = false;
+    const fail = error => {
+      if (failed) return;
+      failed = true; this.nativeFailure(error);
+      if (shown) { try { fallback?.(); } catch { /* the in-app fallback is best effort */ } }
+    };
+    note.on('failed', (_event, error) => fail(error));
+    try { note.show(); } catch (error) { fail(error?.message || error); }
+    shown = true;
+    return !failed;
+  }
   trustedSend(channel, payload) {
     const win = this.o.window();
     if (!win || win.isDestroyed()) return false;
@@ -98,10 +125,12 @@ class DesktopNotifications {
     if (!this.supported()) return { submitted: false };
     const note = new this.o.Notification({ ...noticeText(notice, this.english()), silent: notice.status === 'completed' });
     note.on('click', () => this.activate(notice));
-    note.on('close', () => { if (this.handles.get(key) === note) this.handles.delete(key); });
+    const forget = () => { if (this.handles.get(key) === note) this.handles.delete(key); };
+    note.on('close', forget);
     this.handles.set(key, note);
     while (this.handles.size > MAX_HANDLES) this.handles.delete(this.handles.keys().next().value);
-    note.show();
+    // The entry is already in the inbox and unread count, so a failed toast only drops the banner.
+    if (!this.display(note, forget)) { forget(); return { submitted: false }; }
     return { submitted: true };
   }
   close(value) {
@@ -142,15 +171,15 @@ class DesktopNotifications {
     this.o.saveDownloads?.(value.enabled);
     return { ok: true };
   }
-  // Called from will-download 'done'. Returns what happened for tests.
-  downloadDone({ state, savePath, manager, shell }) {
+  // Called from will-download 'done'. Returns what happened for tests. fallback()
+  // shows the in-app result when the system notification cannot be displayed.
+  downloadDone({ state, savePath, manager, shell, fallback }) {
     const foreground = windowForeground(this.o.window(), this.locked);
     const outcome = downloadOutcome({ state, foreground, enabled: this.o.downloads?.() !== false, supported: this.supported() });
     if (outcome !== 'system') return outcome;
     const note = new this.o.Notification(downloadText(state === 'completed' ? 'completed' : 'failed', this.english(), manager));
     if (state === 'completed' && savePath) note.on('click', () => shell.showItemInFolder(savePath));
-    note.show();
-    return outcome;
+    return this.display(note, fallback) ? outcome : 'in-app';
   }
 }
 

@@ -97,7 +97,7 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 	}
 	template := templateFixture("Template One", "Template Two")
 	template.Roles[1].ToolCapabilities = []string{}
-	defaults, err := s.PreviewTeamTemplate(ctx, template)
+	defaults, err := s.PreviewTeamTemplate(ctx, template, nil)
 	if err != nil || defaults.ModelID != "local-model" {
 		t.Fatalf("preview: %+v %v", defaults, err)
 	}
@@ -110,7 +110,7 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 	if err := s.UpsertEmployee(ctx, leader); err != nil {
 		t.Fatal(err)
 	}
-	created, err := s.ImportTeamTemplate(ctx, template)
+	created, err := s.ImportTeamTemplate(ctx, template, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 	if err := s.UpsertEmployee(ctx, &created[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ImportTeamTemplate(ctx, templateFixture("Fresh Name", "template one")); !errors.Is(err, ErrTeamTemplateConflict) {
+	if _, err := s.ImportTeamTemplate(ctx, templateFixture("Fresh Name", "template one"), nil); !errors.Is(err, ErrTeamTemplateConflict) {
 		t.Fatalf("conflict: %v", err)
 	}
 	if saved, err := s.GetEmployee(ctx, created[0].ID); err != nil || saved == nil || saved.DispatchFocus != created[0].DispatchFocus {
@@ -150,7 +150,7 @@ func TestTeamTemplateAtomicImport(t *testing.T) {
 	if _, err := s.db.Exec(`CREATE TRIGGER reject_template BEFORE INSERT ON employees WHEN NEW.name = 'Forced Failure' BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ImportTeamTemplate(ctx, templateFixture("Rollback First", "Forced Failure")); err == nil {
+	if _, err := s.ImportTeamTemplate(ctx, templateFixture("Rollback First", "Forced Failure"), nil); err == nil {
 		t.Fatal("expected insertion error")
 	}
 	after, _ = s.ListEmployees(ctx)
@@ -174,7 +174,7 @@ func TestTeamTemplateConcurrentConflict(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := s.ImportTeamTemplate(context.Background(), templateFixture("Concurrent A", "Concurrent B"))
+			_, err := s.ImportTeamTemplate(context.Background(), templateFixture("Concurrent A", "Concurrent B"), nil)
 			results <- err
 		}()
 	}
@@ -192,5 +192,16 @@ func TestTeamTemplateConcurrentConflict(t *testing.T) {
 	}
 	if successes != 1 || conflicts != 1 {
 		t.Fatalf("successes=%d conflicts=%d", successes, conflicts)
+	}
+}
+
+func TestExplorerTemplate(t *testing.T) {
+	tmpl, err := DecodeTeamTemplate([]byte(ExplorerTemplate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := tmpl.Roles[0]
+	if len(tmpl.Roles) != 1 || r.Role != "explorer" || strings.Join(r.ToolCapabilities, ",") != "files" || !strings.Contains(r.Instructions, "read_only=true") {
+		t.Fatal(r)
 	}
 }

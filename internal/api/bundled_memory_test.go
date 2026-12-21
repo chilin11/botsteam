@@ -42,7 +42,7 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
-	var sawSaveResult, sawRecallResult atomic.Bool
+	var sawSaveResult, sawListResult, sawRecallResult atomic.Bool
 	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		if json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -50,7 +50,7 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 			return
 		}
 		request := requests.Add(1)
-		if request > 4 {
+		if request > 5 {
 			http.Error(w, "unexpected extra model call", 500)
 			return
 		}
@@ -61,19 +61,26 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 			fmt.Fprintf(w, "data: %s\n\n", b)
 		}
 		if request == 1 {
-			args, _ := json.Marshal(map[string]any{"title": "SQLite回归经验", "content": "SQLite writes use a transaction and preserve revision history.", "scope": "project", "kind": "lesson", "evidence": "local deterministic fixture; model report, not independent verification"})
+			args, _ := json.Marshal(map[string]any{"title": "SQLite回归经验", "content": "SQLite writes use a transaction and preserve revision history.", "scope": "employee", "pin_tier": "summary", "summary": "Check transaction history.", "summary_confirmed": false, "kind": "lesson", "evidence": "local deterministic fixture; model report, not independent verification"})
 			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "memory-call", "type": "function", "function": map[string]any{"name": "memory_save", "arguments": string(args)}}}}, nil)
 			emit(map[string]any{}, "tool_calls")
 		} else if request == 2 {
 			messages, _ := json.Marshal(body["messages"])
-			if strings.Contains(string(messages), `\"verification\":\"recorded\"`) && !strings.Contains(string(messages), "review_required") {
+			if strings.Contains(string(messages), `\"pin_tier\":\"summary\"`) && strings.Contains(string(messages), `\"verification\":\"recorded\"`) && !strings.Contains(string(messages), "review_required") {
 				sawSaveResult.Store(true)
 			}
-			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "recall-call", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":"SQLite","ref":{"id":"mem_stale_fixture","revision":1},"cursor":"stale_cursor"}`}}}}, nil)
+			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "directory-call", "type": "function", "function": map[string]any{"name": "memory_list", "arguments": `{"scope":"employee","limit":2}`}}}}, nil)
 			emit(map[string]any{}, "tool_calls")
 		} else if request == 3 {
 			messages, _ := json.Marshal(body["messages"])
-			if strings.Contains(string(messages), "bot_recorded_unverified") && strings.Contains(string(messages), "SQLite writes use a transaction") {
+			if strings.Contains(string(messages), "next_offset") && strings.Contains(string(messages), "SQLite回归经验") {
+				sawListResult.Store(true)
+			}
+			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "recall-call", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":"SQLite","ref":{"id":"mem_stale_fixture","revision":1},"cursor":"stale_cursor"}`}}}}, nil)
+			emit(map[string]any{}, "tool_calls")
+		} else if request == 4 {
+			messages, _ := json.Marshal(body["messages"])
+			if strings.Contains(string(messages), `\"representation\":\"snippet\"`) && strings.Contains(string(messages), "bot_recorded_unverified") && strings.Contains(string(messages), "SQLite writes use a transaction") {
 				sawRecallResult.Store(true)
 			}
 			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "empty-search", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":""}`}}}}, nil)
@@ -123,7 +130,7 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 	defer cleanup()
 	env := map[string]string{"BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}
 	if mode == "ssh-toolset" { // current SSH uses the same local Pi extension; no network host is needed for memory
-		env["BOTSTEAM_SSH_TOOLS"] = `["memory_save","memory_search"]`
+		env["BOTSTEAM_SSH_TOOLS"] = `["memory_list","memory_save","memory_search"]`
 	}
 	client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agentDir, ExtensionPath: extension, ProviderID: "local-memory-test", ModelID: "local-memory-fixture", ThinkingLevel: "off", Env: env})
 	if err != nil {
@@ -147,8 +154,8 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 	if err != nil || result != "Memory recorded and recalled autonomously; not independently verified." {
 		t.Fatalf("final result: %q %v", result, err)
 	}
-	if requests.Load() != 4 || !sawSaveResult.Load() || !sawRecallResult.Load() {
-		t.Fatalf("save/recall roundtrip or call budget failed: calls=%d saved=%t recalled=%t", requests.Load(), sawSaveResult.Load(), sawRecallResult.Load())
+	if requests.Load() != 5 || !sawListResult.Load() || !sawSaveResult.Load() || !sawRecallResult.Load() {
+		t.Fatalf("save/list/recall roundtrip or call budget failed: calls=%d saved=%t listed=%t recalled=%t", requests.Load(), sawSaveResult.Load(), sawListResult.Load(), sawRecallResult.Load())
 	}
 	// Check the actual Pi error envelope used by the privacy-safe public event classifier.
 waitForFailure:
@@ -183,7 +190,7 @@ waitForFailure:
 		t.Fatalf("extension did not save memory: %v %+v (model calls=%d)", err, list, requests.Load())
 	}
 	m := list[0]
-	if m.SourceTaskID != task.ID || m.Source != "bot" || m.TaskID != "" {
+	if m.PinTier != core.MemoryPinSummary || m.Summary != "Check transaction history." || m.SourceTaskID != task.ID || m.Source != "bot" || m.TaskID != "" {
 		t.Fatalf("invalid provenance: %+v", m)
 	}
 	found, err := s.SearchTaskMemories(ctx, task.ProjectID, task.AssignedEmployeeID, task.ID, "SQLite", 100)

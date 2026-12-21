@@ -101,3 +101,50 @@ func TestEmployeeFallbackModelAPI(t *testing.T) {
 	}
 	send(bot, `{"fallback_fast_mode":true}`, 400) // no fallback model to apply it to
 }
+
+func TestEmployeeThinkingLevels(t *testing.T) {
+	srv, db, request := setupTestServer(t)
+	defer db.Close()
+	dir := t.TempDir()
+	srv.ConfigureServices(api.Services{DataDir: dir})
+	agent := filepath.Join(dir, "agent")
+	if err := os.Mkdir(agent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	models := `{"providers":{"a":{"models":[{"id":"same","reasoning":true,"botsteam":{"thinkingLevel":"high"}},{"id":"plain","reasoning":false}]},"b":{"models":[{"id":"same","reasoning":true,"thinkingLevelMap":{"off":null,"high":null},"botsteam":{"thinkingLevel":"low"}}]}}}`
+	if err := os.WriteFile(filepath.Join(agent, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/employees/thinking-test"
+	send := func(method, url, body string, status int, primary, fallback string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, request(method, url, strings.NewReader(body)))
+		if w.Code != status {
+			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+		}
+		if status >= 400 {
+			return
+		}
+		var view map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view["thinking_level"] != primary || view["fallback_thinking_level"] != fallback {
+			t.Fatalf("%s: %v %s", body, err, w.Body)
+		}
+	}
+	send("POST", "/api/employees", `{"id":"thinking-test","provider_id":"a","model_id":"same","thinking_level":"unknown"}`, 400, "", "")
+	send("POST", "/api/employees", `{"id":"thinking-test","provider_id":"a","model_id":"same","fallback_provider_id":"b","fallback_model_id":"same","fallback_thinking_level":"medium"}`, 201, "high", "medium")
+	for _, bad := range []string{`{"thinking_level":null}`, `{"thinking_level":1}`, `{"thinking_level":"max"}`, `{"fallback_thinking_level":null}`, `{"fallback_thinking_level":false}`, `{"fallback_thinking_level":"high"}`, `{"fallback_thinking_level":"off"}`, `{"fallback_provider_id":"","fallback_model_id":"","fallback_thinking_level":"medium"}`, `{"provider_id":"b","fallback_thinking_level":"medium"}`} {
+		send("PUT", path, bad, 400, "", "")
+	}
+	send("PUT", path, `{"name":"keep","fallback_provider_id":"b","fallback_model_id":"same"}`, 200, "high", "medium")
+	send("POST", path, `{"thinking_level":"low","fallback_thinking_level":""}`, 200, "low", "")
+	send("POST", path, `{"thinking_level":"","fallback_thinking_level":"low"}`, 200, "high", "low")
+	send("POST", path, `{"fallback_provider_id":"a","fallback_model_id":"plain"}`, 200, "high", "")
+	send("POST", path, `{"fallback_thinking_level":"off"}`, 200, "high", "off")
+	send("PUT", path, `{"provider_id":"b","enabled":false}`, 200, "low", "off")
+	send("PUT", path, `{"provider_id":"a","model_id":"plain"}`, 200, "off", "")
+	send("PUT", path, `{"fallback_thinking_level":"off"}`, 400, "", "")
+	send("POST", path, `{"provider_id":"antigravity-acp","model_id":"mock","thinking_level":"high"}`, 400, "", "")
+	send("POST", path, `{"provider_id":"antigravity-acp","model_id":"mock","thinking_level":""}`, 200, "off", "")
+	send("PUT", path, `{"provider_id":"missing","model_id":"mock","thinking_level":"mock"}`, 200, "mock", "")
+}

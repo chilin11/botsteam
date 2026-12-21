@@ -94,3 +94,79 @@ func TestSSHCommandOutputNativeAndACP(t *testing.T) {
 		t.Fatal("MCP did not preserve native non-zero command output and omission metadata")
 	}
 }
+
+func TestSSHReadLinesAndShellLogLoopback(t *testing.T) {
+	f := newLocalAgentSSHFixture(t)
+	ctx := t.Context()
+	var broker *permissions.Broker
+	broker = permissions.New(3*time.Second, func(req permissions.Request) {
+		if req.Status == "pending" {
+			if err := broker.Resolve(req.ID, req.Capability == "shell" && req.Resource == "cat build-log"); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	srv := NewServer(f.db, nil, nil, f.remoteRoot)
+	srv.ConfigureServices(Services{Remote: f.svc, DataDir: t.TempDir(), Permissions: broker, ExtensionPath: "unused"})
+	emp, err := f.db.GetEmployee(ctx, "bot_frontend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emp.ToolCapabilities = []string{"shell", "files"}
+	emp.ProviderID = "fixture"
+	task := &core.Task{ID: "task-shell-log", Title: "shell log", Mode: core.ModeDirect, ProjectID: f.project.ID, AssignedEmployeeID: emp.ID}
+	if err = f.db.CreateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.UpdateTaskStatus(ctx, task.ID, core.TaskRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.CreateRun(ctx, &core.Run{ID: "run-log", TaskID: task.ID, EmployeeID: emp.ID, Status: core.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	setup, err := srv.PrepareRemoteRun(ctx, task, f.project, emp, "run-log", "unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Cleanup()
+	token := setup.Env["BOTSTEAM_RUN_TOKEN"]
+	run, err := broker.Lookup(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(name, id string, args map[string]any) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"name": name, "call_id": id, "args": args})
+		req := httptest.NewRequest("POST", "/", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.serveSSHTool(ctx, w, req, run)
+		return w
+	}
+	text := "first\n界😀\r\n" + strings.Repeat("progress\n", 2700) + "AssertionError: middle\n" + strings.Repeat("progress\n", 1700)
+	if err = os.WriteFile(filepath.Join(f.remoteRoot, "build-log"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := post("read", "lines", map[string]any{"path": "build-log", "offset": 2, "limit": 1})
+	var lines remotessh.LinePage
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &lines) != nil || lines.Content != "界😀\r" || lines.Offset != 2 || lines.TotalLines != 4404 || !lines.Truncated {
+		t.Fatalf("read page: %d", w.Code)
+	}
+	w = post("bash", "build", map[string]any{"command": "cat build-log"})
+	var result remotessh.ShellResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Summary.LogRef == "" || !strings.Contains(result.Summary.Output, "AssertionError") {
+		t.Fatalf("missing log: %d", w.Code)
+	}
+	args := map[string]any{"path": result.Summary.LogRef, "pattern": "AssertionError"}
+	if w = post("grep", "lookup", args); w.Code != 200 || !strings.Contains(w.Body.String(), `"line":2703`) {
+		t.Fatalf("lookup: %d", w.Code)
+	}
+	if w = post("find", "forbidden", args); w.Code != 403 {
+		t.Fatalf("find: %d", w.Code)
+	}
+	if err = f.db.FinishRun(ctx, run.RunID, core.RunSettled, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if w = post("grep", "stale", args); w.Code != 403 {
+		t.Fatalf("stale lookup: %d", w.Code)
+	}
+}

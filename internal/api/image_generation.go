@@ -220,9 +220,13 @@ func (s *Server) publishGeneratedImage(ctx context.Context, w http.ResponseWrite
 	}
 	saved, saveError := false, ""
 	if outputPath != "" {
-		if ctx.Err() != nil {
+		leave, ok := s.workspaceGate.enter(workspaceClaim{roots: []string{run.Root}})
+		if ok {
+			defer leave()
+		}
+		if !ok || ctx.Err() != nil {
 			saveError = "project save cancelled; generated original is preserved in chat"
-		} else if s.allowedFile(run.Root, outputPath) != nil {
+		} else if s.validateRunRoot(ctx, run) != nil || s.allowedFile(run.Root, outputPath) != nil {
 			saveError = "project output path changed; original preserved in chat"
 		} else if imageMIMEForPath(outputPath) != image.MIME {
 			saveError = "output extension does not match the returned image format; original preserved in chat"

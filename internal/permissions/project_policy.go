@@ -42,14 +42,3 @@ func (b *Broker) bindingCurrentLocked(run Run) bool {
 	}
 	return err == nil && p.BindingRevision == run.BindingRevision && (p.BindingRevision == 0 || p.Root == policyRoot(root))
 }
-
-// BindingRevision is the epoch observed at Run registration, not a permission
-// revision. Legacy workflows without a workspace binding use zero.
-func (b *Broker) liveBindingLocked(runID string) int64 {
-	for _, run := range b.runs {
-		if run.RunID == runID {
-			return run.BindingRevision
-		}
-	}
-	return -1
-}

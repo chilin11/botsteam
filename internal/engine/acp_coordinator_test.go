@@ -219,7 +219,7 @@ func TestStartTurnSnapshotParallelAndCancel(t *testing.T) {
 
 	p := &core.Project{ID: "p1", RootPath: repo}
 	task := &core.Task{ID: "task_snap_parallel"}
-	waitSnap, stopSnap := startTurnSnapshot(context.Background(), p, task, repo, "before")
+	waitSnap, stopSnap := startTurnSnapshot(context.Background(), nil, p, task, repo, "before")
 	defer stopSnap()
 	waitSnap()
 	if _, ok := gitref.ResolveRef(context.Background(), repo, "refs/botsteam/turns/"+task.ID+"/before"); !ok {
@@ -229,6 +229,6 @@ func TestStartTurnSnapshotParallelAndCancel(t *testing.T) {
 	// Cancelled context must converge immediately without hanging or leaking.
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, stopCancelled := startTurnSnapshot(cancelled, p, &core.Task{ID: "task_snap_cancel"}, repo, "before")
+	_, stopCancelled := startTurnSnapshot(cancelled, nil, p, &core.Task{ID: "task_snap_cancel"}, repo, "before")
 	stopCancelled()
 }

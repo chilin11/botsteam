@@ -32,7 +32,7 @@ func TestACPLeaderAgentProcess(t *testing.T) {
 	outcome := core.TaskStatus(os.Getenv(leaderOutcomeEnv))
 	review := os.Getenv(leaderReviewEnv) == "1"
 	type obj = map[string]any
-	var session, socket, deliverySocket, role, cwd string
+	var session, socket, deliverySocket, role, cwd, workerReply string
 	out := json.NewEncoder(os.Stdout)
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 4096), 8<<20)
@@ -111,6 +111,10 @@ func TestACPLeaderAgentProcess(t *testing.T) {
 					message = reviewFixtureReply
 					break
 				}
+				if workerReply != "" && regexp.MustCompile(`^supplement_[0-9a-f]{16}\n\nWithin your assigned scope only;`).MatchString(text) {
+					message = workerReply
+					break
+				}
 				if !strings.Contains(text, workerBrief) {
 					err = fmt.Errorf("missing worker assignment (or missing Leader MCP)")
 					break
@@ -140,6 +144,7 @@ func TestACPLeaderAgentProcess(t *testing.T) {
 					err = out.Encode(obj{"jsonrpc": "2.0", "method": "session/update", "params": obj{"sessionId": session, "update": obj{"sessionUpdate": "tool_call", "kind": "edit", "toolCallId": "manifest-write", "status": "completed", "rawInput": obj{"path": path}}}})
 					message += longReviewDelivery()
 				}
+				workerReply = message
 			case "resume":
 				if outcome == core.TaskCompleted {
 					if _, statErr := os.Stat(filepath.Join(dir, "member-exited")); statErr != nil {

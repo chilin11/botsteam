@@ -1055,3 +1055,101 @@ test('new and existing members can use free-form responsibilities without changi
   choose('reviewer'); assert.equal(input.hidden, true); await roles.save();
   assert.deepEqual({...posts[2].init.body}, {role:'reviewer'}); assert.equal(select.value, 'reviewer');
 });
+
+test('fallback thinking level uses only the fallback model capabilities, supports legacy empty defaults, localizes and checks readback', async () => {
+  const {get, roles, posts, lang} = roleLocaleFixture({
+    thinking_level:'xhigh', enabled:true,
+    fallback_provider_id:'p', fallback_model_id:'m2', fallback_thinking_level:''
+  });
+  const models = [
+    {id:'m', provider:'p', supportedThinkingLevels:['off','high','xhigh'], defaultThinkingLevel:'xhigh'},
+    {id:'m2', provider:'p', supportedThinkingLevels:['low','medium','high'], defaultThinkingLevel:'high'},
+    {id:'m3', provider:'p', supportedThinkingLevels:['off','minimal','low']},
+    {id:'acp-m', provider:'antigravity-acp', reasoning:false, supportedThinkingLevels:['off']}
+  ];
+  roles.o.providers = () => [{id:'p', models}, {id:'antigravity-acp', models:[models[3]]}];
+  roles.o.models = () => models;
+  roles.o.resolveModel = (p, id) => models.find(item => item.provider === p && item.id === id);
+  roles.o.formatTokens = String;
+  roles.o.api = async (url, init) => { posts.push({url, init}); return response({id:'bot_backend_senior', ...init.body}); };
+  roles.load('bot_backend_senior');
+  const fbModel = get('cfg-fallback-model'), fbThinking = get('cfg-fallback-thinking'), pair = (p, id) => JSON.stringify([p, id]);
+  const options = () => fbThinking.children.map(o => [o.value, o.textContent, !!o.disabled]);
+
+  // Legacy empty "" stays clean, shows the fallback model's own effective default (High), never primary's xhigh.
+  assert.equal(fbThinking.hidden, false);
+  assert.equal(fbThinking.value, '');
+  assert.equal(roles.hasChanges(), false);
+  assert.deepEqual(options(), [['', 'Model default (High)', false], ['low', 'Low', false], ['medium', 'Medium', false], ['high', 'High', false]]);
+  lang('zh');
+  assert.deepEqual(options()[0], ['', '模型默认（高）', false]);
+  assert.equal(roles.hasChanges(), false);
+
+  // Explicit choice saves and confirms fallback_thinking_level.
+  fbThinking.value = 'medium'; fbThinking.listeners.change(); get('pane-bots').listeners.change();
+  assert.equal(roles.hasChanges(), true);
+  await roles.save();
+  assert.deepEqual({...posts[0].init.body}, {fallback_provider_id:'p', fallback_model_id:'m2', fallback_fast_mode:false, fallback_thinking_level:'medium'});
+  assert.equal(roles.hasChanges(), false);
+
+  // Switching fallback model picks the new model's own default (first non-off = minimal when default & medium are absent).
+  fbModel.value = pair('p', 'm3'); fbModel.listeners.change(); get('pane-bots').listeners.change();
+  assert.equal(fbThinking.value, 'minimal');
+  assert.deepEqual(options().map(o => o[0]), ['off', 'minimal', 'low']);
+  await roles.save();
+  assert.deepEqual({...posts[1].init.body}, {fallback_provider_id:'p', fallback_model_id:'m3', fallback_fast_mode:false, fallback_thinking_level:'minimal'});
+
+  // Unconfirmed fallback_thinking_level readback fails clearly.
+  roles.o.api = async (url, init) => { posts.push({url, init}); return response({id:'bot_backend_senior', ...init.body, fallback_thinking_level:'low'}); };
+  fbThinking.value = 'off'; fbThinking.listeners.change(); get('pane-bots').listeners.change();
+  await roles.save();
+  assert.match(get('bot-save-feedback').textContent, /Fallback model not confirmed|备用模型未获确认/);
+
+  // Turning fallback off clears fallback_thinking_level and hides the selector.
+  roles.o.api = async (url, init) => { posts.push({url, init}); return response({id:'bot_backend_senior', ...init.body}); };
+  fbModel.value = ''; fbModel.listeners.change(); get('pane-bots').listeners.change();
+  assert.equal(fbThinking.hidden, true);
+  await roles.save();
+  assert.deepEqual({...posts[3].init.body}, {fallback_provider_id:'', fallback_model_id:'', fallback_fast_mode:false, fallback_thinking_level:''});
+
+  // Older computer omitting fallback_thinking_level hides the dropdown and omits the field on save.
+  const older = roleLocaleFixture({enabled:true});
+  older.roles.o.providers = () => [{id:'p', models}];
+  older.roles.o.models = () => models;
+  older.roles.o.resolveModel = (p, id) => models.find(item => item.provider === p && item.id === id);
+  older.roles.o.formatTokens = String;
+  older.roles.o.api = async (url, init) => { older.posts.push({url, init}); return response({id:'bot_backend_senior', ...init.body}); };
+  older.roles.load('bot_backend_senior');
+  older.get('cfg-fallback-model').value = pair('p', 'm2'); older.get('cfg-fallback-model').listeners.change();
+  assert.equal(older.get('cfg-fallback-thinking').hidden, true);
+  await older.roles.save();
+  assert.equal('fallback_thinking_level' in older.posts[0].init.body, false);
+});
+
+test('primary model change switches unsupported thinking level to the new model default and validates even when disabled', async () => {
+  const {get, roles, posts} = roleLocaleFixture({thinking_level:'xhigh', enabled:false});
+  const models = [
+    {id:'m', provider:'p', supportedThinkingLevels:['off','high','xhigh'], defaultThinkingLevel:'xhigh'},
+    {id:'m-small', provider:'p', supportedThinkingLevels:['off','low','medium'], defaultThinkingLevel:'medium'}
+  ];
+  roles.o.providers = () => [{id:'p', models}];
+  roles.o.models = () => models;
+  roles.o.resolveModel = (p, id) => models.find(item => item.provider === p && item.id === id);
+  roles.o.formatTokens = String;
+  roles.o.api = async (url, init) => { posts.push({url, init}); return response({id:'bot_backend_senior', ...init.body}); };
+  roles.load('bot_backend_senior');
+
+  // Switching primary model automatically adopts the new model's default instead of keeping unsupported xhigh.
+  get('cfg-model').value = 'm-small'; get('cfg-model').listeners.change();
+  assert.equal(get('cfg-thinking').value, 'medium');
+  // Even if the user disables the Bot before saving, an unsupported thinking level is still rejected.
+  get('cfg-enabled').checked = false;
+  get('cfg-thinking').value = 'xhigh';
+  await roles.save();
+  assert.equal(posts.length, 0);
+  // Valid level saves together with model_id even while disabled.
+  get('cfg-thinking').value = 'low';
+  await roles.save();
+  assert.equal(posts.length, 1);
+  assert.deepEqual({...posts[0].init.body}, {model_id:'m-small', thinking_level:'low', enabled:false});
+});

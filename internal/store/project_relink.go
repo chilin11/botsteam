@@ -242,9 +242,10 @@ func relinkPermissionRoot(p core.Project, t ProjectRelinkTarget) (string, error)
 func relinkSourceBusy(ctx context.Context, tx *sql.Tx, id, authority string) (bool, error) {
 	var busy bool
 	err := tx.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM restore_operations WHERE project_id=? AND state IN ('preparing','prepared','applying','needs_reconciliation')) OR
  EXISTS(SELECT 1 FROM tasks WHERE project_id=? AND status IN ('pending','running')) OR
  EXISTS(SELECT 1 FROM runs r JOIN tasks t ON t.id=r.task_id WHERE t.project_id=? AND (r.finished_at IS NULL OR r.status IN ('starting','running'))) OR
- EXISTS(SELECT 1 FROM remote_executions WHERE (project_id=? AND state<>'cleaned') OR (?<>'' AND authority_id=? AND state='unknown'))`, id, id, id, authority, authority).Scan(&busy)
+ EXISTS(SELECT 1 FROM remote_executions WHERE (project_id=? AND state<>'cleaned') OR (?<>'' AND authority_id=? AND state='unknown'))`, id, id, id, id, authority, authority).Scan(&busy)
 	return busy, err
 }
 
@@ -309,6 +310,15 @@ func (s *Store) RelinkProject(ctx context.Context, req ProjectRelinkRequest) (*P
 	var authority string
 	if p.Workspace.IsRemote() {
 		authority = p.Workspace.AuthorityID
+	}
+	if !p.Workspace.IsRemote() {
+		var active bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_bindings WHERE project_id=? AND state<>'removed')`, p.ID).Scan(&active); err != nil {
+			return nil, err
+		}
+		if active {
+			return nil, ErrRelinkBusy
+		}
 	}
 	if busy, err := relinkSourceBusy(ctx, tx, p.ID, authority); err != nil {
 		return nil, err

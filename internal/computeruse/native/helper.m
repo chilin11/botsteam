@@ -62,7 +62,12 @@ static pid_t liveInputOwner(const CGPoint *p) {
     CFRelease(system);
     return pid;
 }
+// Hardware-only input clock: milliseconds since the user last moved, clicked or typed.
+static double liveHIDIdleMS(void) {
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType) * 1000.0;
+}
 // Swapped only in the standalone event-construction test, never from request data.
+static double (*hidIdleMS)(void) = liveHIDIdleMS;
 static pid_t (*foreground)(void) = liveForeground;
 static NSString *(*bundleForPID)(pid_t) = liveBundle;
 static pid_t (*inputOwner)(const CGPoint *) = liveInputOwner;
@@ -269,8 +274,17 @@ static BOOL key(pid_t pid, CGKeyCode code, CGEventFlags flags, const UniChar *ch
     if (!n) usleep(25000);
     return YES;
 }
+// Live user input wins over a standing grant. Input newer than this helper's own
+// previous delivery (own_input_ago_ms) and inside the window means a person is active.
+static BOOL userActive(NSDictionary *a) {
+    if (!integer(a[@"user_idle_ms"], 1, 10000)) return NO;
+    double idle = hidIdleMS();
+    if (!isfinite(idle) || idle < 0 || idle >= [a[@"user_idle_ms"] doubleValue]) return NO;
+    return !integer(a[@"own_input_ago_ms"], 0, INT_MAX) || idle + 100 < [a[@"own_input_ago_ms"] doubleValue];
+}
 static NSDictionary *run(NSDictionary *a) {
     NSString *op = a[@"op"];
+    if ([@[@"open_app", @"move", @"click", @"drag", @"scroll", @"key", @"type"] containsObject:op] && userActive(a)) return fail(@"user_active");
     if ([op isEqual:@"status"]) return status();
     if ([op isEqual:@"request"]) return request(a[@"kind"], ![a[@"prompt"] isEqual:@NO]);
     if ([op isEqual:@"capture"] && integer(a[@"max_edge"], 1, 1440)) return capture([a[@"max_edge"] intValue]);

@@ -1,8 +1,8 @@
 # Published model capacities
 
 `models.dev.json.gz` is an unmodified gzip-compressed public dataset from
-<https://models.dev/api.json>, retrieved 2026-10-28. Uncompressed SHA-256:
-`ef0b84868031f00cfa0e4f9ac93599b79d07c932cc7587026c5a784e75a88c69`.
+<https://models.dev/api.json>, retrieved 2026-12-14. Uncompressed SHA-256:
+`a3b38d7ed21543c2bde42af835e8f38435fef5f45818241d6c79c193881997b9`.
 Source project: <https://github.com/anomalyco/models.dev> (MIT; see LICENSE).
 
 BotsTeam loads this bundled snapshot offline. Explicit refresh requests only the

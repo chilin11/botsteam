@@ -17,6 +17,9 @@ const MaxResolveRefs = 64
 
 type ResolvedMemory struct {
 	MemoryRef
+	core.MemorySummaryView
+	Summary             *string                 `json:"summary,omitempty"`
+	PinTier             *core.MemoryPinTier     `json:"pin_tier,omitempty"`
 	State               string                  `json:"state"`
 	Title               string                  `json:"title,omitempty"`
 	Scope               core.MemoryScope        `json:"scope,omitempty"`
@@ -40,14 +43,25 @@ func memoryAudience(ctx context.Context, tx *sql.Tx, project, task string) (core
 	return t, err
 }
 
-// Shared by resolution and feedback. revisions is a fixed SQL expression;
-// request values are bound parameters. v denotes the scoped memory row.
+// 0 = ordinary, 1 = only title, 2 = only conclusion, 3 = opaque. A single
+// opaque exposure dominates later opt-ins and all other exposures. The same
+// expression protects feedback CAS, including guesses at a different revision.
+const opaqueExposure = 3
+
 func restrictedMemorySQL(revisions string) string {
 	return `CASE WHEN v.scope='employee' AND v.project_id<>'' AND v.project_id<>? THEN
-    (` + policyValueSQL + `)<>'summary' OR EXISTS(
-      SELECT 1 FROM events e,json_each(CASE WHEN json_valid(e.payload) THEN e.payload ELSE '{}' END,'$.references') x
-      WHERE e.task_id=? AND e.type='memory_boundary' AND x.type='object' AND x.value->>'id'=v.id AND x.value->>'revision' IN (` + revisions + `) AND x.value->>'representation'='ref_only')
- ELSE 0 END`
+ CASE WHEN (` + policyValueSQL + `)='summary' THEN COALESCE((
+ SELECT max(CASE WHEN x.value->>'representation'='ref_only' THEN 3
+ WHEN path.value='$.references' THEN 0
+ WHEN path.value='$.employee_overflow' THEN CASE x.value->>'pin_tier'
+   WHEN 'title' THEN 1 WHEN 'summary' THEN 2 ELSE 3 END
+ WHEN x.value->>'representation'='title' THEN 1
+ WHEN x.value->>'representation'='summary' THEN 2 ELSE 3 END)
+ FROM events e, json_each('["$.references","$.employee_core","$.employee_overflow"]') path,
+ json_each(CASE WHEN json_valid(e.payload) THEN e.payload ELSE '{}' END,path.value) x
+ WHERE e.task_id=? AND e.type='memory_boundary' AND x.type='object'
+ AND x.value->>'id'=v.id AND x.value->>'revision' IN (` + revisions + `)),0)
+ ELSE 3 END ELSE 0 END`
 }
 
 // Task authorization, policy and immutable revisions share one read snapshot.
@@ -96,15 +110,15 @@ func (s *Store) ResolveMemories(ctx context.Context, project, task string, refs 
 		var current, historical core.MemoryEntry
 		var rev int
 		var raw, author string
-		var restricted bool
-		if err := rows.Scan(&current.ID, &rev, &current.ProjectID, &current.EmployeeID, &current.Scope, &current.TaskID, &current.Revision, &current.Verification, &current.UpdatedAt, &current.SourceTaskID, &raw, &author, &restricted); err != nil {
+		var exposure int
+		if err := rows.Scan(&current.ID, &rev, &current.ProjectID, &current.EmployeeID, &current.Scope, &current.TaskID, &current.Revision, &current.Verification, &current.UpdatedAt, &current.SourceTaskID, &raw, &author, &exposure); err != nil {
 			return nil, err
 		}
 		if rev > current.Revision || !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &historical) != nil || historical.ID != current.ID || historical.Revision != rev || !sameMemoryOwner(&current, &historical) {
 			continue
 		}
 		key := MemoryRef{current.ID, rev}
-		if restricted {
+		if exposure == opaqueExposure || exposure == 1 && historical.PinTier != core.MemoryPinTitle || exposure == 2 && historical.PinTier != core.MemoryPinSummary {
 			resolved[key] = ResolvedMemory{MemoryRef: key, State: "restricted"}
 			continue
 		}
@@ -122,7 +136,18 @@ func (s *Store) ResolveMemories(ctx context.Context, project, task string, refs 
 		if historical.Source != "bot" || historical.SourceTaskID != current.SourceTaskID {
 			author = ""
 		}
-		resolved[key] = ResolvedMemory{MemoryRef: key, State: state, Title: historical.Title, Scope: historical.Scope, Kind: historical.Kind, Verification: historical.Verification, CurrentRevision: current.Revision, CurrentVerification: current.Verification, UpdatedAt: &current.UpdatedAt, AuthorEmployeeID: author}
+		item := ResolvedMemory{MemoryRef: key, State: state, PinTier: &historical.PinTier, Scope: historical.Scope, Verification: historical.Verification, CurrentRevision: current.Revision, CurrentVerification: current.Verification}
+		if exposure == 0 {
+			item.Kind, item.UpdatedAt, item.AuthorEmployeeID = historical.Kind, &current.UpdatedAt, author
+		}
+		if exposure != 2 {
+			item.Title = historical.Title
+		}
+		if exposure != 1 {
+			item.Summary = &historical.Summary
+			item.MemorySummaryView = labelSummaryView(historical)
+		}
+		resolved[key] = item
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

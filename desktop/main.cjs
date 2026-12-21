@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, screen, shell, clipboard, safeStorage, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, screen, shell, clipboard, safeStorage, nativeTheme, globalShortcut } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -8,7 +8,8 @@ const { BrowserHost, trustedAppSender } = require('./browser-host.cjs');
 const { installNativeDialogs } = require('./native-dialog.cjs');
 const { HostBridge } = require('./bridge.cjs');
 const { exportLegacyUI, pendingUIState, importUIState, safeWindowBounds, legacyWindowBounds } = require('./legacy-ui.cjs');
-const { gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker } = require('./lifecycle.cjs');
+const { watchUnresponsive } = require('./unresponsive.cjs');
+const { enableDisplayLink, gracefulQuit, rendererHasUnsavedChanges, GPU_FALLBACK_MARKER, gpuFallbackActive, renderCrashBreaker } = require('./lifecycle.cjs');
 const { userShellEnv } = require('./shell-path.cjs');
 const { desktopAddresses, copyRemoteAccessToken, copyRemoteConnection } = require('./remote-access.cjs');
 const { SSHVault } = require('./ssh-vault.cjs');
@@ -19,6 +20,7 @@ const { attachTextMenu } = require('./text-menu.cjs');
 const { installUIPermissions } = require('./ui-permissions.cjs');
 const { conversationExport } = require('./conversation-export.cjs');
 const { DesktopNotifications } = require('./notifications.cjs');
+const { createQuickEntry } = require('./quick-entry.cjs');
 
 // Downloads are limited to explicit workspace files and persisted generated images.
 function downloadAllowed(url, baseURL) {
@@ -32,6 +34,8 @@ function downloadAllowed(url, baseURL) {
 }
 
 app.setName('BotsTeam');
+// Windows toasts need an AppUserModelID; the portable ZIP has no installer to register one.
+if (process.platform === 'win32') app.setAppUserModelId('com.chi.botsteam');
 const isolated = !!process.env.BOTSTEAM_DATA_HOME;
 const legacy = app.isPackaged
   ? (process.platform === 'darwin' ? path.resolve(path.dirname(process.execPath), '../../..') : null)
@@ -58,6 +62,7 @@ const gpuMarkerPath = path.join(desktopHome, GPU_FALLBACK_MARKER);
 const crashLogDir = path.join(desktopHome, 'logs');
 const gpuFallback = gpuFallbackActive({ fs, file: gpuMarkerPath });
 if (gpuFallback) app.disableHardwareAcceleration();
+else if (process.platform === 'darwin') enableDisplayLink(app.commandLine);
 const { address, baseURL } = desktopAddresses(process.env.BOTSTEAM_ADDR);
 // Ignore caller-supplied tokens: this launch owns its backend capability.
 delete process.env.BOTSTEAM_BROWSER_HOST_TOKEN;
@@ -69,7 +74,7 @@ if (isolated && /^[1-9][0-9]{0,4}$/.test(process.env.BOTSTEAM_REMOTE_DEBUG_PORT 
 }
 // UI zoom must stay at one CSS pixel per content DIP for the native panel slot.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
-let win, host, bridge, credentialBridge, backend, notifications, quitting = false, choosingDirectory = false;
+let win, recovery, host, bridge, credentialBridge, backend, notifications, quickEntry, quitting = false, choosingDirectory = false;
 const prefsPath = path.join(desktopHome, 'window-state.json');
 let prefs = {};
 try { prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')); } catch { /* First launch. */ }
@@ -103,7 +108,10 @@ function menu(language) {
       { role: 'paste', label: en ? 'Paste' : '粘贴' }, { role: 'selectAll', label: en ? 'Select All' : '全选' },
     ] },
     { label: en ? 'View' : '显示', submenu: [
-      command('search', '搜索聊天', 'Search Chats', 'CmdOrCtrl+K'),
+      command('quick-jump', '快速跳转…', 'Quick Jump…', 'CmdOrCtrl+K'),
+      command('search', '搜索聊天', 'Search Chats', 'CmdOrCtrl+Shift+F'),
+      command('next-attention', '下一个待我处理', 'Next Needing Me', 'CmdOrCtrl+Shift+K'), { type: 'separator' },
+      command('focus-composer', '定位到输入框', 'Focus Message Input'),
       command('toggle-sidebar', '显示/隐藏侧栏', 'Toggle Sidebar', 'CmdOrCtrl+B'),
       command('toggle-workbench', '显示/隐藏工作台', 'Toggle Workbench', 'CmdOrCtrl+J'), { type: 'separator' },
       command('stop', '停止当前对话', 'Stop Current Chat', 'CmdOrCtrl+.'),
@@ -201,7 +209,7 @@ async function createWindow() {
   win.webContents.on('will-attach-webview', event => event.preventDefault());
   win.webContents.on('did-finish-load', () => crashBreaker.finishedLoad());
   win.webContents.on('render-process-gone', (_event, details) => {
-    if (quitting || shutdown.started) return;
+    if (recovery?.rendererGone(details) || quitting || shutdown.started) return;
     logRendererCrash(details);
     crashBreaker.crashed(details);
   });
@@ -213,7 +221,8 @@ async function createWindow() {
   // Structured system notifications (web/notifications.js). Web Notification
   // permission stays denied by installUIPermissions; only this narrow API shows them.
   notifications = new DesktopNotifications({ Notification, window: () => win, baseURL, language: () => prefs.language,
-    downloads: () => prefs.notifyDownloads !== false, saveDownloads: enabled => { if (prefs.notifyDownloads !== enabled) { prefs.notifyDownloads = enabled; savePreferences(); } } });
+    downloads: () => prefs.notifyDownloads !== false, saveDownloads: enabled => { if (prefs.notifyDownloads !== enabled) { prefs.notifyDownloads = enabled; savePreferences(); } },
+    onFailed: error => console.error(`BotsTeam: system notification failed, falling back to in-app results: ${error}`) });
   notifications.attach(win, require('electron').powerMonitor);
   // Only explicit workspace/generated-image downloads are allowed. No save path is preset,
   // so the user picks the location in the native Save dialog. The result is decided when the
@@ -223,11 +232,15 @@ async function createWindow() {
     if (!downloadAllowed(item.getURL(), baseURL)) { event.preventDefault(); return; }
     const url = new URL(item.getURL()), id = url.pathname === '/api/files/download' && url.searchParams.getAll('bt_download_id').length === 1 ? url.searchParams.get('bt_download_id') : '';
     item.once('done', (_event, state) => {
-      const outcome = notifications.downloadDone({ state, savePath: item.getSavePath(), manager: managerName(process.platform, prefs.language === 'en'), shell });
       const tracked = /^[a-f0-9]{32}$/.test(id);
-      if (source === win.webContents && !win.isDestroyed() && (tracked || outcome === 'in-app')) {
+      const report = () => {
+        if (source !== win.webContents || win.isDestroyed()) return;
         try { if (new URL(win.webContents.getURL()).origin === new URL(baseURL).origin) win.webContents.mainFrame.send('botsteam:download-state', { id: tracked ? id : '', state }); } catch { /* UI navigated or closed. */ }
-      }
+      };
+      // A toast that fails after showing (Windows 'failed') falls back to the in-app result.
+      const outcome = notifications.downloadDone({ state, savePath: item.getSavePath(), manager: managerName(process.platform, prefs.language === 'en'), shell,
+        fallback: () => { if (!tracked) report(); } });
+      if (tracked || outcome === 'in-app') report();
     });
   });
   uiSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
@@ -242,6 +255,14 @@ async function createWindow() {
     if (!win.isDestroyed()) {
       try { if (new URL(win.webContents.getURL()).origin === new URL(baseURL).origin) win.webContents.mainFrame.send('botsteam:browser-state', state); } catch { /* UI not ready. */ }
     }
+  }, onPick: result => {
+    // Element samples go only to the app's own main frame: never to bridge.state()
+    // (the Go/Bot side) and never to a navigated or foreign frame.
+    if (!win || win.isDestroyed()) return;
+    try {
+      const frame = win.webContents.mainFrame;
+      if (frame && new URL(frame.url).origin === new URL(baseURL).origin) frame.send('botsteam:browser-pick', result);
+    } catch { /* UI not ready or navigating. */ }
   } });
   bridge = new HostBridge({ baseURL, token: hostToken, host });
   ipc('botsteam:browser-panel', value => host.panel(value));
@@ -287,6 +308,12 @@ async function createWindow() {
   ipc('botsteam:notification-close', value => notifications.close(value));
   ipc('botsteam:notification-window', () => notifications.state());
   ipc('botsteam:notification-download-setting', value => notifications.setDownloads(value));
+  quickEntry = createQuickEntry({ globalShortcut, getWindow: () => win, platform: process.platform,
+    hideApp: target => { if (process.platform === 'darwin') app.hide(); else target.minimize(); },
+    send: (target, name) => target.webContents.mainFrame.send('botsteam:command', name),
+    load: () => prefs.quickEntry, save: value => { prefs.quickEntry = value; savePreferences(); } });
+  quickEntry.start();
+  ipc('botsteam:quick-entry', value => value?.accelerator === undefined ? quickEntry.state() : quickEntry.set(value.accelerator));
   menu(prefs.language);
   win.webContents.on('will-prevent-unload', event => { if (shutdown.ready || confirmDiscardChanges()) event.preventDefault(); });
   win.on('close', event => {
@@ -306,6 +333,10 @@ async function createWindow() {
   }
   // A renderer crash during the initial load is recovered by the crash breaker.
   await win.loadURL(baseURL).catch(error => { if (!crashBreaker.crashes && !crashBreaker.tripped) throw error; });
+  // Do not interrupt the one-time UI migration or reject the startup load.
+  recovery = watchUnresponsive({ win, baseURL, logDir: crashLogDir, dialog,
+    metrics: () => app.getAppMetrics(), language: () => prefs.language,
+    allowed: () => !quitting && !shutdown.started && !crashBreaker.tripped });
   // Renderer signals after initial navigation/history and two painted frames.
   // A failed renderer must still be visible rather than leaving a hidden app.
   let readyTimer;
@@ -331,13 +362,7 @@ const shutdown = gracefulQuit({
   app, getBackend: () => backend,
   canQuit: async () => {
     if (!win || win.isDestroyed()) return true;
-    if (process.platform === 'win32') {
-      if (!await rendererHasUnsavedChanges({ webContents: win.webContents, baseURL })) return true;
-    } else {
-      let dirty = true;
-      try { dirty = await win.webContents.executeJavaScript('Boolean(window.BotsTeamHasUnsavedChanges?.())'); } catch { /* Ask rather than discard an unreadable editor. */ }
-      if (!dirty) return true;
-    }
+    if (!await rendererHasUnsavedChanges({ webContents: win.webContents, baseURL })) return true;
     return confirmDiscardChanges();
   },
   // Windows SIGTERM is abrupt termination. EOF on our private pipe lets Go drain
@@ -345,9 +370,11 @@ const shutdown = gracefulQuit({
   requestStop: process.platform === 'win32' ? child => child.stdin.end() : undefined,
   prepare: () => {
     quitting = true;
+    recovery?.cancel();
     crashBreaker.disarm();
     savePreferences();
     if (win && !win.isDestroyed()) win.hide();
+    quickEntry?.stop();
     credentialBridge?.stop();
     bridge?.stop();
     host?.close();

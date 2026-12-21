@@ -46,12 +46,12 @@ test('bar aggregates boundary, recall, recorded and archived events into one hon
   M.collect(entry, 'memory_forgotten', JSON.stringify({ kind: 'memory', id: 'old', revision: 4 }));
   for (const bad of ['not json', '[]', JSON.stringify([{ id: '', revision: 1 }, { id: 'z', revision: 0 }, { id: 'y'.repeat(129), revision: 1 }])]) assert.equal(M.collect(entry, 'memory_recalled', bad), false);
   assert.equal(M.collect(entry, 'tool_execution_end', '{}'), false);
-  assert.deepEqual({ ...M.counts(entry) }, { handbook: 3, references: 2, recorded: 1, forgotten: 1, overflow: 1 });
+  assert.deepEqual({ ...M.counts(entry) }, { handbook: 3, employee: 0, references: 2, recorded: 1, forgotten: 1, overflow: 1 });
   assert.equal(entry.items.find(i => i.id === 'h1').representation, 'full');
   assert.equal(entry.items.find(i => i.id === 'h2').representation, 'card');
   assert.equal(JSON.stringify(entry).includes('PRIVATE'), false, 'no bodies are kept');
-  assert.equal(M.summary(entry, false), '本轮记忆 · 已提供 项目手册 3、参考 2 · 新记住 1 · 已归档 1 · 未能放入手册 1');
-  assert.equal(M.summary(entry, true), 'Memory this turn · Provided Project handbook 3, references 2 · newly recorded 1 · archived 1 · not included in handbook 1');
+  assert.equal(M.summary(entry, false), '本轮记忆 · 已提供 项目手册 3、参考 2 · 新记住 1 · 已归档 1 · 未能放入 1');
+  assert.equal(M.summary(entry, true), 'Memory this turn · Provided Project handbook 3, references 2 · newly recorded 1 · archived 1 · not included 1');
   for (const english of [true, false]) assert.doesNotMatch(M.summary(entry, english), /采用|adopt/i, 'provided, never adopted');
   const capped = M.create(); M.collect(capped, 'memory_recalled', JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ id: `m${i}`, revision: 1 }))));
   assert.equal(capped.items.length, 128);
@@ -92,7 +92,7 @@ test('expanding resolves titles in one deduplicated batch, with skeletons, versi
   release(); await tick();
   const rows = all(a).filter(n => n.tagName === 'li'), row = id => rows[['cur', 'res', 'chg', 'arc', 'gone'].indexOf(id)];
   assert.match(a.textContent, /Build command/); assert.match(row('cur').textContent, /项目手册 · 已提供全文/); assert.match(row('cur').textContent, /✓ 你已确认/);
-  assert.match(row('chg').textContent, /当时提供 r1，现为 r3/); assert.match(row('chg').textContent, /成员经验 · Frontend/); assert.match(row('chg').textContent, /仅提供摘要/);
+  assert.match(row('chg').textContent, /当时提供 r1，现为 r3/); assert.match(row('chg').textContent, /成员经验 · Frontend/); assert.match(row('chg').textContent, /仅提供一句话结论/);
   assert.match(row('arc').textContent, /当时提供 r2，现已归档/); assert.ok(row('arc').classList.contains('is-archived')); assert.match(row('arc').textContent, /▢ 已归档/);
   assert.match(row('res').textContent, /其他项目的经验（仅提示存在，不显示标题）/);
   assert.match(row('gone').textContent, /该参考已不可用/);
@@ -258,7 +258,7 @@ test('activity projection keeps one memory entry per Run and a memoized turn-lev
   P.ingest({ id: 3, task_id: 'T', run_id: '', type: 'memory_recorded', payload: JSON.stringify({ kind: 'memory', id: 'n', revision: 1 }) });
   P.ingest({ id: 3, task_id: 'T', run_id: '', type: 'memory_recorded', payload: JSON.stringify({ kind: 'memory', id: 'n', revision: 1 }) });
   assert.equal(P.tasks.get('T').runs.get('r1').entries.filter(e => e.kind === 'memory').length, 1);
-  const view = P.memory('T'); assert.deepEqual({ ...f.window.BotsTeamMemoryBar.counts(view) }, { handbook: 1, references: 1, recorded: 1, forgotten: 0, overflow: 0 });
+  const view = P.memory('T'); assert.deepEqual({ ...f.window.BotsTeamMemoryBar.counts(view) }, { handbook: 1, employee: 0, references: 1, recorded: 1, forgotten: 0, overflow: 0 });
   assert.equal(P.memory('T'), view, 'memoized while nothing changed');
   P.ingest({ id: 4, task_id: 'T', run_id: 'r2', type: 'memory_recalled', payload: JSON.stringify([{ id: 'z', revision: 1 }]) });
   assert.notEqual(P.memory('T'), view); assert.equal(P.memory('missing'), null);
@@ -279,10 +279,11 @@ test('write outcomes distinguish all five server codes and every conflict reason
   assert.equal(conflict.code, 'conflict'); assert.equal(conflict.message, '保存未生效：这条记录已在 r4 被Bot「测试」修改。你的输入已保留。');
   assert.match(o(409, { reason: 'revision_mismatch', current_revision: 2, editor: { type: 'user' } }).message, /被你（在别处）修改/);
   assert.match(o(409, { reason: 'revision_mismatch' }).message, /已被他人修改/, 'no editor is invented');
-  assert.match(o(409, { reason: 'core_limit' }).message, /项目手册已满 8 条/);
+  assert.match(o(409, { reason: 'core_limit', limit: 8 }).message, /项目手册已满（8 条）/);
+  assert.equal(o(409, { reason: 'core_limit' }).message, '保存未生效：项目手册已满。请先移出一条，或改写现有条目。你的输入已保留。', 'no limit is invented when the server omits it');
   assert.match(o(409, { reason: 'duplicate_target' }).message, /原记录保持不变/);
   assert.match(o(409, { reason: 'inactive' }).message, /已归档或停用/);
-  assert.match(o(409, { reason: 'core_limit' }, true).message, /handbook is full \(8 items\)\. Remove one or rewrite an existing item first\. Your input is kept\./);
+  assert.match(o(409, { reason: 'core_limit', limit: 8 }, true).message, /handbook is full \(8 items\)\. Remove one or rewrite an existing item first\. Your input is kept\./);
   assert.match(o(400, { error: 'invalid kind' }).message, /操作失败：invalid kind/);
 });
 
@@ -331,7 +332,7 @@ test('memory manager: metadata-only edits PATCH with the observed revision; unch
   f.manager.title.value = 'Nine'; f.manager.content.value = 'ninth'; f.manager.core.checked = true; await f.manager.core.fire('change');
   results.push(reply({ code: 'conflict', reason: 'core_limit', error: 'memory conflict: core_limit' }, 409));
   await f.manager.create(); await tick();
-  assert.match(f.manager.feedback.textContent, /项目手册已满 8 条/); assert.equal(f.manager.content.value, 'ninth');
+  assert.match(f.manager.feedback.textContent, /项目手册已满/); assert.equal(f.manager.content.value, 'ninth');
   assert.deepEqual(buttons(f.manager.conflict).map(b => b.textContent), ['查看项目手册', '放弃']);
   const posts = f.writes().filter(w => w.method === 'POST'); assert.equal(posts.at(-1).body.kind, 'core');
   await find(f.manager.conflict, '放弃').fire('click'); assert.equal(f.manager.content.value, ''); assert.equal(f.manager.conflict.hidden, true);
@@ -469,7 +470,7 @@ test('handbook shows 8 slots, byte usage (not tokens) and each item\'s real deli
   assert.match(root.textContent, /上次送达占用 1860 \/ 2048 字节（按字节计，不是 Token）/); assert.match(root.textContent, /已用格位 6 \/ 8/);
   const meter = all(root).find(n => n.getAttribute('role') === 'meter'); assert.equal(meter.getAttribute('aria-valuenow'), '1860'); assert.equal(meter.getAttribute('aria-valuemax'), '2048');
   const text = id => slots[['a', 'b', 'c', 'd', 'e', 'f'].indexOf(id)].textContent;
-  assert.match(text('a'), /已提供全文/); assert.match(text('b'), /仅提供摘要/); assert.match(text('c'), /仅提示存在/);
+  assert.match(text('a'), /已提供全文/); assert.match(text('b'), /仅提供一句话结论/); assert.match(text('c'), /仅提示存在/);
   assert.match(text('d'), /待下次对话送达（上次提供 r2）/); assert.match(text('e'), /未能放入：超出 2048 字节预算/); assert.match(text('f'), /尚无可靠送达记录/);
   assert.match(root.textContent, /有条目超出 2048 字节预算/);
   assert.doesNotMatch(root.textContent, /token(?!）)/i);
@@ -503,7 +504,7 @@ test('cross-project privacy offers three honest modes with CAS saving and 409 re
   assert.deepEqual(radios.map(r => r.value), ['off', 'ref_only', 'summary']); assert.deepEqual(radios.map(r => r.checked), [false, true, false]);
   assert.match(root.textContent, /仅提示存在（默认）/);
   assert.match(root.textContent, /Bot 主动检索时仍能读取它自己在其他项目的经验原文——这只限制自动注入，不是严格隔离/);
-  assert.match(root.textContent, /需要严格隔离时选这个/); assert.match(root.textContent, /最多 120 字的摘要/);
+  assert.match(root.textContent, /需要严格隔离时选这个/); assert.match(root.textContent, /一句话结论（最多 120 字）/);
   assert.match(root.textContent, /只对之后新开始的运行生效；已经进入聊天历史、模型上下文或正在进行的运行中的内容不会被撤回/);
   responses.push(reply({ project_id: 'P', cross_project: 'off', revision: 1, defaulted: false }));
   radios[0].checked = true; await radios[0].fire('change'); await tick();
@@ -677,10 +678,12 @@ test('labels share one vocabulary and never expose raw field names', () => {
   assert.equal(L.scope({ scope: 'project', kind: 'lesson' }), '团队知识');
   assert.equal(L.scope({ scope: 'employee' }, false, '前端'), '成员经验 · 前端'); assert.equal(L.scope({ scope: 'global' }, true), 'My global preferences');
   assert.equal(L.kind('lesson', true), 'Lesson'); assert.equal(L.kind('lesson'), '经验'); assert.equal(L.kind('core'), ''); assert.equal(L.kind('我的分类'), '我的分类');
-  assert.equal(L.delivery('overflow', false, 'slot_limit'), '未能放入：超出 8 个格位'); assert.equal(L.delivery('bogus', true), 'No reliable delivery record yet');
+  assert.equal(L.delivery('overflow', false, 'slot_limit', { max: 8 }), '未能放入：超出 8 个格位'); assert.equal(L.delivery('overflow', true, 'byte_budget', { budget: 1024 }), 'Not included: over the 1024-byte budget');
+  assert.equal(L.delivery('overflow', false, 'slot_limit'), '未能放入：超出格位上限', 'no fixed slot count without the server value');
+  for (const file of ['memory-labels.js', 'memory-writes.js']) assert.doesNotMatch(web(file), /2048|8 个格位|8 条|8 slots|8 items/, `${file} carries no hard-coded budget or slot count`); assert.equal(L.delivery('bogus', true), 'No reliable delivery record yet');
   const settings = web('knowledge.js');
   assert.doesNotMatch(settings, /无需你确认或管理|never need to approve or manage/);
   assert.doesNotMatch(settings, /已采用/);
-  const index = web('index.html'), order = ['memory-labels.js', 'memory-writes.js', 'memory-project.js', 'memory-bar.js', 'knowledge.js', 'activity.js', 'app.js'].map(name => index.indexOf(`src="${name}"`));
+  const index = web('index.html'), order = ['memory-labels.js', 'memory-writes.js', 'memory-project.js', 'memory-employee-core.js', 'memory-bar.js', 'knowledge.js', 'activity.js', 'app.js'].map(name => index.indexOf(`src="${name}"`));
   assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), 'memory modules load before their users'); assert.match(index, /href="memory\.css"/);
 });

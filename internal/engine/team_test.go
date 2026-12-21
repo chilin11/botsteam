@@ -49,6 +49,13 @@ func TestLeaderReceivesRealDirectoryAndUnknownIDsExplainRecovery(t *testing.T) {
 	if !strings.Contains(string(raw), `"can_delegate":true`) || strings.Contains(string(raw), "apiKey") {
 		t.Fatal(string(raw))
 	}
+	for _, directory := range []string{prompt.context, string(raw)} {
+		for _, want := range []string{`"id":"bot_frontend","name":"前端","role":"frontend","level":"senior"`, `"id":"bot_backend_senior","name":"后端","role":"backend","level":"senior"`} {
+			if !strings.Contains(directory, want) {
+				t.Errorf("directory did not keep the preset name separate from routing metadata: %s", want)
+			}
+		}
+	}
 	_, err = e.RuntimeTool(ctx, task.ID, "delegate_task", json.RawMessage(`{"assigned_employee_id":"frontend","title":"page","description":"new page"}`))
 	if err == nil || !strings.Contains(err.Error(), "bot_frontend") || !strings.Contains(err.Error(), "team_list") {
 		t.Fatal("missing target offers no recovery", err)

@@ -29,26 +29,26 @@ func (s *Server) employeeView(emp core.Employee, resolver piruntime.FastModeReso
 	}
 }
 
-func parseFastModeField(fields map[string]json.RawMessage) (value bool, present bool, err error) {
+func parseFastModeField(fields map[string]json.RawMessage) (*bool, error) {
 	raw, ok := fields["fast_mode"]
 	if !ok {
-		return false, false, nil
+		return nil, nil
 	}
 	switch string(raw) {
 	case "true":
-		return true, true, nil
+		return new(true), nil
 	case "false":
-		return false, true, nil
+		return new(false), nil
 	default:
-		return false, true, errors.New("fast_mode must be a boolean")
+		return nil, errors.New("fast_mode must be a boolean")
 	}
 }
 
-func (s *Server) applyEmployeeFastMode(emp *core.Employee, fields map[string]json.RawMessage, fastPresent, fastValue bool) error {
-	if fastPresent {
-		emp.FastMode = fastValue
+func (s *Server) applyEmployeeFastMode(emp *core.Employee, primaryChanged bool, fast *bool) error {
+	if fast != nil {
+		emp.FastMode = *fast
 	}
-	if !emp.FastMode {
+	if !emp.FastMode || (!primaryChanged && fast == nil) {
 		return nil
 	}
 	cap := piruntime.NewFastModeResolver(s.agentDir()).Capability(emp.ProviderID, emp.ModelID)
@@ -57,10 +57,8 @@ func (s *Server) applyEmployeeFastMode(emp *core.Employee, fields map[string]jso
 	}
 	// Switching a Bot to a non-GPT or non-Responses model without explicitly
 	// requesting fast_mode clears the old flag instead of blocking the model edit.
-	if !fastPresent {
-		if _, p := fields["provider_id"]; p || fields["model_id"] != nil {
-			emp.FastMode = false
-		}
+	if fast == nil {
+		emp.FastMode = false
 		return nil
 	}
 	if !cap.IsGPT {

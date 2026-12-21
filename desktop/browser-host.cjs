@@ -4,8 +4,11 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { BrowserCdp, isAllowedCdpMethod } = require('./vendor/pi-browser-cdp/browser-cdp.cjs');
+const { ElementPicker } = require('./browser-picker.cjs');
 const SCOPE = /^[a-f0-9]{32}$/;
 const MAX_IMAGE_BASE64 = Math.floor(1.4 * 1024 * 1024);
+// Hidden pages idle this long give back their renderer (upstream PI-Desktop #2805).
+const IDLE_RELEASE_MS = 30 * 60 * 1000, MAX_RELEASED = 64;
 const READ_ONLY_CDP = new Set([
   'Page.enable', 'Page.getLayoutMetrics', 'DOM.enable', 'DOM.getDocument',
   'DOM.querySelector', 'DOM.querySelectorAll', 'DOM.getBoxModel', 'DOM.describeNode',
@@ -104,10 +107,14 @@ function boundRuntimeResult(result) {
   return out;
 }
 class BrowserHost {
-  constructor({ window, baseURL, isolated = false, onState = () => {}, audioFile = defaultAudioFile() }) {
+  // idleMs / timers / now are injectable for tests; idleMs <= 0 disables idle release.
+  // onPick receives element-picker results; they are for the local app UI only and
+  // must never be routed to the Go state endpoint like onState.
+  constructor({ window, baseURL, isolated = false, onState = () => {}, onPick = () => {}, audioFile = defaultAudioFile(), idleMs = IDLE_RELEASE_MS, timers = null, now = Date.now, picker = {} }) {
     this.window = window;
     this.baseURL = baseURL;
     this.onState = onState;
+    this.onPick = onPick;
     this.pages = new Map();
     this.visibleScope = null;
     this.activeScope = null;
@@ -120,6 +127,12 @@ class BrowserHost {
     this.hostEpoch = randomBytes(8).toString('hex');
     this.audio = new Map();
     this.closed = false;
+    this.now = now;
+    this.picker = new ElementPicker({ ...picker, host: this, emit: event => this.onPick(event) });
+    this.idleMs = Number.isFinite(idleMs) && idleMs > 0 ? idleMs : 0;
+    this.pending = new Map(); // scope -> queued or running commands
+    this.released = new Map(); // scope -> { url, title } of an idle-released page, reopened on next use
+    this.selectedScope = null; // last tab shown in the panel; stays exempt while hidden behind an overlay
     this.partition = isolated ? `work-browser-${randomBytes(16).toString('hex')}` : 'persist:work-browser';
     this.session = session.fromPartition(this.partition);
     this.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
@@ -135,6 +148,13 @@ class BrowserHost {
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: true },
     });
     this.backing.loadURL('about:blank').catch(() => {});
+    const clock = { setInterval, clearInterval, ...(timers || {}) };
+    this.clearIdleTimer = () => {};
+    if (this.idleMs) {
+      const timer = clock.setInterval(() => this.releaseIdle(), Math.max(1000, Math.min(60000, Math.floor(this.idleMs / 4))));
+      timer?.unref?.(); // never keeps the app (or a test) alive
+      this.clearIdleTimer = () => clock.clearInterval(timer);
+    }
   }
   enqueue(task) {
     const next = this.tail.then(() => {
@@ -175,11 +195,13 @@ class BrowserHost {
     this.audioRecord(page.scope).revision++;
     this.emitState(this.publicState(page));
   }
-  invalidate(page) { page.snapshotId = null; page.epoch += 1; }
-  page(scope) {
+  invalidate(page) { page.snapshotId = null; page.epoch += 1; this.picker.pageEvent(page, 'navigated'); }
+  urlAllowed(url) { return guestURLAllowed(url, this.baseURL); }
+  // restore: reopen an idle-released tab at its last URL (skipped when the caller navigates anyway).
+  page(scope, { restore = true } = {}) {
     validScope(scope);
     let page = this.pages.get(scope);
-    if (page) { page.used = Date.now(); return page; }
+    if (page) { page.used = this.now(); return page; }
     if (this.pages.size >= 8) {
       const candidates = [...this.pages.values()].filter(p => p.scope !== this.visibleScope && p.scope !== this.activeScope).sort((a, b) => a.used - b.used);
       this.destroyPage(candidates[0]);
@@ -189,7 +211,7 @@ class BrowserHost {
       webSecurity: true, allowRunningInsecureContent: false, backgroundThrottling: true,
       navigateOnDragDrop: false, disableDialogs: true, disableHtmlFullscreenWindowResize: true,
     } });
-    page = { scope, view, cdp: new BrowserCdp(), snapshotId: null, epoch: 0, used: Date.now(), parent: this.backing,
+    page = { scope, view, cdp: new BrowserCdp(), snapshotId: null, epoch: 0, used: this.now(), parent: this.backing,
       rect: { x: 0, y: 0, width: 1280, height: 800 }, loadError: null };
     this.pages.set(scope, page);
     this.backing.contentView.addChildView(view);
@@ -227,15 +249,47 @@ class BrowserHost {
       wc.on(name, () => this.changed(page));
     }
     // Guest has no preload, native IPC bridge, popup, permissions or downloads.
-    wc.on('render-process-gone', () => { this.invalidate(page); page.loadError = 'Browser renderer exited'; });
+    wc.on('render-process-gone', () => { this.picker.pageEvent(page, 'renderer_gone'); this.invalidate(page); page.loadError = 'Browser renderer exited'; });
     // New WebContentsViews otherwise have an uninitialized empty target. Give
     // state/snapshot and scoped CDP a real blank document before the first action.
-    page.ready = wc.loadURL('about:blank');
+    // An idle-released tab reopens at its URL instead (mute was applied above); a
+    // failed reload is reported through loadError like any other navigation.
+    const rest = this.released.get(scope);
+    this.released.delete(scope);
+    page.ready = restore && rest ? wc.loadURL(rest.url).catch(() => {}) : wc.loadURL('about:blank');
     page.ready.catch(() => {}); // destroyed/evicted pages are handled by the command deadline
     return page;
   }
+  // Releasable: hidden and not the selected tab, no queued/running command, not
+  // loading or playing sound, and unused for idleMs.
+  idleReleasable(page, now) {
+    if (page.destroyed || page.parent === this.window) return false;
+    if ([this.visibleScope, this.selectedScope, this.activeScope].includes(page.scope)) return false;
+    if ((this.pending.get(page.scope) || 0) > 0 || page.audible) return false;
+    const wc = page.view.webContents;
+    try { if (wc.isDestroyed() || wc.isCurrentlyAudible?.() || wc.isLoading?.()) return false; } catch { return false; }
+    return now - page.used >= this.idleMs;
+  }
+  releaseIdle(now = this.now()) {
+    if (this.closed || !this.idleMs) return [];
+    const released = [];
+    for (const page of [...this.pages.values()]) if (this.idleReleasable(page, now)) { this.release(page); released.push(page.scope); }
+    return released;
+  }
+  // Destroy the renderer but remember where the tab was. The mute preference is
+  // already persisted per scope and is re-applied before the reopened page loads.
+  release(page) {
+    const wc = page.view.webContents, url = wc.getURL();
+    if (url && url !== 'about:blank' && guestURLAllowed(url, this.baseURL)) {
+      this.released.delete(page.scope);
+      this.released.set(page.scope, { url, title: wc.getTitle() || '' });
+      while (this.released.size > MAX_RELEASED) this.released.delete(this.released.keys().next().value);
+    }
+    this.destroyPage(page);
+  }
   destroyPage(page) {
     if (!page) return;
+    this.picker.pageEvent(page, 'closed');
     // An evicted/cancelled audible page can no longer play: publish that, or the UI
     // keeps its "playing" marker until some unrelated state arrives.
     const wasAudible = !!page.audible && !this.closed;
@@ -269,12 +323,14 @@ class BrowserHost {
     win.webContents.focus();
   }
   hide(page) {
+    this.picker.pageEvent(page, 'panel_hidden');
     const hadFocus = this.guestFocused(page);
     if (page.parent === this.window && !this.window.isDestroyed()) this.window.contentView.removeChildView(page.view);
     if (page.parent !== this.backing) this.backing.contentView.addChildView(page.view);
     page.parent = this.backing;
     page.view.setBounds({ x: 0, y: 0, width: page.rect.width, height: page.rect.height });
     if (this.visibleScope === page.scope) this.visibleScope = null;
+    page.used = this.now(); // the idle clock starts when the page leaves the panel
     if (hadFocus) this.restoreAppFocus();
   }
   present(input) {
@@ -303,7 +359,8 @@ class BrowserHost {
     page.parent = this.window;
     page.rect = bounds;
     page.view.setBounds(bounds);
-    this.visibleScope = page.scope;
+    this.visibleScope = this.selectedScope = page.scope;
+    page.used = this.now();
     return this.state(page);
   }
   async navigation(page, action, url) {
@@ -342,18 +399,14 @@ class BrowserHost {
   }
   async screenshot(page, fullPage) {
     const wc = page.view.webContents;
-    let preScaled = false;
-    if (fullPage) {
-      const metrics = await page.cdp.send(wc, 'Page.getLayoutMetrics');
-      const size = metrics.cssContentSize || metrics.contentSize || {};
-      preScaled = size.width > 1280 || size.height > 2048;
-    }
+    // browser-cdp bounds the encoded capture by devicePixelRatio (scaled = it did);
+    // the nativeImage pass below remains the safety valve for pixels and bytes.
     const image = await page.cdp.withFocus(wc, () => page.cdp.screenshot(wc, { fullPage }));
     let bitmap = nativeImage.createFromBuffer(Buffer.from(image.data, 'base64'));
     if (bitmap.isEmpty()) throw new Error('Screenshot is empty');
     let { width, height } = bitmap.getSize();
     const scale = Math.min(1, 1280 / width, 2048 / height);
-    let resized = preScaled || scale < 1, quality = 70;
+    let resized = !!image.scaled || scale < 1, quality = 70;
     if (scale < 1) bitmap = bitmap.resize({ width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) });
     let buffer = scale < 1 ? bitmap.toJPEG(quality) : Buffer.from(image.data, 'base64');
     while (buffer.toString('base64').length > MAX_IMAGE_BASE64) {
@@ -369,9 +422,17 @@ class BrowserHost {
     return { image_base64: buffer.toString('base64'), mime_type: 'image/jpeg', width, height,
       quality, resized, truncated: false, full_page: !!fullPage };
   }
-  command(input) {
-    return this.enqueue(async () => {
-      const page = this.page(input.scope), wc = page.view.webContents;
+  command(input, origin = 'model') {
+    // Counted from enqueue, so a queued command also keeps its page from idle release.
+    const scope = typeof input?.scope === 'string' && SCOPE.test(input.scope) ? input.scope : null;
+    if (scope) this.pending.set(scope, (this.pending.get(scope) || 0) + 1);
+    // An automated (or navigating) action ends a pick on that page first, so a Bot
+    // click can never be taken for the user's choice; it runs after the Overlay is off.
+    const picking = scope && input.action !== 'state' && this.pages.get(scope);
+    if (picking) this.picker.pageEvent(picking, origin === 'panel' ? 'navigated' : 'model_command');
+    const run = this.enqueue(async () => {
+      if (picking) await this.picker.settled();
+      const page = this.page(input.scope, { restore: input.action !== 'navigate' }), wc = page.view.webContents;
       const deadline = Number.isFinite(input.deadline_ms) ? input.deadline_ms : Date.now() + 20000;
       if (deadline <= Date.now()) throw new Error('Browser command deadline exceeded');
       this.activeScope = page.scope;
@@ -389,8 +450,12 @@ class BrowserHost {
             }, Math.min(60000, deadline - Date.now()));
           }),
         ]);
-      } finally { clearTimeout(timer); this.activeScope = null; }
+      } finally { clearTimeout(timer); this.activeScope = null; page.used = this.now(); }
     });
+    if (!scope) return run;
+    const settle = () => { const left = (this.pending.get(scope) || 1) - 1; if (left > 0) this.pending.set(scope, left); else this.pending.delete(scope); };
+    run.then(settle, settle);
+    return run;
   }
   async execute(page, input) {
     await page.ready;
@@ -415,6 +480,12 @@ class BrowserHost {
           if (typeof input.text !== 'string') throw new Error('fill requires text');
           await withFocus(() => page.cdp.fill(wc, input.uid, input.text));
         } else await withFocus(() => page.cdp.click(wc, input.uid));
+        this.invalidate(page); break;
+      case 'press':
+        if (typeof input.key !== 'string' || !input.key) throw new Error('press requires key');
+        if (input.uid !== undefined && (!page.snapshotId || input.snapshot_id !== page.snapshotId)) throw new Error('Stale snapshot_id; request snapshot again');
+        if (input.uid !== undefined && (typeof input.uid !== 'string' || !/^e[1-9][0-9]*$/.test(input.uid))) throw new Error('Invalid accessibility UID');
+        await withFocus(() => page.cdp.press(wc, input.key, input.uid));
         this.invalidate(page); break;
       case 'screenshot': extra = await this.screenshot(page, input.fullPage === true); break;
       case 'evaluate':
@@ -444,6 +515,11 @@ class BrowserHost {
     return action === 'evaluate' || action === 'cdp' && String(input.method).startsWith('Runtime.') ? boundRuntimeResult(result) : result;
   }
   blankState(scope) { return { scope, url: 'about:blank', title: '', can_go_back: false, can_go_forward: false }; }
+  // State of a tab without a live page: an idle-released tab still shows where it was.
+  restingState(scope) {
+    const rest = this.released.get(scope);
+    return rest ? { ...this.blankState(scope), url: rest.url, title: rest.title } : this.blankState(scope);
+  }
   // Set (not toggle) one tab's mute with compare-and-set on the revision the UI saw.
   // Persist and apply together; any failure restores the previous value and rejects.
   setMuted(input) {
@@ -466,7 +542,7 @@ class BrowserHost {
         if (wc) this.changed(page); else record.revision++;
         record.mutedRevision = record.revision;
       }
-      return { ...(wc ? this.state(page) : this.blankState(scope)), ...this.audioState(scope) };
+      return { ...(wc ? this.state(page) : this.restingState(scope)), ...this.audioState(scope) };
     };
     const next = this.muteTail.then(run);
     this.muteTail = next.catch(() => {});
@@ -484,20 +560,27 @@ class BrowserHost {
       } catch (error) { return Promise.reject(error); }
     }
     if (input.op === 'set_muted') return this.setMuted(input);
+    // Element picking: only for the visible, focused page; results arrive via onPick.
+    if (input.op === 'pick_start' || input.op === 'pick_cancel') {
+      if (this.closed) return Promise.reject(new Error('Browser host closed'));
+      return input.op === 'pick_start' ? this.picker.start(input) : this.picker.cancel(input);
+    }
     if (!['navigate', 'back', 'forward', 'reload', 'state'].includes(input.op)) return Promise.reject(new Error('Panel operation denied'));
     // Reading a hidden tab's state never creates (or evicts for) a page.
     if (input.op === 'state') {
       try {
         if (this.closed) throw new Error('Browser host closed');
-        if (!this.pages.has(validScope(input.scope))) return Promise.resolve(withAudio(this.blankState(input.scope)));
+        if (!this.pages.has(validScope(input.scope))) return Promise.resolve(withAudio(this.restingState(input.scope)));
       } catch (error) { return Promise.reject(error); }
     }
-    return this.command({ ...input, action: input.op }).then(withAudio);
+    return this.command({ ...input, action: input.op }, 'panel').then(withAudio);
   }
   close() {
     this.closed = true;
+    this.picker.close();
+    this.clearIdleTimer();
     for (const page of [...this.pages.values()]) this.destroyPage(page);
     if (!this.backing.isDestroyed()) this.backing.destroy();
   }
 }
-module.exports = { BrowserHost, AudioPreferences, guestURLAllowed, guestSubresourceAllowed, guestFrameAllowed, trustedAppSender, validScope };
+module.exports = { BrowserHost, AudioPreferences, IDLE_RELEASE_MS, guestURLAllowed, guestSubresourceAllowed, guestFrameAllowed, trustedAppSender, validScope };

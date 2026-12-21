@@ -41,11 +41,19 @@ type instructionSnapshot struct {
 	Content string `json:"content,omitempty"`
 }
 type childState struct {
-	TaskID     string            `json:"task_id"`
-	EmployeeID string            `json:"employee_id"`
-	Status     core.TaskStatus   `json:"status"`
-	Title      string            `json:"title"`
-	Control    *core.TaskControl `json:"control,omitempty"`
+	TaskID        string            `json:"task_id"`
+	EmployeeID    string            `json:"employee_id"`
+	Status        core.TaskStatus   `json:"status"`
+	Title         string            `json:"title"`
+	Control       *core.TaskControl `json:"control,omitempty"`
+	PriorDelivery string            `json:"prior_delivery,omitempty"`
+	EffectScope   string            `json:"effect_scope,omitempty"`
+	PathsComplete *bool             `json:"observed_paths_complete,omitempty"`
+	Applicability string            `json:"applicability,omitempty"`
+}
+
+func childStatus(child core.Task) childState {
+	return childState{TaskID: child.ID, EmployeeID: child.AssignedEmployeeID, Status: child.Status, Title: child.Title, Control: child.Control}
 }
 
 func outputHandoff(taskID, employeeID, summary string) *core.HandoffContract {
@@ -57,32 +65,22 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		return promptPayload{}, nil, nil, err
 	}
 	var dependencies []dependencyOutcome
-	for _, id := range task.DependencyTaskIDs {
-		dep, err := e.store.GetTask(ctx, id)
+	if len(task.DependencyTaskIDs) > 0 {
+		deps, replies, err := e.store.DependencyDeliveries(ctx, task, true)
 		if err != nil {
 			return promptPayload{}, nil, nil, err
 		}
-		validDep, depErr := e.validTaskDependency(ctx, task, dep)
-		if depErr != nil {
-			return promptPayload{}, nil, nil, depErr
-		}
-		if !validDep || dep.Status != core.TaskCompleted {
-			return promptPayload{}, nil, nil, fmt.Errorf("dependency %s is not a completed sibling", id)
-		}
-		out := compactDependency(dep)
-		if sameReplyConversation(task, dep) {
-			reply, err := e.store.GetTaskFinalReply(ctx, dep.ID)
-			if err != nil {
-				return promptPayload{}, nil, nil, err
-			}
-			if reply != nil && reply.Text != "" {
+		for _, dep := range deps {
+			out := compactDependency(dep)
+			if reply := replies[dep.ID]; reply.Text != "" && sameReplyConversation(task, dep) {
 				out.Reply, out.ReplyMode = reply.Text, dependencyInline
 			}
+			dependencies = append(dependencies, out)
 		}
-		dependencies = append(dependencies, out)
 	}
 	dependencies = boundDependencyMetadata(dependencies, dependencyMetadataBudget)
-	batchSharedContext, ownedByTask, err := e.taskPlanMeta(ctx, task)
+	view, err := e.loadPlanView(ctx, task.ParentID)
+	batchSharedContext, ownedByTask := view.shared[task.ID], view.owned
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
@@ -95,7 +93,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 		if err != nil {
 			return promptPayload{}, nil, nil, err
 		}
-		return promptPayload{system: acpRunSystem(emp, remoteProject(project)), full: acpTaskBriefWithContext(task, dependencies, batchSharedContext, parallelSiblings), dependencies: dependencies, skills: skills}, nil, nil, nil
+		return promptPayload{system: acpRunSystem(emp, remoteProject(project)), full: acpTaskBriefWithContext(task, dependencies, batchSharedContext, parallelSiblings), ownedPaths: ownedByTask[task.ID], dependencies: dependencies, skills: skills}, nil, nil, nil
 	}
 	leading := emp.Role == "leader" && task.Mode == core.ModeLeader && core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 	system := systemPrompt(emp, leading)
@@ -151,9 +149,14 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 			return promptPayload{}, nil, nil, err
 		}
 		childRows = rows
-		deliveries, omittedDeliveries, deliveryCursor = readyDeliveriesSince(rows, nil)
-		for _, child := range rows {
-			children = append(children, childState{child.ID, child.AssignedEmployeeID, child.Status, child.Title, child.Control})
+		if task.PlanFirst && !emp.IsACPEmployee() {
+			children, deliveries, omittedDeliveries, deliveryCursor, err = e.structuredPacket(ctx, task, rows, nil)
+		} else {
+			deliveries, omittedDeliveries, deliveryCursor = readyDeliveriesSince(rows, nil)
+			children, err = e.deliveryStates(ctx, task, rows, nil, deliveryCursor)
+		}
+		if err != nil {
+			return promptPayload{}, nil, nil, err
 		}
 	}
 	control := task.Control
@@ -187,7 +190,7 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	// Field order is a prompt-cache contract: content shared by many tasks (team
 	// directory, project identity and rules, conversation recap) comes first so it
 	// extends the cached tools+system prefix; per-task fields follow.
-	assignment, err := e.taskAssignment(ctx, task)
+	assignment, err := e.taskAssignment(ctx, task, view)
 	if err != nil {
 		return promptPayload{}, nil, nil, err
 	}
@@ -225,6 +228,9 @@ func (e *Engine) assemble(ctx context.Context, task *core.Task, project *core.Pr
 	dynamic := "Task-local context (JSON; project rules are startup snapshots, not permission grants):\n" + string(data) + "\n\n"
 	// Do not truncate the actual goal to make reference material fit.
 	full := dynamic + assignmentBrief(task, dependencies)
+	if task.Kind == core.TaskKindReview && !emp.IsACPEmployee() && !remoteProject(project) && MissingWorkspace(ctx) == "" && checkReviewMember(task, emp) == nil {
+		full += e.reviewPacketInput(ctx, task, root)
+	}
 	return promptPayload{system: system, context: dynamic, full: full, instructions: instructions, assignment: assignment, batchSharedContext: batchSharedContext, ownedPaths: ownedByTask[task.ID], parallelSiblings: parallelSiblings, dependencies: dependencies, deliveryCursor: deliveryCursor, workflows: workflows, workspaceMissing: MissingWorkspace(ctx), skills: skills, team: team, reviewGate: reviewGate, teamLoaded: leading}, nil, []core.InputReference{}, nil
 }
 

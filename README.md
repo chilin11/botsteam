@@ -13,7 +13,7 @@
   <a href="https://github.com/chilin11/botsteam/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-c8a464?style=flat-square" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-4b6b8a?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Android-3.12%20Native-4f7d63?style=flat-square&logo=android&logoColor=white" alt="Android 3.12 Native" />
-  <img src="https://img.shields.io/badge/Engine-Pi%20v1.8.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.8.0 Codemode" />
+  <img src="https://img.shields.io/badge/Engine-Pi%20v1.10.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.10.0 Codemode" />
   <img src="https://img.shields.io/badge/Local--First-Go%20%2B%20SQLite-525c6b?style=flat-square" alt="Local-First Go + SQLite" />
 </p>
 
@@ -153,7 +153,20 @@
 
 ## 日常高效工作流
 
+### ∞ Persist · 持续执行
+
+在桌面或 Android 的输入栏点 **∞**，或直接输入 `/persistent 目标`（也支持 `/persist`、`/goal`）。例如：
+
+> /goal 修好登录页在窄屏上的布局，保留现有交互，在 360px 和 1280px 下检查并汇报结果。
+
+- 默认关闭，只作用于这条任务。单 Bot 和团队都可用。运行中可以 Steer 补充要求、回答提问或随时停止。需要权限时照常审批。
+- Bot 依据目标和实际证据自查，有缺口就在同一任务里继续。完成是模型自报，不是独立验收。遇到无法解决的阻碍、连续两次缺失有效检查结果或达到 **12 轮** 上限会停止并标记未完成；可能比普通聊天消耗更多 Token。
+- 明确要求监看变化时，Bot 可在检查间休息 10–300 秒，休息期间不发起模型请求。停止或应用重启后不会自动重跑；手动「继续」会保留 Persist 模式，重新计算轮次。
+- 这是 BotsTeam 引擎的任务级实现，不是 OpenAI 原生推理参数；不改变模型或推理档位。定时、重复执行用 Loop，不与 Persist 叠加。
+
 ### 运行中随时微操
+
+在「最近」点 **运行中 · 数量**，可以只看正在执行的会话，再点一次恢复。桌面项目下正在执行的对话不会折叠到「较早对话」里。任务结束后，点击本轮用量查看各 Bot 的 Token、缓存率与实测输出速度；没有测量值的指标不显示。
 
 | 你想做什么 | 怎么做 |
 | --- | --- |
@@ -288,7 +301,7 @@
 
 ## 源码构建与开发
 
-**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.8.0 (RPC)` 或可选 `Antigravity (ACP)` · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
+**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.10.0 (RPC)` 或可选 `Antigravity (ACP)` · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
 
 ### macOS 本地构建与打包
 

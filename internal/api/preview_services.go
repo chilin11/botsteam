@@ -61,7 +61,7 @@ func localPreviewEnv(port int) []string {
 }
 
 func (s *Server) previewService(ctx context.Context, r *http.Request, projectID, op, command string, port int) (remotessh.PreviewServiceStatus, bool, error) {
-	if p, remote := s.remoteFileProject(r, projectID); remote {
+	if p, remote := s.remoteFileProject(r, projectID); remote && !hasSelector(r.URL.Query()) {
 		files, err := s.openRemoteFiles(ctx, p)
 		if err != nil {
 			return remotessh.PreviewServiceStatus{}, true, err
@@ -75,11 +75,23 @@ func (s *Server) previewService(ctx context.Context, r *http.Request, projectID,
 		st.Shell = remotessh.PreviewShell(p.Workspace.OS)
 		return st, true, err
 	}
-	root, err := s.projectRoot(r, projectID)
+	target, err := s.viewTarget(r, projectID)
+	if err != nil {
+		return remotessh.PreviewServiceStatus{}, false, err
+	}
+	var root string
+	if target != nil {
+		root = target.Root
+	} else {
+		root, err = s.projectRoot(r, projectID)
+	}
 	if err != nil {
 		return remotessh.PreviewServiceStatus{}, false, err
 	}
 	key := "local:" + projectID
+	if target != nil {
+		key = managedServiceKey(target.Ref.BindingID, target.Ref.Generation)
+	}
 	shell := remotessh.PreviewShell(runtime.GOOS)
 	switch op {
 	case "status":
@@ -93,8 +105,20 @@ func (s *Server) previewService(ctx context.Context, r *http.Request, projectID,
 		st.Shell = shell
 		return st, false, err
 	}
+	leave, ok := s.workspaceGate.enter(workspaceClaim{roots: []string{root}})
+	if !ok {
+		return remotessh.PreviewServiceStatus{}, false, errors.New("workspace_busy")
+	}
+	defer leave()
 	if err := remotessh.ValidatePreviewService(command, port); err != nil {
 		return remotessh.PreviewServiceStatus{}, false, err
+	}
+	if target != nil {
+		release, err := s.engine.PinExecution(ctx, *target)
+		if err != nil {
+			return remotessh.PreviewServiceStatus{}, false, err
+		}
+		defer release()
 	}
 	canonical, err := canonicalProjectRoot(root)
 	if err != nil {
@@ -122,6 +146,7 @@ func (s *Server) handlePreviewServiceStatus(w http.ResponseWriter, r *http.Reque
 func (s *Server) handlePreviewServiceAction(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	var req struct {
+		workspaceSelector
 		ProjectID string `json:"project_id"`
 		Action    string `json:"action"`
 		Command   string `json:"command"`
@@ -129,6 +154,10 @@ func (s *Server) handlePreviewServiceAction(w http.ResponseWriter, r *http.Reque
 	}
 	if decode(r, &req) != nil || (req.Action != "start" && req.Action != "stop") {
 		writeError(w, 400, "invalid preview service request")
+		return
+	}
+	if err := req.attach(r); err != nil {
+		writeError(w, 409, err.Error())
 		return
 	}
 	st, remote, err := s.previewService(r.Context(), r, req.ProjectID, req.Action, req.Command, req.Port)

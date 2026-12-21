@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
@@ -46,14 +45,12 @@ func (s *Server) handleConversationModel(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadRequest, "could not load enabled models")
 			return
 		}
-		valid := false
-		for _, model := range models {
-			if model.Provider == selection.ProviderID && model.ID == selection.ModelID {
-				valid = slices.Contains(model.SupportedThinkingLevels, selection.ThinkingLevel)
-				break
-			}
+		if selection.FastMode != nil && *selection.FastMode && !piruntime.NewFastModeResolver(s.agentDir()).Capability(selection.ProviderID, selection.ModelID).Supported {
+			writeError(w, http.StatusBadRequest, "Fast mode is not supported for this model")
+			return
 		}
-		if !valid {
+		model, found := piruntime.ThinkingModel(models, selection.ProviderID, selection.ModelID)
+		if !found || !model.SupportsThinking(selection.ThinkingLevel) {
 			writeError(w, http.StatusBadRequest, "choose an enabled model and a supported reasoning level")
 			return
 		}

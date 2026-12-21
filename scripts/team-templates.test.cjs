@@ -118,3 +118,15 @@ test('swallowed roster read failures never clear the uncertain-write lock', asyn
   assert.equal(f.instance.blocked, true);
   assert.match(f.instance.status.textContent, /refresh was not confirmed/);
 });
+
+test('optional Explorer template is portable, files-only and leaves model selection local', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../internal/store/team_templates.go'), 'utf8');
+  const raw = source.match(/const ExplorerTemplate = `([^`]+)`/)[1];
+  const value = moduleContext().validate(JSON.parse(raw));
+  assert.equal(value.roles.length, 1);
+  const explorer = value.roles[0];
+  assert.equal(explorer.role, 'explorer');
+  assert.deepEqual(explorer.tool_capabilities, ['files']);
+  assert.match(explorer.instructions, /read_only=true.*Pi or controlled SSH MCP, never local ACP/);
+  assert.doesNotMatch(raw, /model_id|provider_id|thinking_level/);
+});

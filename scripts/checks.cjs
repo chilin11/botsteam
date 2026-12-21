@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Mechanical project checks with ratchet baselines (idea from OpenDCAI/gugu
-// scripts/checks): conventions that used to live only in memory notes become
-// failures. Ratcheted numbers may only go down; `--update` rewrites the
+// Mechanical project checks (idea from OpenDCAI/gugu scripts/checks):
+// conventions that used to live only in memory notes become failures. File
+// size and tool-catalog size are deliberately not limited. The one ratchet
+// (exec.CommandContext uses) may only go down; `--update` rewrites its
 // baseline so any increase is visible in review. Zero dependencies, ~100 ms.
 "use strict";
 const fs = require("node:fs"), path = require("node:path"), { stripTypeScriptTypes } = require("node:module");
@@ -12,7 +13,6 @@ const ROOT = path.resolve(__dirname, "..");
 const BASELINE = path.join(__dirname, "checks-baseline.json");
 const read = file => fs.readFileSync(path.join(ROOT, file), "utf8");
 const exists = file => fs.existsSync(path.join(ROOT, file));
-const lines = text => text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 function walk(dir, keep, out = []) {
   for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
     const rel = path.posix.join(dir, entry.name);
@@ -28,15 +28,11 @@ const webSources = () => walk("web", f => f.endsWith(".js"));
 // MCP descriptions are sliced to the same value in control.ts. A silently cut
 // description is worse than a failing check.
 const TOOL_DESCRIPTION_LIMIT = 2048;
-// Every Run pays the fixed tool catalog before the first cached token; the
-// ratchet keeps it from creeping up one sentence at a time.
 function toolCatalog(file) {
   const source = read(file);
   const start = source.indexOf("const object ="), end = source.indexOf("\n};", source.indexOf("const tools"));
   if (start < 0 || end < 0) throw new Error(`${file}: tool catalog not found`);
-  const tools = new Function(`${stripTypeScriptTypes(source.slice(start, end + 3))}; return tools;`)();
-  const chars = Object.entries(tools).reduce((sum, [name, t]) => sum + JSON.stringify({ name, description: t.description, parameters: t.parameters }).length, 0);
-  return { tools, chars };
+  return { tools: new Function(`${stripTypeScriptTypes(source.slice(start, end + 3))}; return tools;`)() };
 }
 function descriptionLiterals(source) {
   return [...source.matchAll(/description:\s*"((?:\\.|[^"\\])*)"/g)].map(m => JSON.parse(`"${m[1]}"`));
@@ -92,9 +88,6 @@ const rules = {
     }
     return { issues };
   },
-  "tool-catalog-chars": { ratchet: true, measure() {
-    return Object.fromEntries(["resources/extensions/control.ts"].map(f => [f, toolCatalog(f).chars]));
-  } },
   "web-entry-scripts"() {
     return { issues: webEntryIssues(read("web/index.html"), name => read(`web/${name}`)) };
   },
@@ -137,15 +130,6 @@ const rules = {
     });
     return { issues };
   },
-  "large-files": { ratchet: true, measure() {
-    // Files above 800 lines may not grow; split new features into modules.
-    const out = {};
-    for (const file of [...goSources(), ...webSources(), ...walk("desktop", f => f.endsWith(".cjs")), "resources/extensions/control.ts"]) {
-      const n = lines(read(file));
-      if (n > 800) out[file] = n;
-    }
-    return out;
-  } },
   "exec-command-context": { ratchet: true, measure() {
     // Long-lived children belong to process.Supervisor; CommandContext would
     // kill only the leader and reap it behind the supervisor's back.

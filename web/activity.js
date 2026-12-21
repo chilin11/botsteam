@@ -117,7 +117,7 @@
     delegate_task:["委派子任务","Delegate task"], delegate_tasks:["安排团队分工","Plan team tasks"], team_list:["查看团队成员","List team members"],
     get_task_result:["查看子任务结果","Check task result"], task_status:["查看任务状态","Check task status"], preview_file:["请求页面预览","Request preview"],
     task_result:["查看子任务结果","Check task result"],task_history:["查找任务记录","Search task history"],skill_list:["查找技能","Find skills"],plugin_list:["查看可用插件","List plugins"],plugin_call:["执行插件工具","Run plugin tool"],context_compact:["压缩上下文","Compact context"],find:["查找","Find"],grep:["搜索","Grep"],ls:["目录","Ls"],
-    memory_search:["检索记忆","Search memory"], memory_save:["保存记忆","Save memory"], memory_update:["更新记忆","Update memory"], memory_forget:["移除记忆","Forget memory"],
+    memory_search:["检索记忆","Search memory"], memory_list:["浏览记忆目录","List memory"], memory_save:["保存记忆","Save memory"], memory_update:["更新记忆","Update memory"], memory_forget:["移除记忆","Forget memory"],
     todo_write:["更新清单","Update checklist"], computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
   labels.ask_user=["询问用户","Ask user"]; labels.web_search=["网页搜索","Web search"]; labels.web_fetch=["读取网页","Read web page"]; labels.headless_browser=["无界面浏览器","Headless browser"];
@@ -437,7 +437,12 @@
       }
       if(!run.messageOpen&&(["tool_execution_start","tool_execution_end","question_pending","question_answered","question_cancelled"].includes(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&parse(event.payload).phase==="waiting_children"))run.textBreak=true;
       // Some visible boundaries (approval or speech continuing an earlier paragraph) have no new tool-list row.
-      if(event.type.startsWith("permission_") || ["text_delta","thinking_delta"].includes(event.type) && event.payload) run.explorationEpoch=(run.explorationEpoch||0)+1;
+      if(event.type === "permission_pending") {
+        // Pending approvals do not identify a single call; preserve all in-flight rows.
+        for(const call of run.calls.values())if(!call.ended)call.approval=true;
+        run.version++;
+      }
+      if(event.type.startsWith("permission_") && event.type!=="permission_allowed_policy" || ["text_delta","thinking_delta"].includes(event.type) && event.payload) run.explorationEpoch=(run.explorationEpoch||0)+1;
       if(["model_observation","session_context"].includes(event.type)){
         if(!event.run_id)return false;
         const data=event.type==="model_observation"?observation(parse(event.payload)):sessionContext(parse(event.payload));if(!data)return false;
@@ -465,6 +470,7 @@
       }else if(["tool_execution_start","tool_execution_end"].includes(event.type)){
         run.lastStream="tool";
         const data=parse(event.payload),id=`${key}:${data.toolCallId||event.id}`,previous=run.calls.get(id),call=merge(previous,event);
+        call.approval=previous?.approval;
         call.explorationEpoch=previous?.explorationEpoch ?? (run.explorationEpoch||0);
         if(previous){const index=run.entries.indexOf(previous);if(index>=0)run.entries[index]=call;}else run.entries.push(call);
         run.calls.set(id,call);run.version++;

@@ -62,7 +62,7 @@ func TestCoordinatorCatalogAndPrivateRelay(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	if want := strings.Fields("delegate_task delegate_tasks memory_forget memory_save memory_search skill_list skill_read skill_save task_history task_result team_list workflow_list workflow_run"); !slices.Equal(names, want) {
+	if want := strings.Fields("delegate_task delegate_tasks memory_forget memory_list memory_save memory_search skill_list skill_read skill_save task_history task_result team_list workflow_list workflow_run"); !slices.Equal(names, want) {
 		t.Fatal(names)
 	}
 	good := `{"assigned_employee_id":"worker","title":"read","description":"describe it","assessment":{"work_class":"standard","selection_reason":"user chose worker"}}`
@@ -86,6 +86,9 @@ func TestCoordinatorCatalogAndPrivateRelay(t *testing.T) {
 		name, args string
 		okay       bool
 	}{
+		{"memory_list", `{"scope":"employee","include_archived":true,"limit":20,"offset":0}`, true},
+		{"memory_save", `{"title":"a","content":"b","summary":"text","summary_confirmed":true,"pin_tier":"summary"}`, true},
+		{"memory_search", `{"query":"test","allow_deferred":true}`, false},
 		{"team_list", "{}", true}, {"delegate_task", good, true}, {"delegate_task", goodRO, true}, {"delegate_tasks", goodPlanRO, true}, {"task_result", `{"task_id":"child","reply_limit":8000}`, true},
 		{"delegate_tasks", compact.String(), true},
 		{"ssh_command", `{"command":"no"}`, false}, {"ask_user", "{}", false}, {"loop_create", "{}", false},
@@ -143,13 +146,17 @@ func TestMemberCatalogServesKnowledgeToolsOnly(t *testing.T) {
 	for _, tool := range result.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	if !slices.Equal(names, MemberToolNames()) || len(names) != 8 {
+	if !slices.Equal(names, MemberToolNames()) || len(names) != 9 {
 		t.Fatal(names)
 	}
 	for _, tc := range []struct {
 		name, args string
 		okay       bool
 	}{
+		{"memory_list", `{}`, true}, {"memory_list", `{"limit":0}`, false}, {"memory_list", `{"limit":21}`, false},
+		{"memory_list", `{"offset":-1}`, false}, {"memory_list", `{"scope":"all"}`, false}, {"memory_list", `{"task_id":"other"}`, false},
+		{"memory_list", `{"employee_id":"other"}`, false}, {"memory_list", `{"project_id":"other"}`, false}, {"memory_list", `{"all_projects":true}`, false},
+		{"memory_save", `{"title":"a","content":"b","confirm":true}`, false},
 		{"memory_search", `{"query":"deploy target"}`, true}, {"skill_list", `{"query":"notes"}`, true}, {"task_history", `{"query":"release"}`, true},
 		{"task_result", `{"task_id":"child","reply_only":true,"reply_offset":0}`, true},
 		{"team_list", "{}", false}, {"delegate_task", "{}", false}, {"workflow_run", "{}", false}, {"ask_user", "{}", false},

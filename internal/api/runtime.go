@@ -168,9 +168,34 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		writeError(w, 405, "POST required")
 		return
 	}
+	ctx, planning := engine.PlanningContext(r.Context(), run.Context, run.TaskID, run.RunID)
+	if planning {
+		if ctx == nil || !run.ReadOnly || !allowPlanningRequest(w, r) {
+			writeError(w, 403, "plan_first_readonly")
+			return
+		}
+		r = r.WithContext(ctx)
+	}
 	// Cancellation of either side cancels outstanding permission requests.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if err := s.validateRunRoot(ctx, run); err != nil {
+		writeError(w, 409, err.Error())
+		return
+	}
+	// Enforce the host catalog even for direct bridge requests that bypass
+	// Pi's loadout, discovery and codemode hooks. ACP uses its own socket.
+	if catalog, ok := run.Context.Value(remotePiCatalogKey{}).([]string); ok {
+		switch r.URL.Path {
+		case "/api/runtime/ssh-tool", "/api/runtime/file", "/api/runtime/tool", "/api/runtime/run-log", "/api/runtime/validate-tool-arguments":
+			r = r.WithContext(context.WithValue(ctx, remotePiCatalogKey{}, catalog))
+		case "/api/runtime/browser":
+			if !slices.Contains(catalog, "Browser") {
+				writeError(w, 403, "Browser unavailable for SSH")
+				return
+			}
+		}
+	}
 	stop := context.AfterFunc(run.Context, cancel)
 	defer stop()
 	if run.WorkspaceMissing != "" {
@@ -181,6 +206,22 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 	}
 	switch r.URL.Path {
+	case "/api/runtime/planning-ready":
+		var receipt struct {
+			Challenge string   `json:"challenge"`
+			Tools     []string `json:"tools"`
+		}
+		if !planning || decode(r, &receipt) != nil || !engine.ConfirmPlanningReady(ctx, receipt.Challenge, receipt.Tools) {
+			writeError(w, 403, "plan_first_readonly_unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ready": true})
+	case "/api/runtime/run-log":
+		if permissions.IsRemoteRootKey(run.Root) {
+			s.ServeSSHRunLog(ctx, w, r, run)
+		} else {
+			s.ServeRuntimeRunLog(ctx, w, r, run)
+		}
 	case "/api/runtime/command-job":
 		s.ServeRuntimeCommandJob(ctx, w, r, run)
 	case "/api/runtime/ssh-tool":
@@ -323,7 +364,17 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			Name string          `json:"name"`
 			Args json.RawMessage `json:"args"`
 		}
-		if !decodeToolEnvelope(w, r, &req) || !normalizeToolRequest(w, req.Name, &req.Args) {
+		if !decodeToolEnvelope(w, r, &req) {
+			return
+		}
+		normalized, failure := normalizeToolArguments(req.Name, req.Args)
+		if failure != nil {
+			writeArgumentFailure(w, failure)
+			return
+		}
+		req.Args = normalized
+		if req.Name != "read" && reservedLogPath(req.Name, req.Args) {
+			writeError(w, 403, "run log is read-only")
 			return
 		}
 		if req.Name == "" || !run.AllowsTool(req.Name) {
@@ -367,7 +418,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		ctx = s.withRuntimeProject(ctx, run.ProjectID)
 		if s.runtimeIsSSH(ctx, run) {
 			switch req.Name {
-			case "plugin_call", "computer_screenshot", "computer_action", "BrowserPreview", "context_compact":
+			case "plugin_call", "computer_screenshot", "computer_action", "BrowserPreview", "context_compact", "preview_service":
 				writeError(w, 403, "tool unavailable for SSH workspaces")
 				return
 			case "preview_file":
@@ -381,12 +432,15 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			}
 		}
 		var err error
-		if req.Name == "web_search" {
+		switch req.Name {
+		case "web_search":
 			s.serveWebSearch(ctx, w, run, req.Args)
 			return
-		}
-		if req.Name == "BrowserPreview" {
+		case "BrowserPreview":
 			s.serveBrowserPreview(ctx, w, r, run, req.Args)
+			return
+		case "preview_service":
+			s.serveRuntimePreviewService(ctx, w, r, run, req.CallID, req.Args)
 			return
 		}
 		if req.Name == "preview_file" {
@@ -412,7 +466,14 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 				writeError(w, 404, "preview file does not exist")
 				return
 			}
-			raw, _ := json.Marshal(map[string]string{"path": args.Path})
+			event := map[string]any{"path": args.Path}
+			if target, ok := engine.PreparedExecution(run.Context); ok {
+				event["binding_id"] = target.Ref.BindingID
+				event["generation"] = target.Ref.Generation
+				event["selection_revision"] = target.Ref.SelectionRevision
+				event["conversation_id"] = target.ConversationID
+			}
+			raw, _ := json.Marshal(event)
 			if _, err := s.store.RecordEvent(ctx, run.TaskID, run.RunID, "workspace_preview", string(raw)); err != nil {
 				writeError(w, 500, "preview event failed")
 				return
@@ -420,7 +481,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "status": "preview_requested", "note": "File exists; preview requested in the workbench. This is not visual verification."})
 			return
 		}
-		if req.Name == "grep" || req.Name == "find" || req.Name == "ls" {
+		if req.Name == "repo_map" || req.Name == "grep" || req.Name == "find" || req.Name == "ls" {
 			s.serveSearchTool(ctx, w, run, req.Name, req.Args)
 			return
 		}
@@ -451,7 +512,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			result, err = s.engine.RuntimeTool(engine.WithRuntimeRun(ctx, run.RunID), run.TaskID, req.Name, req.Args)
 		}
 		if err != nil {
-			if req.Name == "memory_save" || req.Name == "memory_forget" {
+			if req.Name == "memory_save" || req.Name == "memory_forget" || req.Name == "memory_list" {
 				memoryWriteError(w, err)
 				return
 			}
@@ -560,7 +621,7 @@ func (s *Server) builtinPermissionContext(ctx context.Context, run permissions.R
 		}
 		return capability, filepath.Join(run.Root, path), fmt.Sprintf("%s file; input SHA256 %x. Project permission settings apply.", tool, digest[:]), nil
 	case "bash", "powershell":
-		return "shell", permissions.SafeText(args.Command, 4096), "Shell commands use your OS account and may access files and network outside the project. Not an OS sandbox.", nil
+		return "shell", args.Command, "Shell commands use your OS account and may access files and network outside the project. Not an OS sandbox.", nil
 	default:
 		return "", "", "", fmt.Errorf("unrecognized native tool %q blocked", tool)
 	}
@@ -602,6 +663,8 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	if projectUpdates {
 		boundaryScope = ""
 	}
+	wake, unsubscribe := s.store.SubscribeEventWake(projectID)
+	defer unsubscribe()
 	replayThrough, err := s.store.LatestConversationEventID(r.Context(), projectID, boundaryScope)
 	if err != nil {
 		writeError(w, 500, "event history unavailable")
@@ -611,8 +674,10 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
-	tick := time.NewTicker(250 * time.Millisecond)
+	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
+	relink := time.NewTicker(2 * time.Second)
+	defer relink.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	mobile := r.URL.Query().Get("mobile") == "1"
@@ -639,10 +704,24 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	if !writeBinding() {
 		return
 	}
+	checkPage := func() bool {
+		if r.Context().Err() != nil {
+			return false
+		}
+		select {
+		case <-relink.C:
+			return writeBinding()
+		default:
+			return true
+		}
+	}
 	const pageSize = 200
 	// Only the selected history is replayed, even if live project notices are
 	// enabled. A sparse conversation can end before the global high-water mark.
 	for after < replayThrough {
+		if !checkPage() {
+			return
+		}
 		events, err := s.store.ListConversationEvents(r.Context(), projectID, conversationID, after, pageSize)
 		if err != nil {
 			return
@@ -669,7 +748,7 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 	for {
-		if !writeBinding() {
+		if !checkPage() {
 			return
 		}
 		var events []core.Event
@@ -704,15 +783,30 @@ func (s *Server) handleSSEEvents(w http.ResponseWriter, r *http.Request) {
 		if len(events) == pageSize {
 			continue
 		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-tick.C:
-		case <-heartbeat.C:
-			if _, err = fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+		var window <-chan time.Time
+		signals := wake
+	wait:
+		for {
+			select {
+			case <-r.Context().Done():
 				return
+			case <-signals:
+				signals = nil
+				window = time.After(16 * time.Millisecond)
+			case <-window:
+				break wait
+			case <-tick.C:
+				break wait
+			case <-relink.C:
+				if !writeBinding() {
+					return
+				}
+			case <-heartbeat.C:
+				if _, err = fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -761,13 +855,15 @@ func (s *Server) serveComputerUse(ctx context.Context, w http.ResponseWriter, ru
 		writeError(w, 400, err.Error())
 		return
 	}
+	granted := "allowed"
 	if action.Action != "wait" {
-		if err = s.services.Permissions.Ask(ctx, run, "computer_control", summary, "Sends real mouse/keyboard input or opens an app under your macOS account; it can affect any foreground app. Not an OS sandbox."); err != nil {
+		if granted, err = s.services.Permissions.AskStatus(ctx, run, "computer_control", summary, "Sends real mouse/keyboard input or opens an app under your macOS account; it can affect any foreground app. Not an OS sandbox."); err != nil {
 			writeError(w, 403, err.Error())
 			return
 		}
 	}
-	result, err := s.services.Computer.Act(ctx, run.RunID, action)
+	// Nobody approved this exact action under a standing grant: live user input wins.
+	result, err := s.services.Computer.Act(ctx, run.RunID, action, computeruse.ActOptions{YieldToUser: granted != "allowed"})
 	if err != nil {
 		s.desktopOperationError(ctx, w, err)
 		return
@@ -784,7 +880,7 @@ func missingWorkspaceMessage(path string) string {
 // workspaceRuntimeTool reports bridge tools that need the project folder.
 func workspaceRuntimeTool(name string, args json.RawMessage) bool {
 	switch name {
-	case "preview_file", "BrowserPreview", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls", "code_query":
+	case "preview_file", "BrowserPreview", "preview_service", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls", "code_query", "repo_map":
 		return true
 	case "GenerateImages":
 		var req struct {

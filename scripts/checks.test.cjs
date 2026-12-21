@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict"), { test } = require("node:test");
 const { run, webEntryIssues, iconIssues } = require("./checks.cjs");
 
-test("mechanical project checks and ratchet baselines hold", () => {
+test("mechanical project checks hold", () => {
   const { failures } = run();
   assert.deepEqual(failures, [], `\n${failures.join("\n")}\nFix the code, or run \`node scripts/checks.cjs --update\` for an intentional baseline change.`);
 });

@@ -197,6 +197,7 @@ func TestAccountVaultDiskAndSandbox(t *testing.T) {
 	}
 	ambient := filepath.Join(r, "host")
 	t.Setenv("HOME", ambient)
+	t.Setenv("GRADLE_OPTS", "-Xmx512m -Dorg.gradle.daemon=true")
 	accounts := filepath.Join(r, "runtime", "accounts")
 	a := filepath.Join(accounts, "A")
 	b := filepath.Join(accounts, "B")
@@ -236,6 +237,7 @@ func TestAccountVaultDiskAndSandbox(t *testing.T) {
 	forbidden = append(forbidden, filepath.Join(a, vaultImageName), filepath.Join(b, vaultImageName))
 	script := `set -eu
 [ "$PWD" = "$1" ] && [ "$HOME" = "$2" ] || exit 40
+[ "$GRADLE_OPTS" = '-Xmx512m -Dorg.gradle.daemon=true -Dorg.gradle.daemon=false' ] || exit 47
 accounts="$3"
 own_dir="$4"
 shift 4
@@ -330,6 +332,49 @@ printf '%s' "$message"`
 	}
 	if data, err := os.ReadFile(filepath.Join(home2, "marker")); err != nil || string(data) != "roundtrip" {
 		t.Fatal("encrypted data did not persist")
+	}
+}
+
+func TestAccountVaultRecoverAfterBusyDetach(t *testing.T) {
+	if os.Getenv("BOTSTEAM_TEST_ACCOUNT_VAULT") != "1" {
+		t.Skip("requires scratch DiskImages")
+	}
+	dir := filepath.Join(t.TempDir(), "account")
+	key := func(string, bool) ([]byte, error) { return []byte("synthetic-vault-recovery-test"), nil }
+	home, release, err := openVaultWithKey(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(home, "busy"))
+	if err != nil {
+		t.Fatal(errors.Join(err, release()))
+	}
+	defer file.Close()
+	if err := release(); err == nil {
+		t.Fatal("detached a busy volume")
+	}
+	if _, closeAgain, err := openVaultWithKey(dir, key); err == nil {
+		t.Fatal("reused a busy volume", closeAgain())
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	reopened, closeAgain, err := openVaultWithKey(dir, func(path string, fresh bool) ([]byte, error) {
+		called = !fresh
+		return key(path, fresh)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !called || reopened != home {
+		t.Error("expected a newly authenticated lease at the original HOME")
+	}
+	if _, err := os.Stat(filepath.Join(reopened, "busy")); err != nil {
+		t.Error(err)
+	}
+	if err := closeAgain(); err != nil {
+		t.Fatal(err)
 	}
 }
 

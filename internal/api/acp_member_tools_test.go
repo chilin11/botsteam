@@ -48,14 +48,20 @@ func TestLocalACPRunGetsMemberToolsAndProjectMCP(t *testing.T) {
 		if !readOnly && !strings.Contains(string(setup.MCPSnapshot), `"notes"`) {
 			t.Fatalf("project MCP snapshot=%s", setup.MCPSnapshot)
 		}
-		var req, resp bytes.Buffer
-		json.NewEncoder(&req).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "memory_search", "arguments": map[string]any{"query": "deploy"}}})
-		if err := sshmcp.Relay(setup.ACPDeliverySocket, &req, &resp); err != nil {
-			t.Fatal(err)
-		}
-		// No live engine Run here: the fence refuses rather than reading memory.
-		if !strings.Contains(resp.String(), `"isError":true`) {
-			t.Fatalf("inactive Run must not reach memory: %s", resp.String())
+		for _, tool := range []string{"memory_search", "memory_list"} {
+			args := map[string]any{"query": "deploy"}
+			if tool == "memory_list" {
+				args = map[string]any{"limit": 1}
+			}
+			var req, resp bytes.Buffer
+			json.NewEncoder(&req).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
+			if err := sshmcp.Relay(setup.ACPDeliverySocket, &req, &resp); err != nil {
+				t.Fatal(err)
+			}
+			// No live engine Run here: the fence refuses rather than reading memory.
+			if !strings.Contains(resp.String(), `"isError":true`) || !strings.Contains(resp.String(), "no longer active") {
+				t.Fatalf("inactive Run must not reach memory: %s", resp.String())
+			}
 		}
 		setup.Cleanup()
 	}

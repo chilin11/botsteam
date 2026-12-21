@@ -13,6 +13,10 @@
     const match = /^\/compact(?:\s+([\s\S]*))?$/i.exec(text.trim());
     return match ? { instructions: (match[1] || "").trim() } : null;
   }
+  function persistentGoal(text) {
+    const match = /^\s*\/(?:persistent|persist|goal)(?:\s+|$)/i.exec(text);
+    return match ? text.slice(match[0].length) : null;
+  }
   class Context {
     constructor(options) {
       this.options = options; this.snapshots = new Map(); this.versions = new Map(); this.estimates = new Map();
@@ -168,7 +172,9 @@
     matches(text) {
       const lower = text.toLowerCase(), out = [];
       if ("/compact".startsWith(lower)) out.push({ name: "compact", description: this.compactHint() });
-      for (const skill of this.skills()) if (`/${skill.name}`.startsWith(lower) && out.length < 7) out.push(skill);
+      const name = lower.startsWith("/g") ? "goal" : "persistent";
+      if (`/${name}`.startsWith(lower)) out.push({ name, builtin: true, description: this.text("∞ 持续执行到目标完成 · 最多 12 轮，可能增加用量", "∞ Persist until done · up to 12 rounds, may use more tokens") });
+      for (const skill of this.skills()) if (persistentGoal(`/${skill.name}`) === null && `/${skill.name}`.startsWith(lower) && out.length < 7) out.push(skill);
       return out;
     }
     suggest() {
@@ -184,7 +190,7 @@
         list.replaceChildren(...items.filter(item => item.name !== "compact").map(item => {
           const button = document.createElement("button"), code = document.createElement("code"), detail = document.createElement("span");
           button.type = "button"; button.className = "slash-command"; code.textContent = `/${item.name}`;
-          detail.textContent = `${this.text("技能", "Skill")} · ${item.description}`; button.append(code, detail);
+          detail.textContent = item.builtin ? item.description : `${this.text("技能", "Skill")} · ${item.description}`; button.append(code, detail);
           button.addEventListener("click", () => this.complete(item.name));
           return button;
         }));
@@ -217,11 +223,12 @@
       this.skills(); await this.skillLoad;
       if (name && this.skillList.some(skill => skill.name === name)) return null;
       const builtins = this.allowsNotes() ? ["/compact [保留重点]"] : ["/compact"];
+      builtins.push("/persistent", "/goal");
       if (this.allowsNativeBrowser()) builtins.push("/browser");
       const names = [...builtins, ...this.skillList.slice(0, 8).map(skill => `/${skill.name}`)].join(", ");
       this.options.notice(this.text(`可用命令：${names}`, `Available commands: ${names.replace("保留重点", "what to retain")}`), true);
       return false;
     }
   }
-  window.BotsTeamContext = { Context, usage, command };
+  window.BotsTeamContext = { Context, usage, command, persistentGoal };
 })();

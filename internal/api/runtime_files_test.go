@@ -15,6 +15,7 @@ import (
 )
 
 func TestRuntimeFileToolsObserveActualChangesAndRetainClaims(t *testing.T) {
+	t.Setenv("BOTSTEAM_POST_EDIT_DIAGNOSTICS", "1")
 	srv, db, request := setupTestServer(t)
 	defer db.Close()
 	root := t.TempDir()
@@ -34,6 +35,14 @@ func TestRuntimeFileToolsObserveActualChangesAndRetainClaims(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)
 		return w
+	}
+	bad := "package demo\nvar x = )\n"
+	written := post(token, "write", "syntax", map[string]any{"path": "bad.go", "content": bad})
+	if written.Code != 200 || !strings.Contains(written.Body.String(), `"source":"go/parser"`) || !strings.Contains(written.Body.String(), `"line":2`) || strings.Contains(written.Body.String(), "var x") {
+		t.Fatal("syntax error must not fail the write or return source", written.Code, written.Body.String())
+	}
+	if content, err := os.ReadFile(filepath.Join(root, "bad.go")); err != nil || string(content) != bad {
+		t.Fatal("syntax error rolled back the publication", err)
 	}
 	for i, tc := range []struct {
 		before, after  string

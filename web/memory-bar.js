@@ -5,7 +5,12 @@
   "use strict";
   const MAX_ITEMS = 128, BATCH = 64, SHOWN = 8, TTL = 30000, CACHE_LIMIT = 600;
   const STATES = new Set(["current", "changed", "archived", "restricted", "unavailable"]);
-  const REPS = { full: 3, card: 2, ref_only: 1 };
+  // Highest disclosure wins when one reference is seen several ways; the role (handbook, core note,
+  // reference) is kept separately. Old memory_recalled events without a representation were full text.
+  const REPS = { full: 5, snippet: 4, card: 3, summary: 3, title: 2, ref_only: 1 };
+  // Handbook limits when an older boundary event does not carry them; core-note limits always come from the event.
+  const HANDBOOK = { budget: 2048, max: 8 };
+  const positive = value => Number.isInteger(value) && value > 0 ? value : 0;
   const L = () => window.BotsTeamMemoryLabels;
   const pick = (english, zh, en) => english ? en : zh;
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== undefined) el.textContent = text; return el; };
@@ -23,10 +28,10 @@
     let item = entry.items.find(row => row.id === ref.id && row.revision === ref.revision);
     if (!item) { if (entry.items.length >= MAX_ITEMS) return false; item = { id: ref.id, revision: ref.revision, representation: "" }; entry.items.push(item); }
     const before = JSON.stringify(item);
-    for (const key of ["core", "reference", "recorded", "forgotten"]) if (flags[key]) item[key] = true;
+    for (const key of ["core", "employee", "reference", "recorded", "forgotten"]) if (flags[key]) item[key] = true;
     if (flags.representation && (REPS[flags.representation] || 0) > (REPS[item.representation] || 0)) item.representation = flags.representation;
-    if (flags.overflow) item.overflow = flags.overflow;
-    if (flags.representation && item.overflow && flags.core) delete item.overflow; // a later boundary did include it
+    if (flags.overflow) { item.overflow = flags.overflow; if (flags.limits) item.limits = { ...flags.limits }; }
+    if (flags.representation && item.overflow && (flags.core || flags.employee)) { delete item.overflow; delete item.limits; } // a later boundary did include it
     return JSON.stringify(item) !== before;
   }
   // Pure ingestion of one persisted event. Returns true when the bar changed.
@@ -36,11 +41,19 @@
     let changed = false;
     const each = (rows, flags) => { for (const ref of (Array.isArray(rows) ? rows : []).slice(0, MAX_ITEMS)) if (upsert(entry, ref, typeof flags === "function" ? flags(ref) : flags)) changed = true; };
     const rep = ref => REPS[ref?.representation] ? ref.representation : "";
+    const reason = ref => ["byte_budget", "slot_limit"].includes(ref?.reason) ? ref.reason : "byte_budget";
     if (type === "memory_boundary") {
+      const handbook = { budget: positive(value.budget_bytes) || HANDBOOK.budget, max: positive(value.max_items) || HANDBOOK.max }, personal = { budget: positive(value.employee_budget_bytes), max: positive(value.employee_max_items) };
       each(value.core, ref => ({ core: true, representation: rep(ref) }));
+      each(value.employee_core, ref => ({ employee: true, representation: rep(ref) }));
       each(value.references, ref => ({ reference: true, representation: rep(ref) }));
-      each(value.overflow, ref => ({ core: true, overflow: ["byte_budget", "slot_limit"].includes(ref?.reason) ? ref.reason : "byte_budget" }));
-    } else if (type === "memory_recalled") each(Array.isArray(value) ? value : [value], { reference: true, representation: "full" });
+      each(value.overflow, ref => ({ core: true, overflow: reason(ref), limits: handbook }));
+      each(value.employee_overflow, ref => ({ employee: true, overflow: reason(ref), limits: personal }));
+    } else if (type === "memory_recalled") {
+      // Missing representation = legacy full text; an unknown new one (e.g. deferred) never claims more than a hint.
+      const recalled = ref => typeof ref?.representation === "string" && ref.representation ? rep(ref) || "ref_only" : "full";
+      each(Array.isArray(value) ? value : [value], ref => ({ reference: true, representation: recalled(ref) }));
+    }
     else if (type === "memory_recorded") each([value], { recorded: true });
     else if (type === "memory_forgotten") each([value], { forgotten: true });
     else return false;
@@ -55,10 +68,11 @@
     return out;
   }
   function counts(entry) {
-    const c = { handbook: 0, references: 0, recorded: 0, forgotten: 0, overflow: 0 };
+    const c = { handbook: 0, employee: 0, references: 0, recorded: 0, forgotten: 0, overflow: 0 };
     for (const item of entry.items) {
       if (item.overflow && !item.representation) c.overflow++;
       else if (item.core) c.handbook++;
+      else if (item.employee) c.employee++;
       else if (item.reference) c.references++;
       if (item.recorded) c.recorded++;
       if (item.forgotten) c.forgotten++;
@@ -68,11 +82,12 @@
   function summary(entry, english) {
     const c = counts(entry), provided = [], parts = [];
     if (c.handbook) provided.push(`${L()?.text("handbook", english) || "Handbook"} ${c.handbook}`);
+    if (c.employee) provided.push(`${L()?.text("employeeCore", english) || "Core notes"} ${c.employee}`);
     if (c.references) provided.push(`${pick(english, "参考", "references")} ${c.references}`);
     if (provided.length) parts.push(`${pick(english, "已提供", "Provided")} ${provided.join(pick(english, "、", ", "))}`);
     if (c.recorded) parts.push(`${pick(english, "新记住", "newly recorded")} ${c.recorded}`);
     if (c.forgotten) parts.push(`${pick(english, "已归档", "archived")} ${c.forgotten}`);
-    if (c.overflow) parts.push(`${pick(english, "未能放入手册", "not included in handbook")} ${c.overflow}`);
+    if (c.overflow) parts.push(`${pick(english, "未能放入", "not included")} ${c.overflow}`);
     return `${pick(english, "本轮记忆", "Memory this turn")} · ${parts.join(" · ")}`;
   }
 
@@ -83,9 +98,12 @@
     const state = STATES.has(row?.state) ? row.state : "unavailable";
     if (state === "restricted" || state === "unavailable") return { state };
     const out = { state, title: typeof row.title === "string" ? row.title.slice(0, 512) : "" };
-    for (const field of ["scope", "kind", "verification", "current_verification", "author_employee_id"]) if (typeof row[field] === "string") out[field] = row[field].slice(0, 128);
+    for (const field of ["scope", "kind", "verification", "current_verification", "author_employee_id", "summary_source", "pin_tier"]) if (typeof row[field] === "string") out[field] = row[field].slice(0, 128);
+    for (const field of ["summary", "effective_summary"]) if (typeof row[field] === "string") out[field] = row[field].slice(0, 512);
     if (Number.isInteger(row.current_revision)) out.current_revision = row.current_revision;
-    if (!out.title) return { state: "unavailable" };
+    // A cross-project core note in the with-conclusion tier is resolved without its title (conclusion only).
+    const conclusion = String(out.effective_summary || out.summary || "").trim();
+    if (!out.title && !(out.pin_tier === "summary" && conclusion)) return { state: "unavailable" };
     return out;
   }
   function lookup(project, task, ref) { const hit = cache.get(keyOf(project, task, ref)); return hit && (hit.error || Date.now() - hit.at <= TTL) ? hit : null; }
@@ -150,10 +168,13 @@
   const open = (item, intent = "") => window.dispatchEvent(new CustomEvent("botsteam-open-memory", { detail: { id: item.id, revision: item.revision, ...(intent ? { intent } : {}) } }));
   function roleText(item, info, english) {
     const labels = L();
-    if (item.overflow && !item.representation) return labels?.delivery("overflow", english, item.overflow) || "";
+    if (item.overflow && !item.representation) return `${labels?.text(item.employee && !item.core ? "employeeCore" : "handbook", english)} · ${labels?.delivery("overflow", english, item.overflow, item.limits) || ""}`;
     const parts = [];
-    if (item.core) parts.push(`${labels?.text("handbook", english)} · ${labels?.delivery(item.representation || "unknown", english)}`);
-    else if (item.reference) parts.push(labels?.delivery(item.representation || "unknown", english));
+    // Without a title only the conclusion was provided: never claim “title + conclusion”.
+    const shown = info && !info.title && item.representation === "summary" ? "card" : item.representation || "unknown";
+    if (item.core) parts.push(`${labels?.text("handbook", english)} · ${labels?.delivery(shown, english)}`);
+    else if (item.employee) parts.push(`${labels?.text("employeeCore", english)} · ${labels?.delivery(shown, english)}`);
+    else if (item.reference) parts.push(labels?.delivery(shown, english));
     if (item.recorded) parts.push(labels?.text("recordedNow", english));
     if (item.forgotten) parts.push(labels?.text("forgottenNow", english));
     if (info?.state === "changed" && info.current_revision) parts.push(pick(english, `当时提供 r${item.revision}，现为 r${info.current_revision}`, `Provided r${item.revision}; now r${info.current_revision}`));
@@ -196,7 +217,16 @@
       li.classList.add(`is-${info.state}`); title.textContent = L()?.text(info.state, english) || ""; meta.textContent = info.state === "restricted" ? roleText(item, null, english) : ""; return li;
     }
     li.classList.toggle("is-archived", info.state === "archived");
-    title.appendChild(node("span", "memory-bar-name", info.title));
+    if (info.title) title.appendChild(node("span", "memory-bar-name", info.title));
+    else { li.classList.add("is-conclusion-only"); title.appendChild(node("span", "memory-bar-name is-placeholder", L()?.text("conclusionOnly", english) || "")); }
+    // One line with an ellipsis; the full conclusion goes into the title attribute (never markup).
+    const summary = L()?.effectiveSummary?.(info);
+    if (summary) {
+      const line = node("div", `memory-bar-summary${summary.auto ? " is-auto" : ""}`); line.setAttribute("title", summary.text);
+      line.appendChild(node("span", "memory-bar-summary-text", summary.text));
+      if (summary.auto) line.appendChild(node("span", "memory-summary-source", L().text("autoSummary", english)));
+      li.insertBefore(line, meta);
+    }
     const badges = node("div", "memory-bar-badges"), memory = { ...info, scope: info.scope, verification: info.state === "archived" ? "stale" : info.verification };
     const author = info.author_employee_id ? ctx.employeeName?.(info.author_employee_id) || "" : "";
     for (const text of [L()?.scope(memory, english, info.scope === "employee" ? author : ""), ...(L()?.trust(memory, english) || []).map(b => b.text), L()?.kind(info.kind, english)]) if (text) badges.appendChild(node("span", "memory-badge", text));
@@ -216,7 +246,8 @@
     li.appendChild(actions);
     return li;
   }
-  const order = item => item.overflow && !item.representation ? 4 : item.core ? 0 : item.reference ? 1 : item.recorded ? 2 : 3;
+  // Handbook → core notes → references → newly recorded → archived → not included.
+  const order = item => item.overflow && !item.representation ? 5 : item.core ? 0 : item.employee ? 1 : item.reference ? 2 : item.recorded ? 3 : 4;
   // options: english, taskID, onToggle(open). Open state lives on the container.
   function render(container, entry, options = {}) {
     const english = !!options.english, task = options.taskID || "", isOpen = !!container._open;

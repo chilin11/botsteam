@@ -11,6 +11,10 @@ import (
 )
 
 func (s *Server) handleRecentConversations(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("include_status") == "1" {
+		s.handleRecentStatus(w, r)
+		return
+	}
 	list, err := s.store.RecentConversations(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read recent conversations")
@@ -25,7 +29,17 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "project_id required")
 		return
 	}
-	list, err := s.store.ListConversations(r.Context(), projectID, r.URL.Query().Get("archived") == "1")
+	archived := r.URL.Query().Get("archived") == "1"
+	if r.URL.Query().Get("include_activity") == "1" {
+		list, err := s.store.ListConversationsWithActivity(r.Context(), projectID, archived)
+		if err != nil {
+			writeError(w, 500, "could not read conversation activity")
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+		return
+	}
+	list, err := s.store.ListConversations(r.Context(), projectID, archived)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -161,6 +161,7 @@ const acpProgressPolicy = `For substantial work, give one short visible update b
 // acpSystemPrompt is appended to Antigravity's own system prompt (never
 // replacing it): the fixed policy plus this Bot's role instructions.
 func acpSystemPrompt(prompt string, emp *core.Employee) string {
+	prompt += "\n" + botNamePolicy
 	if name := strings.TrimSpace(emp.Name); name != "" {
 		prompt += "\nYour name here is " + store.BoundText(name, 120) + "."
 	}

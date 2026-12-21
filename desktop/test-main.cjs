@@ -61,6 +61,20 @@ app.whenReady().then(async () => {
       return;
     }
     if (req.url === '/redirect-api') { res.writeHead(302, { Location: baseURL + '/api/private' }); res.end(); return; }
+    // React-style value tracker: a script .value assignment is ignored, real editing input is not.
+    if (req.url === '/form') {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<!doctype html><title>Form</title>
+        <form onsubmit="event.preventDefault();window.submitted=document.getElementById('q').value"><label>Query<input id="q"></label></form>
+        <label>Secret<input type="password" value="hunter2-secret"></label><label>Agree<input type="checkbox" checked></label>
+        <label>Color<select id="color"><option value="r">Red</option><option value="b">Blue</option></select></label>
+        <div id="notes" contenteditable="true" role="textbox" aria-label="Notes">old notes</div>
+        <script>const q=document.getElementById('q'),native=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');let tracked='';
+        Object.defineProperty(q,'value',{configurable:true,get(){return native.get.call(this)},set(v){tracked=String(v);native.set.call(this,v)}});
+        window.state='';q.addEventListener('input',()=>{const v=native.get.call(q);if(v!==tracked){tracked=v;window.state=v}});
+        window.keys=[];addEventListener('keydown',e=>keys.push((e.ctrlKey?'C-':'')+e.key));</script>`);
+      return;
+    }
     res.setHeader('Content-Type', 'text/html');
     setTimeout(() => res.end(`<!doctype html><title>Fixture ${req.url}</title>
       <label>Name<input id="name"></label><button onclick="window.clicks=(window.clicks||0)+1">Increment</button>
@@ -337,6 +351,36 @@ app.whenReady().then(async () => {
   await evalPage(B, 'Array.from({length:120},(_,i)=>console.log("log",i));true');
   assert.equal((await cmd(B, 'console', { limit: 200 })).messages.length, 100);
   assert.equal((await cmd(B, 'console')).messages.length, 50);
+  await cmd(B, 'navigate', { url: fixtureURL + '/form' });
+  const fresh = async () => (snapshot = await cmd(B, 'snapshot'));
+  const uidOf = pattern => snapshot.tree.match(pattern)[1];
+  await fresh();
+  assert.doesNotMatch(snapshot.tree, /hunter2/, 'password values stay masked in snapshots');
+  assert.match(snapshot.tree, /checkbox "Agree" checked/);
+  await cmd(B, 'fill', { uid: uidOf(/- (e\d+) textbox "Query"/), snapshot_id: snapshot.snapshot_id, text: 'react ok' });
+  assert.equal(await evalPage(B, 'window.state'), 'react ok', 'fill must reach framework-tracked inputs');
+  await cmd(B, 'press', { key: 'Enter' });
+  assert.equal(await evalPage(B, 'window.submitted'), 'react ok');
+  await fresh();
+  assert.match(snapshot.tree, /textbox "Query" value="react ok" focused/);
+  await cmd(B, 'fill', { uid: uidOf(/- (e\d+) textbox "Query"/), snapshot_id: snapshot.snapshot_id, text: '' });
+  assert.equal(await evalPage(B, 'window.state'), '');
+  await fresh();
+  const color = uidOf(/- (e\d+) combobox "Color"/);
+  await assert.rejects(cmd(B, 'fill', { uid: color, snapshot_id: snapshot.snapshot_id, text: 'Green' }), /no <select> option/);
+  await cmd(B, 'fill', { uid: color, snapshot_id: snapshot.snapshot_id, text: 'Blue' });
+  assert.equal(await evalPage(B, 'document.getElementById("color").value'), 'b');
+  await fresh();
+  await assert.rejects(cmd(B, 'fill', { uid: uidOf(/- (e\d+) checkbox "Agree"/), snapshot_id: snapshot.snapshot_id, text: 'x' }), /use click/);
+  await cmd(B, 'fill', { uid: uidOf(/- (e\d+) textbox "Notes"/), snapshot_id: snapshot.snapshot_id, text: 'new notes' });
+  assert.equal(await evalPage(B, 'document.getElementById("notes").textContent'), 'new notes');
+  await fresh();
+  await assert.rejects(cmd(B, 'press', { key: 'Tab', uid: uidOf(/- (e\d+) textbox "Query"/), snapshot_id: 'old' }), /Stale snapshot/);
+  await cmd(B, 'press', { key: 'Control+k', uid: uidOf(/- (e\d+) textbox "Query"/), snapshot_id: snapshot.snapshot_id });
+  assert.equal(await evalPage(B, 'document.activeElement.id + " " + keys.at(-1)'), 'q C-k');
+  await assert.rejects(cmd(B, 'press', { key: 'Hyper+x' }), /unsupported key/);
+  await cmd(B, 'navigate', { url: fixtureURL + '/b' });
+  uid = (await fresh()).tree.match(/- (e\d+) button "Increment"/)[1];
   snapshot = await cmd(B, 'snapshot');
   await cmd(B, 'reload');
   await assert.rejects(cmd(B, 'click', { uid, snapshot_id: snapshot.snapshot_id }), /Stale snapshot/);

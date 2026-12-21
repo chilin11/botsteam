@@ -94,3 +94,18 @@ test('retargeting an accepted send preserves the newer reading intent across its
   assert.equal(f.c.state.bottom,false);assert.equal(f.el.scrollTop,600);
   f.render('other');assert.equal(f.c.state.bottom,true);assert.equal(f.el.scrollTop,1200);
 });
+test('older turns inserted above the reader keep the first visible message in place, even mid-gesture', () => {
+  const f=fixture();f.render();let y=500;
+  const message=new Target();message.parentElement=f.child;message.getBoundingClientRect=()=>({top:y-f.el.scrollTop,bottom:y-f.el.scrollTop+40,height:40});
+  f.el.querySelectorAll=()=>[message];
+  f.move(480,-520);assert.equal(f.c.state.bottom,false);assert.equal(f.c.userScrolling(),true,'the wheel gesture is still running');
+  const jump=f.jump.hidden,before=message.getBoundingClientRect().top,restore=f.c.pin();
+  f.c.begin('A');f.el.scrollHeight+=600;y+=600;f.c.end(true);
+  assert.equal(message.getBoundingClientRect().top,before+600,'without the pin the gesture would let the content jump');
+  restore();
+  assert.ok(Math.abs(message.getBoundingClientRect().top-before)<=1);assert.equal(f.c.state.bottom,false);assert.equal(f.jump.hidden,jump,'no "new messages" state change');
+  f.tick(300);assert.equal(f.c.userScrolling(),false);f.resize();assert.ok(Math.abs(message.getBoundingClientRect().top-before)<=1,'later layout keeps the pinned anchor');
+  // A follower is held by the bottom: pinning is a no-op and following continues.
+  f.c.resume();const top=f.el.scrollTop,noop=f.c.pin();noop();assert.equal(f.el.scrollTop,top);assert.equal(f.c.state.bottom,true);
+  f.c.leave();assert.equal(f.c.userScrolling(),false);
+});

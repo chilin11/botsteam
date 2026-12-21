@@ -14,6 +14,7 @@ import (
 	"botsteam/internal/engine"
 	"botsteam/internal/permissions"
 	"botsteam/internal/process"
+	"botsteam/internal/runlog"
 	"botsteam/internal/store"
 )
 
@@ -158,7 +159,13 @@ func (s *Server) ServeRuntimeCommandJob(ctx context.Context, w http.ResponseWrit
 	}
 	owner := store.CommandJobOwner{ProjectID: run.ProjectID, EmployeeID: run.EmployeeID,
 		SessionKey: engine.CommandJobSessionKey(task, project, run.EmployeeID)}
+	if target, ok := engine.PreparedExecution(run.Context); ok {
+		owner.SessionKey = managedServiceKey(target.Ref.BindingID, target.Ref.Generation) + ":" + owner.SessionKey
+	}
 	jobs := s.engine.CommandJobs()
+	logs := jobs.RunLogManager(s.services.DataDir)
+	scope := logOwner(run, task)
+	var logRun *runlog.Run
 	var result engine.CommandJobResult
 	switch req.Name {
 	case "bash":
@@ -183,6 +190,12 @@ func (s *Server) ServeRuntimeCommandJob(ctx context.Context, w http.ResponseWrit
 			writeError(w, 400, "invalid local Bash arguments")
 			return
 		}
+		// Refuse before approval: the user should not be asked to run a command
+		// whose detached part would be killed (or escape) when the call returns.
+		if guidance := engine.LocalBashDetachGuidance(args.Command); guidance != "" {
+			writeError(w, 400, guidance)
+			return
+		}
 		if !commandRootAvailable(run.Root) {
 			writeError(w, 403, "project directory changed or is unavailable")
 			return
@@ -200,11 +213,18 @@ func (s *Server) ServeRuntimeCommandJob(ctx context.Context, w http.ResponseWrit
 			writeError(w, 403, "project directory changed or is unavailable")
 			return
 		}
-		timeout := engine.CommandMaxTimeout
+		if err = s.validateRunRoot(ctx, run); err != nil {
+			writeError(w, 409, err.Error())
+			return
+		}
+		timeout := engine.CommandDefaultTimeout
 		if args.Timeout != nil {
 			timeout = time.Duration(*args.Timeout) * time.Second
 		}
-		result, err = jobs.RunBash(ctx, engine.CommandBash{Owner: owner, TaskID: run.TaskID, RunID: run.RunID,
+		if logs != nil && run.AllowsTool("read") && run.AllowsPermission("file_read") {
+			logRun = logs.Register(run.Context, scope)
+		}
+		result, err = jobs.RunBash(ctx, engine.CommandBash{LogRun: logRun, Owner: owner, TaskID: run.TaskID, RunID: run.RunID,
 			ToolCallID: req.CallID, BindingRevision: run.BindingRevision, Root: run.Root, Command: args.Command, Timeout: timeout})
 	case "task_wait", "task_stop":
 		var args commandJobArguments
@@ -230,6 +250,20 @@ func (s *Server) ServeRuntimeCommandJob(ctx context.Context, w http.ResponseWrit
 	default:
 		writeError(w, 400, "unsupported command job tool")
 		return
+	}
+	if err == nil && result.State != "running" {
+		if report, ok := modelCommandLog(logs, scope, run, result); ok {
+			result.Output, result.Truncated = report.Output, report.Truncated
+			writeJSON(w, 200, struct {
+				engine.CommandJobResult
+				LogRef     string `json:"log_ref,omitempty"`
+				TotalLines int    `json:"total_lines"`
+				Bytes      int    `json:"bytes"`
+				Complete   bool   `json:"complete"`
+				Redacted   bool   `json:"redacted"`
+			}{result, report.LogRef, report.TotalLines, report.Bytes, report.Complete, report.Redacted})
+			return
+		}
 	}
 	writeCommandJobResult(w, result, err)
 }

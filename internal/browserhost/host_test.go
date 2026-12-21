@@ -154,13 +154,18 @@ func TestBoundedQueueAndOffline(t *testing.T) {
 	}
 }
 func TestValidationBoundsAndHostErrorsRedacted(t *testing.T) {
-	for _, in := range []Input{{Action: "navigate", URL: "file:///etc/passwd"}, {Action: "navigate", URL: "https://u:secret@example.com"}, {Action: "navigate", URL: "javascript:alert(1)"}, {Action: "click", UID: "e1"}, {Action: "fill", UID: "e1", SnapshotID: "../../scope"}, {Action: "evaluate", Expression: strings.Repeat("x", 65537)}, {Action: "console", Limit: 101}, {Action: "cdp", Method: "Network.getCookies"}, {Action: "cdp", Method: "Page.bringToFront"}, {Action: "cdp", Method: "DOM.getDocument", Params: json.RawMessage(`[]`)}} {
+	for _, in := range []Input{{Action: "navigate", URL: "file:///etc/passwd"}, {Action: "navigate", URL: "https://u:secret@example.com"}, {Action: "navigate", URL: "javascript:alert(1)"}, {Action: "click", UID: "e1"}, {Action: "fill", UID: "e1", SnapshotID: "../../scope"}, {Action: "evaluate", Expression: strings.Repeat("x", 65537)}, {Action: "console", Limit: 101}, {Action: "cdp", Method: "Network.getCookies"}, {Action: "cdp", Method: "Page.bringToFront"}, {Action: "cdp", Method: "DOM.getDocument", Params: json.RawMessage(`[]`)}, {Action: "press"}, {Action: "press", Key: "Enter\n"}, {Action: "press", Key: strings.Repeat("a", 33)}, {Action: "press", Key: "Enter", UID: "e1"}, {Action: "click", UID: "e1", SnapshotID: "snapshot-1", Key: "Enter"}} {
 		if in.Validate() == nil {
 			t.Fatalf("accepted unsafe input: %s", in.Action)
 		}
 	}
 	if (Input{Action: "click", UID: "e1", SnapshotID: "snapshot-1"}).Validate() != nil {
 		t.Fatal("real UID pair rejected")
+	}
+	for _, in := range []Input{{Action: "press", Key: "Enter"}, {Action: "press", Key: "Control+k"}, {Action: "press", Key: "Tab", UID: "e2", SnapshotID: "snapshot-1"}} {
+		if err := in.Validate(); err != nil || in.Capability() != "browser_control" {
+			t.Fatalf("press %+v: %v", in, err)
+		}
 	}
 	if validateResult(Input{Action: "evaluate"}, json.RawMessage(`{"value":"`+strings.Repeat("x", 65536)+`"}`)) == nil {
 		t.Fatal("unbounded evaluate result")
@@ -224,7 +229,7 @@ func TestObservationAndControlCapabilitiesStaySeparate(t *testing.T) {
 			t.Fatal("observation grant mismatch", action)
 		}
 	}
-	for _, action := range []string{"navigate", "click", "fill", "evaluate", "cdp", "back", "forward", "reload"} {
+	for _, action := range []string{"navigate", "click", "fill", "press", "evaluate", "cdp", "back", "forward", "reload"} {
 		if (Input{Action: action}).Capability() != "browser_control" {
 			t.Fatal("control grant mismatch", action)
 		}

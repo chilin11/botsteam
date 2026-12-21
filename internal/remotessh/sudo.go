@@ -13,6 +13,7 @@ import (
 // Its random markers are never supplied by the model or exposed in tool output.
 // Passwords are sent only after sudo asks, never pre-fed into a command's stdin.
 type sudoAuth struct {
+	changed                           chan struct{}
 	mu                                sync.Mutex
 	pipe                              *os.File
 	output                            *shellOutput
@@ -32,7 +33,7 @@ func newSudoCommand(executable, helper, command string, output *shellOutput) (*e
 		return nil, nil, nil, err
 	}
 	nonce := randomID()
-	a := &sudoAuth{pipe: w, output: output, prompt: "__BOTSTEAM_SUDO_" + randomID() + "__", success: "__BOTSTEAM_EXEC_" + nonce + "__", cleanup: "__BOTSTEAM_CLEAN_" + nonce + "__"}
+	a := &sudoAuth{changed: make(chan struct{}), pipe: w, output: output, prompt: "__BOTSTEAM_SUDO_" + randomID() + "__", success: "__BOTSTEAM_EXEC_" + nonce + "__", cleanup: "__BOTSTEAM_CLEAN_" + nonce + "__"}
 	// -k with a command ignores and does not update sudo's timestamp cache.
 	// The elevated helper owns the root command group and requires START after
 	// authentication. Its lifetime pipe is never inherited by the root command.
@@ -59,6 +60,10 @@ func (a *sudoAuth) Write(p []byte) (int, error) {
 		if index >= 0 {
 			_, _ = a.output.Write([]byte(a.pending[:index]))
 			a.pending = a.pending[index+len(found):]
+			if a.changed != nil {
+				close(a.changed)
+				a.changed = make(chan struct{})
+			}
 			switch found {
 			case a.prompt:
 				a.prompts++

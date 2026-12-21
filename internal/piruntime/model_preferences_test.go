@@ -120,3 +120,21 @@ func TestBundledPiUsesPublishedAutomaticCapacityAndPreservesOverrides(t *testing
 		t.Fatal("source models.json modified")
 	}
 }
+
+func TestThinkingPreferenceOrder(t *testing.T) {
+	for _, tc := range []struct {
+		levels                     []string
+		requested, preferred, want string
+	}{
+		{[]string{"off", "high", "medium"}, "off", "medium", "off"},
+		{[]string{"low", "high", "medium"}, "off", "high", "high"},
+		{[]string{"low", "medium"}, "max", "off", "medium"},
+		{[]string{"off", "low", "high"}, "", "", "low"},
+		{[]string{"off"}, "high", "high", "off"},
+	} {
+		m := piruntime.ModelInfo{SupportedThinkingLevels: tc.levels, DefaultThinkingLevel: tc.preferred}
+		if got := m.ResolveThinking(tc.requested); got != tc.want {
+			t.Fatalf("%+v: %q", tc, got)
+		}
+	}
+}

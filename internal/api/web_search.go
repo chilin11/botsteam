@@ -21,6 +21,10 @@ import (
 const (
 	duckSearchURL = "https://html.duckduckgo.com/html/"
 	maxSearchHTML = 512 << 10
+	// DuckDuckGo answers GET requests and non-browser user agents with a 202
+	// anomaly (bot-check) page; the HTML endpoint's own form POST with a
+	// browser-style agent returns ordinary results.
+	duckSearchUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
 
 var (
@@ -98,13 +102,14 @@ func (s *Server) serveWebSearch(ctx context.Context, w http.ResponseWriter, run 
 }
 
 func duckSearch(ctx context.Context, client *http.Client, query string, limit int) ([]webSearchResult, error) {
-	endpoint := duckSearchURL + "?" + url.Values{"q": {query}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	form := url.Values{"q": {query}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, duckSearchURL, strings.NewReader(form))
 	if err != nil {
 		return nil, errSearchFailed
 	}
-	req.Header.Set("User-Agent", "BotsTeam-WebSearch/1.0")
+	req.Header.Set("User-Agent", duckSearchUA)
 	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, errSearchFailed // do not echo the query embedded in *url.Error

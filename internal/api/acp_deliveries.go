@@ -36,18 +36,7 @@ func (s *Server) prepareACPTeamTools(ctx context.Context, task *core.Task, proje
 		if !sshmcp.MemberTool(name) || !run.AllowsTool(name) || (ready != nil && !ready()) || !s.engine.ACPMemberRunActive(taskID, runID) {
 			return nil, errors.New("inactive or unauthorized BotsTeam tool call")
 		}
-		var args map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &args); err != nil || args == nil {
-			return nil, errors.New("invalid BotsTeam tool arguments")
-		}
-		switch name {
-		case sshmcp.DeliveryTool:
-			// The member transport never exposes the broad task_result view.
-			args["reply_only"] = json.RawMessage("true")
-		case "memory_search":
-			args["allow_deferred"] = json.RawMessage("true") // same host-set paging capability as control.ts
-		}
-		encoded, err := json.Marshal(args)
+		encoded, err := acpKnowledgeArgs(name, raw, true)
 		if err != nil {
 			return nil, err
 		}

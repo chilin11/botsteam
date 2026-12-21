@@ -43,8 +43,10 @@
       });
       el("cfg-fallback-model").addEventListener("change", () => {
         if (!this.fallbackFastCapability().supported) this.fallbackFast = false;
-        this.renderFallbackFast();
+        this.fallbackThinking = this.fallbackThinkingFor(this.fallbackPair());
+        this.renderFallbackFast(); this.renderFallbackThinking();
       });
+      el("cfg-fallback-thinking").addEventListener("change", () => { this.fallbackThinking = el("cfg-fallback-thinking").value; });
       el("role-model-search").addEventListener("input", () => this.renderModelPicker());
       for (const event of ["input", "change"]) el("pane-bots").addEventListener(event, () => this.draftChanged());
       const updateAvatar = () => this.o.avatar(el("avatar-preview"), { role: this.currentRole() }, 52);
@@ -81,6 +83,8 @@
         dispatch_focus: el("cfg-dispatch-focus").value,
         fallback_provider_id: this.fallbackPair()?.provider_id || "", fallback_model_id: this.fallbackPair()?.model_id || "",
         fallback_fast_mode: !!this.fallbackPair() && !!this.fallbackFast,
+        // Only sent to computers that report the field; "" is the fallback model's own default.
+        ...(this.fallbackThinkingSupported ? { fallback_thinking_level: this.fallbackPair() ? this.fallbackThinking || "" : "" } : {}),
         auto_compact: el("cfg-auto-compact").checked, compact_threshold: parseInt(el("cfg-compact-threshold").value, 10) || 75,
         tool_capabilities: this.capabilities()
       };
@@ -272,6 +276,34 @@
       select.value = selected === primary ? "" : selected;
       if (select.selectedIndex === -1) select.value = "";
       this.renderFallbackFast();
+      this.renderFallbackThinking();
+    }
+    fallbackModel(pair = this.fallbackPair()) { return pair ? this.o.resolveModel(pair.provider_id, pair.model_id) : undefined; }
+    // Back on the saved fallback model: its saved level ("" included). Another model: that model's OWN default,
+    // never the primary model's level. An unlisted model leaves the default to the computer.
+    fallbackThinkingFor(pair) {
+      if (!pair) return "";
+      if (this.savedFallback && this.fallbackValue(pair.provider_id, pair.model_id) === this.savedFallback.value) return this.savedFallback.thinking;
+      const model = this.fallbackModel(pair);
+      return model ? this.defaultThinking(model) : "";
+    }
+    renderFallbackThinking() {
+      const select = el("cfg-fallback-thinking"), pair = this.fallbackPair(), capabilities = window.BotsTeamModelCapabilities, english = this.o.language() === "en";
+      select.hidden = !this.fallbackThinkingSupported || !pair;
+      select.replaceChildren();
+      if (select.hidden) return;
+      const option = (value, text, disabled = false) => { const node = document.createElement("option"); node.value = value; node.textContent = text; node.disabled = disabled; return node; };
+      const label = level => capabilities ? capabilities.label(level, english) : level;
+      const model = this.fallbackModel(pair), supported = this.thinkingLevels(model), current = this.fallbackThinking || "";
+      const atSaved = this.savedFallback?.thinking === "" && this.fallbackValue(pair.provider_id, pair.model_id) === this.savedFallback.value;
+      // A saved "" (older records) stays selectable as itself, showing which level it resolves to.
+      if (current === "" || atSaved) {
+        const level = model ? label(this.defaultThinking(model, supported)) : "";
+        select.appendChild(option("", level ? this.text(`模型默认（${level}）`, `Model default (${level})`) : this.text("模型默认", "Model default")));
+      }
+      for (const level of supported) select.appendChild(option(level, label(level)));
+      if (current && !supported.includes(current)) select.appendChild(option(current, `${label(current)} · ${this.text("不在此模型支持列表中", "not supported by this model")}`, true));
+      select.value = current;
     }
     fallbackFastCapability() {
       const pair = this.fallbackPair(), fast = this.o.botFast?.();
@@ -344,6 +376,10 @@
       this.showInstructions(role);
       el("cfg-dispatch-focus").value = role.dispatch_focus ?? "";
       this.fallbackFast = !!role.fallback_fast_mode;
+      // Older computers omit fallback_thinking_level; the field is always a string when supported.
+      this.fallbackThinkingSupported = typeof role.fallback_thinking_level === "string" || this.o.employees().some(employee => typeof employee.fallback_thinking_level === "string");
+      this.fallbackThinking = typeof role.fallback_thinking_level === "string" ? role.fallback_thinking_level : "";
+      this.savedFallback = { value: this.fallbackValue(role.fallback_provider_id, role.fallback_model_id), thinking: this.fallbackThinking };
       this.renderFallback(this.fallbackValue(role.fallback_provider_id, role.fallback_model_id));
       this.updateFocusBytes();
       this.renderCapabilities(role.tool_capabilities);
@@ -423,6 +459,10 @@
       return all;
     }
     selectedModel() { return this.o.resolveModel(el("cfg-provider").value, el("cfg-model").value.trim()); }
+    // Same order as the server: a supported model default, medium, the first level that is not off, then off.
+    defaultThinking(model, supported = this.thinkingLevels(model)) {
+      return [model?.botsteam?.thinkingLevel, model?.defaultThinkingLevel, "medium"].find(level => level && supported.includes(level)) || supported.find(level => level !== "off") || "off";
+    }
     thinkingLevels(model) {
       if (model?.supportedThinkingLevels) return model.supportedThinkingLevels;
       if (model && window.BotsTeamModelCapabilities) return window.BotsTeamModelCapabilities.supported(model);
@@ -481,8 +521,11 @@
         // Choosing (or changing) a model enables the Bot; clearing it turns it off.
         el("cfg-enabled").checked = this.draftHasModel();
         this.syncEnabledControl();
-        level = window.BotsTeamModelCapabilities?.geminiSelection(el("cfg-model").value, this.thinkingLevels(this.selectedModel()));
+        const model = this.selectedModel(), supported = this.thinkingLevels(model);
+        level = window.BotsTeamModelCapabilities?.geminiSelection(el("cfg-model").value, supported);
         this.needsThinkingChoice = level === "";
+        // A new model never keeps a level it does not support: it starts at its own default (as on Android).
+        if (level === undefined && model && !supported.includes(el("cfg-thinking").value)) level = this.defaultThinking(model, supported);
       }
       this.refreshModels(level); this.draftChanged();
     }
@@ -554,11 +597,11 @@
       // (e.g. null = inherited tools) or overwrite unrelated settings from an old draft.
       const payload = Object.fromEntries(Object.entries(form).filter(([key, val]) => JSON.stringify(val) !== JSON.stringify(original[key])));
       const modelChanged = "provider_id" in payload || "model_id" in payload;
-      const geminiChanged = modelChanged && window.BotsTeamModelCapabilities?.geminiSelection(form.model_id, []) !== undefined;
-      if (geminiChanged) payload.thinking_level = form.thinking_level;
-      if (modelChanged) payload.enabled = form.enabled; // keep an unconfigured, unchecked Bot off when adding a model
-      const fallbackChanged = ["fallback_provider_id", "fallback_model_id", "fallback_fast_mode"].some(key => key in payload);
-      if (fallbackChanged) Object.assign(payload, { fallback_provider_id: form.fallback_provider_id, fallback_model_id: form.fallback_model_id, fallback_fast_mode: form.fallback_fast_mode && this.fallbackFastCapability().supported });
+      // The level always rides with a model change, so the computer never keeps one the new model rejects.
+      if (modelChanged) { payload.thinking_level = form.thinking_level; payload.enabled = form.enabled; } // keep an unconfigured, unchecked Bot off when adding a model
+      const fallbackChanged = ["fallback_provider_id", "fallback_model_id", "fallback_fast_mode", "fallback_thinking_level"].some(key => key in payload);
+      if (fallbackChanged) Object.assign(payload, { fallback_provider_id: form.fallback_provider_id, fallback_model_id: form.fallback_model_id, fallback_fast_mode: form.fallback_fast_mode && this.fallbackFastCapability().supported },
+        "fallback_thinking_level" in form ? { fallback_thinking_level: form.fallback_thinking_level } : {});
       if (!form.name.trim()) { this.feedback("请填写显示名。", "Enter a display name."); return; }
       if ("role" in payload && !form.role.trim()) { this.feedback("请输入自定义职责名称，或选择预设职责。", "Enter a custom responsibility or choose a preset."); el("cfg-role").focus(); return; }
       if ("dispatch_focus" in payload && this.updateFocusBytes() > FOCUS_MAX_BYTES) {
@@ -566,10 +609,16 @@
         el("cfg-dispatch-focus").focus(); return;
       }
       if (form.enabled && (modelChanged || payload.enabled) && !window.BotsTeamTargets.hasModel(form)) { this.feedback("请先配置服务商和模型，再启用成员。也可停用后保存。", "Choose a provider and model to enable this member, or save it disabled."); return; }
-      const model = this.selectedModel();
-      if ((geminiChanged || form.enabled && (modelChanged || payload.enabled || "thinking_level" in payload)) && model && !this.thinkingLevels(model).includes(form.thinking_level)) {
+      // Checked whether or not the Bot is enabled: enabling it later must not start with an unsupported level.
+      const model = this.selectedModel(), checkThinking = modelChanged || payload.enabled || "thinking_level" in payload;
+      if (checkThinking && (model ? !this.thinkingLevels(model).includes(form.thinking_level) : !form.thinking_level && window.BotsTeamTargets.hasModel(form))) {
         this.feedback("请选择此模型支持的思考等级，或先在服务商中配置模型能力。", "Choose a thinking level supported by this model, or update the model's capabilities first.");
         return;
+      }
+      const fallbackModel = this.fallbackModel();
+      if ("fallback_thinking_level" in payload && payload.fallback_thinking_level && fallbackModel && !this.thinkingLevels(fallbackModel).includes(payload.fallback_thinking_level)) {
+        this.feedback("请选择备用模型支持的思考等级。", "Choose a thinking level supported by the fallback model.");
+        el("cfg-fallback-thinking").focus(); return;
       }
       this.setBusy(true);
       this.feedback("正在保存…", "Saving…");
@@ -578,7 +627,8 @@
         const response = await this.o.api(targetID ? `/api/employees/${encodeURIComponent(targetID)}` : "/api/employees", { method: "POST", body: payload });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        if (fallbackChanged && ((data.fallback_provider_id ?? "") !== payload.fallback_provider_id || (data.fallback_model_id ?? "") !== payload.fallback_model_id || !!data.fallback_fast_mode !== payload.fallback_fast_mode)) throw new Error(this.text("备用模型未获确认，请刷新核对。", "Fallback model not confirmed. Refresh to check."));
+        if (fallbackChanged && ((data.fallback_provider_id ?? "") !== payload.fallback_provider_id || (data.fallback_model_id ?? "") !== payload.fallback_model_id || !!data.fallback_fast_mode !== payload.fallback_fast_mode
+          || "fallback_thinking_level" in payload && data.fallback_thinking_level !== payload.fallback_thinking_level)) throw new Error(this.text("备用模型未获确认，请刷新核对。", "Fallback model not confirmed. Refresh to check."));
         this.editingID = targetID || data.id;
         // Missing copy in the POST view invalidates any old preset metadata in the cached roster.
         const role = { ...payload, ...data, id: this.editingID, preset_copy: data.preset_copy }, employees = this.o.employees();

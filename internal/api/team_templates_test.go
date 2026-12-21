@@ -21,6 +21,14 @@ func TestTeamTemplateRoutes(t *testing.T) {
 	defer db.Close()
 	s := &Server{store: db, mux: http.NewServeMux()}
 	s.registerTeamTemplateRoutes()
+	leader, err := db.GetEmployee(t.Context(), "bot_leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leader.ProviderID, leader.ModelID, leader.ThinkingLevel = "antigravity-acp", "test", "high"
+	if err = db.UpsertEmployee(t.Context(), leader); err != nil {
+		t.Fatal(err)
+	}
 	call := func(path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		s.mux.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(body)))
@@ -36,7 +44,7 @@ func TestTeamTemplateRoutes(t *testing.T) {
 		Template store.TeamTemplate         `json:"template"`
 		Defaults store.TeamTemplateDefaults `json:"defaults"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil || len(preview.Template.Roles) != 1 {
+	if err := json.Unmarshal(w.Body.Bytes(), &preview); err != nil || len(preview.Template.Roles) != 1 || preview.Defaults.ThinkingLevel != "off" {
 		t.Fatalf("preview body: %v %s", err, w.Body.String())
 	}
 	after, _ := db.ListEmployees(context.Background())
@@ -68,6 +76,10 @@ func TestTeamTemplateRoutes(t *testing.T) {
 		if w := call("/api/team-templates/"+endpoint, raw); w.Code != 409 {
 			t.Fatalf("expected conflict: %d %s", w.Code, w.Body.String())
 		}
+	}
+	created, err := db.GetEmployee(t.Context(), result.IDs[0])
+	if err != nil || created.ThinkingLevel != "off" {
+		t.Fatal(created, err)
 	}
 	after, _ = db.ListEmployees(context.Background())
 	if len(after) != len(before)+1 {

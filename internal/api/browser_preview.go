@@ -10,6 +10,7 @@ import (
 
 	"botsteam/internal/browserhost"
 	"botsteam/internal/core"
+	"botsteam/internal/engine"
 	"botsteam/internal/permissions"
 	"botsteam/internal/store"
 )
@@ -64,7 +65,14 @@ func (s *Server) executeBrowserPreview(ctx context.Context, run permissions.Run,
 	}
 	// This is the sole server-created exception to the app-origin block. The URL
 	// authorizes only sandboxed /preview/ assets, never cookies, IPC or app APIs.
-	inputURL := "http://" + appHost + s.previewURL(run.ProjectID, input.Path)
+	link := s.previewURL(run.ProjectID, input.Path)
+	if target, ok := engine.PreparedExecution(run.Context); ok {
+		if err := s.validateRunRoot(ctx, run); err != nil {
+			return nil, browserFail(403, err.Error())
+		}
+		link = s.previewCapability(target, input.Path, run.RunID)
+	}
+	inputURL := "http://" + appHost + link
 	if _, err = s.services.Browser.Execute(ctx, scope, browserhost.Input{Action: "navigate", URL: inputURL}); err != nil {
 		return nil, browserFail(502, "Browser local preview did not confirm navigation")
 	}

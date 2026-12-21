@@ -195,9 +195,11 @@
     if (entry.kind === "credential_pending") return !!await o.openCredential?.(entry.source_id);
     if (entry.kind === "loop_waiting") return !!o.openLoops?.();
     await o.refreshActions?.();
-    const selector = `[data-request-id="${globalThis.CSS?.escape ? CSS.escape(entry.source_id) : entry.source_id.replace(/["\\]/g, "")}"]`;
+    const id = globalThis.CSS?.escape ? CSS.escape(entry.source_id) : entry.source_id.replace(/["\\]/g, ""), selector = `[data-request-id="${id}"]`;
+    // A plan waiting for confirmation (「先出方案」) is answered in its team block, not in a new pending area.
+    const draft = entry.kind === "question_pending" && /^draft_/.test(entry.source_id) ? `, #chat-timeline [data-plan-draft-id="${id}"]` : "";
     for (let i = 0; i < 30; i++) {
-      const target = document.querySelector(`#approval-inbox ${selector}, #question-stack ${selector}`);
+      const target = document.querySelector(`#approval-inbox ${selector}, #question-stack ${selector}${draft}`);
       if (target) { target.scrollIntoView?.({ block: "nearest" }); target.classList.add("is-located"); setTimeout(() => target.classList.remove("is-located"), 1800); return true; }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -289,5 +291,15 @@
     return sync;
   }
 
-  window.BotsTeamNotifications = Object.freeze({ init, renderSettings: root => { if (o) renderSettings(root); }, words: WORDS, sync: () => sync });
+  // Sidebar Recent "needs you" rows reuse the inbox path: verify, open the chat, locate the card.
+  async function openPending(id) {
+    if (!o || !sync || typeof id !== "string" || !id) return false;
+    if (!sync.record?.pending.some(item => item.id === id)) await sync.poll();
+    const entry = sync.record?.pending.find(item => item.id === id);
+    if (!entry) return false;
+    await open(entry);
+    return true;
+  }
+
+  window.BotsTeamNotifications = Object.freeze({ init, renderSettings: root => { if (o) renderSettings(root); }, words: WORDS, sync: () => sync, openPending });
 })();

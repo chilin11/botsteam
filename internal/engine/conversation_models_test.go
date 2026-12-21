@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -84,5 +85,56 @@ func TestConversationModelExecutionUsesTaskSnapshotNotLatestOverride(t *testing.
 	resolved, err = e.resolveTaskEmployeeModel(ctx, p, leader, task)
 	if err != nil || resolved.ModelID != selected.ModelID {
 		t.Fatalf("reset changed old task snapshot: %+v %v", resolved, err)
+	}
+}
+
+func TestConversationModelFreezesFastAndRechecksThinking(t *testing.T) {
+	ctx := t.Context()
+	e, s := offlineEngine(t, nil)
+	if err := os.MkdirAll(e.opts.AgentDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.opts.AgentDir, "models.json"), []byte(`{"providers":{"a":{"api":"openai-responses","models":[{"id":"gpt-test","reasoning":true,"thinkingLevelMap":{"off":null,"high":null}}]},"b":{"api":"openai-responses","models":[{"id":"gpt-test","reasoning":false}]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.GetProject(ctx, "proj_botsteam")
+	emp, _ := s.GetEmployee(ctx, p.LeaderEmployeeID)
+	emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.FastMode = "a", "gpt-test", "high", true
+	if err := s.UpsertEmployee(ctx, emp); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := e.ResolveEmployeeModel(ctx, p, emp)
+	if err != nil || resolved.ThinkingLevel != "medium" {
+		t.Fatal(resolved, err)
+	}
+	for _, tc := range []struct {
+		provider string
+		fast     *bool
+		want     bool
+		thinking string
+	}{{"a", nil, true, "medium"}, {"a", new(false), false, "medium"}, {"b", nil, false, "off"}, {"b", new(true), true, "off"}} {
+		c, err := s.CreateConversation(ctx, p.ID, "scope")
+		if err != nil {
+			t.Fatal(err)
+		}
+		selection := core.ModelSelection{ProviderID: tc.provider, ModelID: emp.ModelID, ThinkingLevel: "high", FastMode: tc.fast}
+		if _, err = s.UpdateConversationModel(ctx, c.ID, p.ID, emp.ID, 0, &selection); err != nil {
+			t.Fatal(err)
+		}
+		task := &core.Task{ID: core.NewID("task"), ProjectID: p.ID, ConversationID: c.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeLeader, Title: "snapshot"}
+		if err = s.CreateTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+		later := *emp
+		later.FastMode = !tc.want
+		later.ProviderID = tc.provider
+		got, err := e.resolveTaskEmployeeModel(ctx, p, &later, task)
+		if err != nil || got.FastMode != tc.want || got.ThinkingLevel != tc.thinking {
+			t.Fatalf("%+v: %+v %v", tc, got, err)
+		}
+		idle, err := e.resolveConversationEmployeeModel(ctx, p, emp, c.ID)
+		if err != nil || idle.FastMode != tc.want || idle.ThinkingLevel != tc.thinking {
+			t.Fatalf("idle %+v: %+v %v", tc, idle, err)
+		}
 	}
 }

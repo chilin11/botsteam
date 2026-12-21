@@ -57,7 +57,7 @@ func TestModelFallbackPiHelper(t *testing.T) {
 		case "set_thinking_level":
 			thinking, _ = req["level"].(string)
 		case "get_available_thinking_levels":
-			data = map[string]any{"levels": []string{"off", "high"}}
+			data = map[string]any{"levels": []string{"off", "low", "medium", "high"}}
 		case "get_state":
 			data = map[string]any{"model": model, "thinkingLevel": thinking, "autoCompactionEnabled": autoCompact}
 		case "prompt":
@@ -74,6 +74,13 @@ func TestModelFallbackPiHelper(t *testing.T) {
 		id, _ := model["id"].(string)
 		trace(map[string]any{"model": id, "thinking": thinking, "fast": os.Getenv("BOTSTEAM_FAST_MODE"), "prompt": req["message"]})
 		prompts++
+		if replies := os.Getenv("BOTSTEAM_TEST_PERSIST_REPLIES"); replies != "" {
+			steps := strings.Split(replies, "|")
+			text := steps[min(prompts, len(steps))-1]
+			send(map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": text}}}}})
+			send(map[string]any{"type": "agent_settled"})
+			continue
+		}
 		if os.Getenv("BOTSTEAM_TEST_LOOP_CONTINUE") == "1" && prompts == 1 && id == os.Getenv("BOTSTEAM_FALLBACK_FAIL") {
 			send(map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": "stop", "content": []any{map[string]any{"type": "text", "text": "LOOP_STATUS: CONTINUE"}}}}})
 			send(map[string]any{"type": "agent_settled"})
@@ -111,7 +118,7 @@ func fallbackFixture(t *testing.T, fail, providerError string) (*Engine, *store.
 	if err := os.MkdirAll(e.opts.AgentDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	models := `{"providers":{"offline":{"api":"openai-responses","baseUrl":"http://127.0.0.1:1","models":[{"id":"offline-model"},{"id":"gpt-backup"}]}}}`
+	models := `{"providers":{"offline":{"api":"openai-responses","baseUrl":"http://127.0.0.1:1","models":[{"id":"offline-model","reasoning":true},{"id":"gpt-backup","reasoning":true}]}}}`
 	if err := os.WriteFile(filepath.Join(e.opts.AgentDir, "models.json"), []byte(models), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -203,8 +210,8 @@ func TestModelFallbackContinuesSameTaskOnceOnSameBot(t *testing.T) {
 	if len(got) != 2 || got[0].Model != "offline-model" || got[1].Model != "gpt-backup" {
 		t.Fatalf("model sequence: %+v", got)
 	}
-	// Same Bot settings: thinking level carried (Pi read back), Fast only from fallback_fast_mode.
-	if got[0].Fast != "" || got[1].Fast != "priority" || got[1].Thinking != "high" {
+	// The backup uses its own default even when it also supports the primary level.
+	if got[0].Fast != "" || got[1].Fast != "priority" || got[0].Thinking != "high" || got[1].Thinking != "medium" {
 		t.Fatalf("fallback settings: %+v", got)
 	}
 	if !strings.Contains(got[1].Prompt, "Model fallback: the previous attempt of this same task on offline/offline-model failed (rate_limit)") || !strings.Contains(got[1].Prompt, "inspect the current state before continuing") {
@@ -220,7 +227,11 @@ func TestModelFallbackContinuesSameTaskOnceOnSameBot(t *testing.T) {
 }
 
 func TestModelFallbackNeverChains(t *testing.T) {
-	e, s, _, runs := fallbackFixture(t, "*", `503 {"type":"error","error":{"type":"overloaded_error"}}`)
+	e, s, emp, runs := fallbackFixture(t, "*", `503 {"type":"error","error":{"type":"overloaded_error"}}`)
+	emp.FallbackThinkingLevel = "low"
+	if err := s.UpsertEmployee(t.Context(), emp); err != nil {
+		t.Fatal(err)
+	}
 	task, err := e.SubmitTask(context.Background(), SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "fallback task", Mode: core.ModeDirect})
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +240,7 @@ func TestModelFallbackNeverChains(t *testing.T) {
 		t.Fatalf("second failure must end the task: %+v", result)
 	}
 	switched, _, runIDs := fallbackEvents(t, s, task.ID)
-	if len(switched) != 1 || len(runIDs) != 2 || len(runs()) != 2 || switched[0].Code != "unavailable" {
+	if len(switched) != 1 || len(runIDs) != 2 || len(runs()) != 2 || runs()[1].Thinking != "low" || switched[0].Code != "unavailable" {
 		t.Fatalf("chained: %+v runs=%v", switched, runIDs)
 	}
 }

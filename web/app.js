@@ -11,13 +11,17 @@
   let availableModels = [];
   let fileEditor = null;
   const taskSnapshot = new window.BotsTeamProjectHistory.Snapshot();
-  let taskLoadFailureProject = "";
+  // Bounded history: one window of whole root turns per chat scope (task-window.js). Without
+  // the module the project-wide snapshot below is read exactly as before.
+  const TaskWindow = window.BotsTeamTaskWindow || null, taskWindows = TaskWindow ? new TaskWindow.Store() : null, taskSnapshots = new Map(), windowBanners = new Map();
+  let taskLoadFailureProject = "", historySearch = null;
   let knowledgeManager = null;
   let taskStreams = {};
   let activeTaskIDs = new Set();
   let taskCards = {}; // taskID -> DOM element references
   let streamState = "connecting", statusActiveRuns = 0, statusReachable = true;
-  let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null;
+  let sessionWorkspace = null; // 会话级独立工作区 (phase 2); absent → the original shared paths
+  let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null, turnEvidenceUI = null, turnReviewUI = null, turnRestoreUI = null, memberSteer = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
   let credentialInbox = null;
   let longConversation = null, conversationExport = null, questionDialog = null, permissionSnapshot = [];
@@ -30,7 +34,7 @@
   let configuredProviders = [];
   let settingsManager = null, roles = null;
   let projectManager = null;
-  let fileListSequence = 0;
+  let fileListSequence = 0, fileListLoading = 0; // loading: the sequence still being read, 0 when settled
   let dispatchBusy = false;
   const composerDrafts = window.BotsTeamChatState ? new window.BotsTeamChatState.Drafts(localStorage) : new Map();
   const composerHistory = window.BotsTeamChatState?.InputHistory ? new window.BotsTeamChatState.InputHistory(localStorage) : null;
@@ -44,13 +48,31 @@
   const activityProjection = typeof window !== "undefined" && window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null;
   const conversationUI = typeof window !== "undefined" && window.BotsTeamConversationUI ? new window.BotsTeamConversationUI() : null;
   let teamBlockUI = null;
+  // 「先出方案」: the panel UI, E5 phase timings, and the composer switch per conversation draft (default off, not persisted).
+  let planFirstUI = null, phaseTimingsUI = null; const planFirstOn = new Map();
   let presenceTimer = null;
-  const approvalCards = new Map(), resolvingPermissions = new Set();
+  const approvalCards = new Map(), resolvingPermissions = new Set(), approvalClock = typeof window !== "undefined" && window.BotsTeamPrompts ? new window.BotsTeamPrompts.ClockSkew() : null;
+  let approvalTicker = null;
   // task_id -> label of its pending permission, shown in that member's team-block row.
   let pendingCapabilities = new Map();
   let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0, fileListSignature = "", timelineRendering = false, startupProviderLoad = 0, loadedTaskIndex = {tasks:null, length:0, ids:new Map()};
   const messageNodes = new Map(), messageRefs = new Map(), interruptingTasks = new Set(), interruptingBots = new Set();
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
+  // Rendered conversations kept for instant revisits; older ones are rebuilt from task/stream data.
+  const TIMELINE_RETAIN = 3, timelineMembers = new Map();
+  function retainTimeline(key, entries, tasks) {
+    const keys = new Set(entries.map(entry => entry.id));
+    for (const [id, node] of messageNodes) if (node?.isConnected) keys.add(id);
+    for (const [id, ref] of messageRefs) if (ref?.card?.isConnected) keys.add(id);
+    timelineMembers.delete(key); timelineMembers.set(key, {keys, tasks: new Set(tasks.map(task => task.id))});
+    if (timelineMembers.size <= TIMELINE_RETAIN) return;
+    while (timelineMembers.size > TIMELINE_RETAIN) timelineMembers.delete(timelineMembers.keys().next().value);
+    const keepKeys = new Set(), keepTasks = new Set();
+    for (const member of timelineMembers.values()) { member.keys.forEach(id => keepKeys.add(id)); member.tasks.forEach(id => keepTasks.add(id)); }
+    for (const id of [...messageNodes.keys()]) if (!keepKeys.has(id)) messageNodes.delete(id);
+    for (const id of [...messageRefs.keys()]) if (!keepKeys.has(id)) messageRefs.delete(id);
+    for (const id of Object.keys(taskCards)) if (!keepTasks.has(id) && !taskCards[id]?.card?.isConnected) delete taskCards[id];
+  }
   let permissionsManager = null;
   let mcpManager = null;
   let composerControls = null, mainContext = null, botFastManager = null;
@@ -131,6 +153,7 @@
       if (settingsManager.tab === "permissions") permissionsManager?.localize();
     }
     workbench?.localize();
+    historySearch?.localize?.();
     loopsManager?.localize();
     window.BotsTeamChoices?.refreshAll(); composerControls?.refresh();
     if (lastLoadedTasks.length) filterAndRenderTimeline();
@@ -252,7 +275,7 @@
     notice.setAttribute("role", error ? "alert" : "status"); return noticeVersion;
   }
 
-  const workspaceMissing = window.BotsTeamWorkspaceMissing?.create({ project: () => currentProject, directoryless: () => isDirectoryless(), english: () => currentLang === "en", notice: showNotice, refresh: missing => { composerControls?.refresh(); if (!missing) permissionsManager?.load(); }, api: apiFetch, busy: () => lastLoadedTasks.some(task => ["pending", "running"].includes(task.status)), recheck: () => loadFiles(), reload: async id => { await loadProjects(); const pid = id || currentProject?.id; if (switchProject(pid, pid === currentProject?.id ? currentView : {type:"project", id:pid})) { workspaceMissing?.sync(); loadFiles(); permissionsManager?.load(); } } });
+  const workspaceMissing = window.BotsTeamWorkspaceMissing?.create({ project: () => currentProject, directoryless: () => isDirectoryless(), english: () => currentLang === "en", notice: showNotice, refresh: missing => { composerControls?.refresh(); if (!missing) permissionsManager?.load(); }, api: apiFetch, busy: () => lastLoadedTasks.some(task => ["pending", "running"].includes(task.status)) || !!conversationsUI?.list?.some(item => item.running_count > 0), recheck: () => loadFiles(), reload: async id => { await loadProjects(); const pid = id || currentProject?.id; if (switchProject(pid, pid === currentProject?.id ? currentView : {type:"project", id:pid})) { workspaceMissing?.sync(); loadFiles(); permissionsManager?.load(); } } });
   function isDirectoryless(project = currentProject) { return !!project?.id?.startsWith("direct_") && !window.BotsTeamWorkspace.root(project); }
 
   function historyMutationBusy() {
@@ -260,7 +283,14 @@
   }
 
   function isLoopConversation() { return currentView.type === "project" && !!conversationsUI?.loopConversations?.has(currentConversationId); }
+  function planFirstState() {
+    const P = window.BotsTeamPlanFirst;
+    if (!P || currentView.type !== "project" || !currentProject) return {visible:false, reason:""};
+    const leader = teamEmployee(), effective = leader ? conversationsUI?.modelEmployee?.(leader) || leader : null;
+    return P.availability({team: conversationTarget() === "team" && dispatchAvailable("team"), loop: isLoopConversation(), directoryless: isDirectoryless(), running: activeTaskIDs.size > 0, leader: effective, attachments: !!chatAttachments?.has()});
+  }
   function updateWorkspaceUI() {
+    sessionWorkspace?.sync();
     const hasProject = !!currentProject;
     questionInbox?.render(); conversationExport?.sync();
     const hasWorkspace = hasProject && !isDirectoryless();
@@ -518,6 +548,7 @@
     const state = timelineLoad;
     if (!state || state.projectID !== projectID) return;
     state.conversations = true; state.listError = false; startSSE(false); state.finish(); filterAndRenderTimeline();
+    if (waitsForConversation()) loadTasks();
   }
   function timelineConversationsFailed(projectID) {
     const state = timelineLoad;
@@ -528,6 +559,8 @@
     if (state.conversations) return null;
     return conversationsUI.load("", {adoptDraft:true});
   }
+  // Bounded history reads a project chat only once the list has chosen which chat it is.
+  function waitsForConversation(view = currentView, project = currentProject) { return !!taskWindows && view.type === "project" && !!conversationsUI && !isDirectoryless(project); }
   function retryTimelineLoad() {
     const state = timelineLoad;
     if (!state || !["error", "slow"].includes(state.status)) return;
@@ -558,10 +591,13 @@
   }
 
   function conversationRemoved(id, projectID) {
-    composerDrafts.delete(draftKey(projectID, {type:"project"}, id)); composerDrafts.flush?.();
+    const removedKey = draftKey(projectID, {type:"project"}, id);
+    if (composerDrafts.forget) composerDrafts.forget(removedKey); else composerDrafts.delete(removedKey);
+    composerDrafts.flush?.();
     composerHistory?.forget(draftKey(projectID, {type:"project"}, id));
     conversationTargets.delete(id);
     try { localStorage.setItem("botsteam_conversation_targets", JSON.stringify(Object.fromEntries(conversationTargets))); } catch { /* local preference only */ }
+    taskWindows?.drop(([project, type, conversation]) => project === projectID && type === "project" && conversation === id);
     if (currentProject?.id !== projectID) return;
     cancelTaskRead(); loadTasks();
     lastLoadedTasks = lastLoadedTasks.filter(task => task.conversation_id !== id);
@@ -578,7 +614,13 @@
     const sourceKey = draftKey(), adopt = adoptDraft && currentView.type === "project" && !currentConversationId;
     if (currentProject && currentView.type === "project") composerDrafts.set(draftKey(), composer.value);
     if (adopt && id && conversationTargets.has(sourceKey)) { const target = conversationTargets.get(sourceKey); conversationTargets.delete(sourceKey); rememberConversationTarget(id, target); }
+    // A list still being read belongs to the chat being left: drop it and re-list for this one through the
+    // usual debounced refresh (a workspace view change lists by itself).
+    const relist = !!fileListLoading && fileListLoading === fileListSequence, listed = ++fileListSequence;
+    mentionsUI?.reset();
     currentConversationId = id || "";
+    sessionWorkspace?.sync();
+    if (relist && listed === fileListSequence && !isDirectoryless()) scheduleWorkspaceRefresh();
     startSSE(false);
     if (preserveFollow) timelineScroll?.retarget(timelineKey());
     if (adopt && sourceKey !== draftKey() && !composerDrafts.has(draftKey())) { composerDrafts.set(draftKey(), composer.value); composerDrafts.delete(sourceKey); }
@@ -587,6 +629,7 @@
       projectRail.collapsed = false;
       if (sidebarSearchQuery) clearProjectFilter(); else renderSidebarProjects();
     }
+    if (taskWindows) loadTasks(); // a cached window paints at once; the read refreshes its tail
     renderConversationRail(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks); updateWorkspaceUI();
     window.BotsTeamChatState?.resizeInput(composer);
     focusComposer();
@@ -596,6 +639,11 @@
     conversationExport?.sync(); if (!conversationRail || !conversationsUI) return;
     const live = new Set(lastLoadedTasks.filter(task => ["pending", "running"].includes(task.status) && !cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
     const cleanup = new Set(lastLoadedTasks.filter(task => cleanupPendingTask(task) && task.conversation_id).map(task => task.conversation_id));
+    // Chats without a loaded window take their state from the list (include_activity=1).
+    if (taskWindows) for (const item of conversationsUI.list) if (!taskWindows.get(JSON.stringify([currentProject?.id || "", "project", item.id]))?.loaded) {
+      if (item.running_count > 0) live.add(item.id);
+      if (item.cleanup_count > 0) cleanup.add(item.id);
+    }
     conversationsUI.render(conversationRail, live, cleanup);
     updateContextBarUI(); composerControls?.refresh();
   }
@@ -609,7 +657,8 @@
   function conversationTarget() {
     if (!currentConversationId) return conversationTargets.get(draftKey()) || "team";
     if (conversationTargets.has(currentConversationId)) return conversationTargets.get(currentConversationId);
-    const latest = lastLoadedTasks.filter(task => task.conversation_id === currentConversationId && !task.parent_id).at(-1);
+    const latestID = currentWindow()?.summary.latest;
+    const latest = (latestID && loadedTask(latestID)) || lastLoadedTasks.filter(task => task.conversation_id === currentConversationId && !task.parent_id).at(-1);
     if (!latest && conversationsUI?.current()?.turn_count > 0) return ""; // historical target not loaded; never dispatch to Team by guessing
     return latest?.mode === "direct" ? latest.assigned_employee_id : "team";
   }
@@ -618,10 +667,18 @@
     if (!currentConversationId || !conversationTarget() || conversationTarget() === "team") return false;
     return !lastLoadedTasks.some(task => !task.parent_id && task.conversation_id === currentConversationId && task.mode !== "direct" && ["pending","running"].includes(task.status));
   }
+  // The loaded window of the chat on screen (null without bounded history).
+  function currentWindow() { const win = taskWindows?.get(timelineKey()); return win?.loaded ? win : null; }
+  // Team or Loop turns anywhere in this conversation, loaded or not.
+  function conversationHasTeamHistory(conversationID) {
+    const win = currentWindow();
+    return !!(win && !win.legacy && currentView.type === "project" && conversationID === currentConversationId && win.summary.team) ||
+      lastLoadedTasks.some(task => task.conversation_id === conversationID && !task.parent_id && (task.mode !== "direct" || task.loop_id));
+  }
 
   function saveComposerDraft() {
     const input = document.getElementById("chat-input-text");
-    if (currentProject) composerDrafts.set(draftKey(), input.value);
+    if (currentProject) { if (composerDrafts.edit) composerDrafts.edit(draftKey(), input.value); else composerDrafts.set(draftKey(), input.value); } // an edit is a new draft version
     window.BotsTeamChatState?.resizeInput(input);
     updateSendStopButton();
   }
@@ -630,6 +687,16 @@
   function focusComposer() {
     const input = document.getElementById("chat-input-text");
     if (!input.disabled && !activeModals().length && !composerControls?.kind) input.focus?.();
+  }
+  // After a jump or a picked element: the composer with the caret after the draft.
+  function focusComposerEnd() {
+    const input = document.getElementById("chat-input-text");
+    focusComposer();
+    if (document.activeElement === input) input.setSelectionRange?.(input.value.length, input.value.length);
+  }
+  function canSendFromComposer() {
+    const input = document.getElementById("chat-input-text");
+    return !!currentProject && !isLoopConversation() && !(currentView.type === "project" && conversationsUI?.current()?.archived) && !input.disabled && !input.readOnly;
   }
 
   function setView(view) {
@@ -642,6 +709,7 @@
     startSSE(false);
     window.BotsTeamChatState?.rememberView(localStorage, view);
     composer.value = composerDrafts.get(draftKey()) || "";
+    if (taskWindows && currentProject && (!waitsForConversation(view) || timelineLoad?.conversations)) loadTasks();
     renderSidebarProjects(); renderSidebarBots(); updateWorkspaceUI(); syncTargetPickerWithView(); filterAndRenderTimeline(lastLoadedTasks);
   }
 
@@ -670,6 +738,30 @@
   function canLeaveProject() {
     if (mcpManager && !mcpManager.canLeave()) return false;
     return getFileEditor().canLeave();
+  }
+  // Switching a conversation's workspace: the existing leave guards plus a warning for drafts that point
+  // at the current workspace's files. Drafts are kept either way.
+  function workspaceCanLeave() {
+    if (!canLeaveProject()) return false;
+    const key = draftKey(), notes = reviewComments?.list?.(key)?.length || 0, steer = !!memberSteer?.get?.(key), en = currentLang === "en";
+    if (!notes && !steer) return true;
+    const what = en ? [notes ? `${notes} review comment draft(s)` : "", steer ? "a targeted note draft" : ""].filter(Boolean).join(" and ") : [notes ? `${notes} 条批注草稿` : "", steer ? "一份定向补充草稿" : ""].filter(Boolean).join("和");
+    return window.confirm(en ? `This conversation has ${what}. They are kept after switching, but comments refer to the files of the current workspace. Switch anyway?` : `当前会话有${what}。切换工作区后草稿会保留，但批注引用的是切换前工作区的文件内容。继续切换？`);
+  }
+  function workspaceViewChanged() {
+    fileEditor?.workspaceChanged(); workbench?.workspaceChanged(); fileListSignature = ""; fileListSequence++;
+    if (currentProject && !isDirectoryless()) loadFiles();
+  }
+  function workspaceStateChanged() { renderConversationRail(); composerControls?.refresh(); updateSendStopButton(); turnReviewUI?.refreshWorkspace?.(); }
+  // Host-side file actions (download/reveal) cannot carry a workspace selection.
+  function hostFileRefusal() {
+    if (!sessionWorkspace || currentView.type !== "project") return "";
+    const view = sessionWorkspace.viewState();
+    return view.blocked ? sessionWorkspace.blockedText(view) : view.selector ? sessionWorkspace.reason("desktop_selector_unavailable") : view.pending ? sessionWorkspace.reason("status_pending") : "";
+  }
+  function workspaceExpectation(conversationID) {
+    const expectation = conversationID && conversationID === currentConversationId && currentView.type === "project" ? sessionWorkspace?.expectation() : undefined;
+    return expectation ? {workspace_expectation: expectation} : {};
   }
 
   async function changeBotWorkspace(projectID) {
@@ -741,6 +833,7 @@
       if (view.type === "project") localStorage.setItem?.("botsteam_project", next.id);
       conversationsUI?.leaveLoop(); loopsManager?.reset();
       setView(view);
+      recentRail?.refresh(); // a Bot → project view change also changes the rail's status scope
       return true;
     }
     if (!deleted && !canLeaveProject()) return false;
@@ -752,14 +845,14 @@
     loopsManager?.reset();
     currentConversationId = "";
     conversationsUI?.reset();
-    cancelTaskRead(); streams.reset(); streamState = "connecting"; timelineLoad?.clear(); currentView = view;
+    cancelTaskRead(); taskWindows?.reset(); windowBanners.clear(); streams.reset(); streamState = "connecting"; timelineLoad?.clear(); currentView = view;
     const loading = next ? startTimelineLoad() : (timelineLoad = null);
     const conversationsLoaded = loading ? loadTimelineConversations(loading) : null;
     window.BotsTeamChatState?.rememberView(localStorage, view);
     if (view.type === "project") { if (next) localStorage.setItem?.("botsteam_project", next.id); else localStorage.removeItem?.("botsteam_project"); }
 
     getFileEditor().reset();
-    fileListSequence++;
+    fileListSequence++; mentionsUI?.reset();
     lastLoadedTasks = [];
     taskCards = {};
     activeTaskIDs.clear();
@@ -775,7 +868,9 @@
     deliveryUI?.reset();
     turnChangesUI?.reset();
     turnUsageUI?.reset();
-    messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear();
+    turnEvidenceUI?.reset();
+    planFirstUI?.reset(); phaseTimingsUI?.reset();
+    messageProjection?.clear(); messageNodes.clear(); messageRefs.clear(); lastTimelineIDs.clear(); timelineMembers.clear();
     if (settingsManager?.tab === "permissions") { permissionsManager?.load(); settingsManager.computerPermissions?.contextChanged(); }
     if(mcpManager?.projectID){if(mcpManager.dirty||settingsManager?.tab==="mcp"&&document.getElementById("bot-config-modal")?.classList.contains("active"))mcpManager.load();else mcpManager.loaded=false;} // hidden MCP settings reload when shown
     if(settingsManager?.tab==="skills")settingsManager.loadSkills();
@@ -783,8 +878,13 @@
 
     document.getElementById("approval-banner").classList.remove("active");
     document.getElementById("approval-inbox").replaceChildren();
+    renderApprovalElsewhere();
     document.getElementById("file-list").replaceChildren();
     renderSidebarProjects();
+    // Read the new project's status scope now, not on the next 3 s poll: chats beyond the
+    // global 50 would show "status unknown" until then. A changed scope bypasses the cache;
+    // loadSeq drops a late read for the previous project.
+    recentRail?.refresh();
     renderSidebarBots();
     syncTargetPickerWithView();
     renderTimeline([]);
@@ -792,7 +892,8 @@
     workspaceMissing?.sync();
 
     startSSE(false);
-    startupContent = Promise.allSettled([loadTasks(), conversationsLoaded]);
+    // Bounded history: an ordinary project reads its tail once the list picks the chat.
+    startupContent = Promise.allSettled([next && waitsForConversation() ? null : loadTasks(), conversationsLoaded]);
     loadFiles();
     return true;
   }
@@ -832,9 +933,10 @@
     if (!currentProject) return;
     const projectID = currentProject.id, sequence = ++permissionPollSequence;
     try {
-      const res = await apiFetch(`/api/permissions?project_id=${encodeURIComponent(projectID)}`);
+      const sent = Date.now(), res = await apiFetch(`/api/permissions?project_id=${encodeURIComponent(projectID)}`), received = Date.now();
+      approvalClock?.sample(res.headers?.get?.("Date"), sent, received); // expires_at is server time
       const reqs = await res.json();
-      if (res.ok && sequence === permissionPollSequence && projectID === currentProject?.id) renderPermissions(reqs);
+      if (res.ok && sequence === permissionPollSequence && projectID === currentProject?.id) renderPermissions(reqs, true);
     } catch (e) {}
   }
 
@@ -845,49 +947,100 @@
     return (labels[capability] || ["使用扩展能力","Use an extended capability"])[currentLang==="en"?1:0];
   }
 
-  function renderPermissions(reqs = permissionSnapshot) {
+  // Approvals waiting in other chats: one link that navigates there, never a decision here.
+  function renderApprovalElsewhere() {
+    const banner=document.getElementById("approval-banner"),P=window.BotsTeamPrompts;if(!banner||!P)return;
+    const snapshot=recentRail?.snapshot(),others=currentProject?P.otherApprovals({requests:permissionSnapshot,projectID:currentProject.id,shown:new Set(approvalCards.keys()),task:id=>loadedTask(id),inView:taskInCurrentView,rows:snapshot?.known?snapshot.rows:[],selected:r=>!!recentRail?.current(r)}):{count:0,target:null};
+    let link=banner.querySelector(".approval-elsewhere");
+    if(!link){link=document.createElement("button");link.type="button";link.className="approval-elsewhere";link.addEventListener("click",()=>{const target=link._target;if(target&&recentRail)recentRail.open(target);});banner.appendChild(link);}
+    link._target=others.target;link.hidden=!others.count;
+    if(others.count){const label=P.otherApprovalsLabel(others.count,currentLang==="en");if(link.textContent!==label)link.textContent=label;link.disabled=!others.target||!recentRail;}
+    banner.classList.toggle("active",approvalCards.size>0||others.count>0);
+    banner.classList.toggle("is-elsewhere-only",!approvalCards.size&&others.count>0);
+  }
+
+  // Countdown from the server's expires_at. At zero only the allow buttons lock and the
+  // list is read again; the server alone expires a request (never approved or faked here).
+  function tickApprovals() {
+    const P=window.BotsTeamPrompts,english=currentLang==="en";let refresh=false;
+    if(!approvalCards.size||!P){if(approvalTicker){clearInterval(approvalTicker);approvalTicker=null;}return;}
+    for(const [id,ref]of approvalCards){
+      const {expired}=P.paintCountdown(ref,ref.request,{offset:approvalClock?.offset()||0,english}),busy=resolvingPermissions.has(id)||!!ref.uncertain;
+      ref.choices.forEach((choice,index)=>{ref.buttons[index].disabled=busy||(choice!==false&&expired);});
+      ref.card.setAttribute("aria-busy",String(resolvingPermissions.has(id)));
+      if(expired&&!ref.expiryChecked){ref.expiryChecked=true;refresh=true;}
+    }
+    if(refresh)pollPermissions();
+    if(!approvalTicker&&typeof setInterval==="function")approvalTicker=setInterval(tickApprovals,1000);
+  }
+
+  // From a team row: bring this member's approval card into view without deciding it.
+  function locateApproval(taskID) {
+    const ref=[...approvalCards.values()].find(item=>item.request?.task_id===taskID);if(!ref)return false;
+    ref.card.scrollIntoView?.({block:"nearest"});ref.card.focus?.({preventScroll:true});
+    ref.card.classList.add("is-located");clearTimeout(ref.locateTimer);ref.locateTimer=setTimeout(()=>ref.card.classList.remove("is-located"),1800);
+    return true;
+  }
+
+  function renderPermissions(reqs = permissionSnapshot, fresh = false) {
     permissionSnapshot = Array.isArray(reqs) ? reqs : [];
     questionInbox?.render();
-    const banner=document.getElementById("approval-banner"),inbox=document.getElementById("approval-inbox");
+    const banner=document.getElementById("approval-banner"),inbox=document.getElementById("approval-inbox"),hadCards=approvalCards.size>0,english=currentLang==="en";
     const pending=permissionSnapshot.filter(req=>req.status==="pending" && req.project_id===currentProject?.id && lastLoadedTasks.some(task=>task.id===req.task_id && taskInCurrentView(task))),keep=new Set(pending.map(req=>req.id));
-    for(const [id,ref]of approvalCards)if(!keep.has(id)){ref.card.remove();approvalCards.delete(id);}
+    for(const [id,ref]of approvalCards)if(!keep.has(id)){clearTimeout(ref.locateTimer);ref.card.remove();approvalCards.delete(id);}
     const capabilities=new Map(pending.filter(req=>req.task_id).map(req=>[req.task_id,capabilityLabel(req.capability)]));
     if([...capabilities].join("\n")!==[...pendingCapabilities].join("\n")){pendingCapabilities=capabilities;scheduleTimelineRender();}
-    banner.classList.toggle("active",pending.length>0);
     // Remote projects execute as the SSH account on that host, not this computer's account.
     const tip=banner.querySelector(".approval-tip");
-    if(tip)tip.textContent=window.BotsTeamWorkspace?.isRemote(currentProject)?(currentLang==="en"?"Runs as your SSH account on the remote host, not inside a sandbox.":"操作以远端主机上的 SSH 账号执行，不在沙箱中。"):t("approvalTip");
+    if(tip)tip.textContent=window.BotsTeamWorkspace?.isRemote(currentProject)?(english?"Runs as your SSH account on the remote host, not inside a sandbox.":"操作以远端主机上的 SSH 账号执行，不在沙箱中。"):t("approvalTip");
     for(const req of pending){
       let ref=approvalCards.get(req.id);
       if(!ref){
-        const card=document.createElement("div"),desc=document.createElement("div"),title=document.createElement("strong"),resource=document.createElement("code"),attribution=document.createElement("small"),error=document.createElement("span"),actions=document.createElement("div");
-        card.className="approval-card";card.dataset.requestId=req.id;desc.className="approval-desc";resource.className="approval-resource";attribution.className="approval-attribution";error.className="approval-error";error.setAttribute("role","status");actions.className="approval-action-btns";
-        const buttons=(/^computer_(observe|control)$/.test(req.capability)?[true,"run","project",false]:[true,"project",false]).map(choice=>{const button=document.createElement("button");button.type="button";button.className=choice===false?"approval-btn-deny":"approval-btn-allow";button.addEventListener("click",()=>{
-          if(req.project_id!==currentProject?.id || resolvingPermissions.has(req.id))return;
+        ref=window.BotsTeamPrompts.createApproval(req,choice=>{
+          if(req.project_id!==currentProject?.id || resolvingPermissions.has(req.id) || ref.uncertain)return;
+          if(choice!==false&&window.BotsTeamPrompts.secondsLeft(ref.request,approvalClock?.offset()||0)===0)return;
           if(choice==="project"&&!confirm(currentLang==="en"?`Allow ${capabilityLabel(req.capability)} for this project until revoked? Shell/plugins run as your OS account, not in a sandbox.`:`持续允许此项目${capabilityLabel(req.capability)}，直到撤销？终端/插件使用你的系统账号执行，并非沙箱。`))return;
           resolvePermission(req.id,choice!==false,typeof choice==="string"?choice:"once",req.project_id);
-        });actions.appendChild(button);return button;});
-        desc.append(title,resource,attribution,error);card.append(desc,actions);inbox.appendChild(card);ref={card,title,resource,attribution,error,buttons};approvalCards.set(req.id,ref);
+        });
+        inbox.appendChild(ref.card);approvalCards.set(req.id,ref);
       }
-      const employee=employees.find(member=>member.id===req.employee_id),task=lastLoadedTasks.find(item=>item.id===req.task_id);
-      window.BotsTeamPrompts.describeApproval(ref,req,{capability:capabilityLabel(req.capability),name:employee?employeeDisplayName(employee):req.employee_id,taskTitle:task?.title,root:window.BotsTeamWorkspace.root(currentProject)});
-      [t("allowOnce"),...(ref.buttons.length===4?[currentLang==="en"?"Allow for this run":"仅本次运行允许"]:[]),t("allowProject"),t("deny")].forEach((label,index)=>{ref.buttons[index].textContent=label;ref.buttons[index].disabled=resolvingPermissions.has(req.id);});
-      ref.card.setAttribute("aria-busy",String(resolvingPermissions.has(req.id)));
+      ref.request=req;
+      // A fresh read that still lists the request settles an unconfirmed decision: choose again.
+      if(fresh&&ref.uncertain&&!resolvingPermissions.has(req.id)){ref.uncertain=false;ref.error.textContent=english?"Still waiting for approval. Nothing was resent; you can choose again.":"仍在等待授权，未自动重发，可以重新选择。";}
+      const employee=employees.find(member=>member.id===req.employee_id),task=loadedTask(req.task_id);
+      window.BotsTeamPrompts.describeApproval(ref,req,{capability:capabilityLabel(req.capability),name:employee?employeeDisplayName(employee):req.employee_id,taskTitle:task?.title,root:window.BotsTeamWorkspace.root(currentProject),english});
     }
+    renderApprovalElsewhere();
+    tickApprovals();
+    // Questions dock beside approvals (non-modal) so an approval stays one click away.
+    if(hadCards!==approvalCards.size>0)questionDialog?.refresh();
   }
 
   async function resolvePermission(id, allow, scope = "once", projectID = currentProject?.id) {
     if(resolvingPermissions.has(id)||projectID!==currentProject?.id)return;
+    const english=currentLang==="en";let reread=false;
     resolvingPermissions.add(id);const ref=approvalCards.get(id);if(ref){ref.error.textContent="";for(const button of ref.buttons)button.disabled=true;ref.card.setAttribute("aria-busy","true");}
     try {
       const response=await apiFetch(`/api/permissions/${encodeURIComponent(id)}/resolve`,{method:"POST",body:{allow,scope}});
-      if(!response.ok){const data=await response.json();throw new Error(data.error||`HTTP ${response.status}`);}
+      if(!response.ok){const data=await response.json().then(value=>value||{},()=>({}));const error=new Error(data.error||`HTTP ${response.status}`);error.status=response.status;throw error;}
       if(projectID!==currentProject?.id)return;
       permissionPollSequence++;permissionSnapshot=permissionSnapshot.filter(req=>req.id!==id);ref?.card.remove();approvalCards.delete(id);renderPermissions();
       if(allow&&scope==="project")await permissionsManager?.refreshSaved();
       await pollPermissions();window.BotsTeamNotifications?.sync()?.poll(); // the handled L1 leaves the inbox now, not on the next 5 s round
-    } catch(error){if(projectID===currentProject?.id&&ref)ref.error.textContent=error.message;}
-    finally{resolvingPermissions.delete(id);if(projectID===currentProject?.id&&approvalCards.get(id)===ref){for(const button of ref.buttons)button.disabled=false;ref.card.setAttribute("aria-busy","false");}}
+    } catch(error){
+      if(projectID===currentProject?.id&&ref){
+        // 409 (expired, already decided or not allowed) or an unknown outcome: read the
+        // list again and keep the decision locked until it confirms; never resend it.
+        const conflict=error.status===409,unknown=!error.status||error.status>=500;
+        reread=conflict||unknown;if(reread)ref.uncertain=true;
+        ref.error.textContent=conflict?(english?"This request expired or was already handled. Nothing was resent; checking again…":"此授权已过期或已被处理，未自动重发；正在重新读取…"):unknown?(english?"Could not confirm the decision. Nothing was resent; checking again before you retry.":"未能确认授权结果，未自动重发；正在重新读取，确认后再试。"):error.message;
+      }
+    }
+    finally{
+      resolvingPermissions.delete(id);
+      if(projectID===currentProject?.id&&approvalCards.get(id)===ref)tickApprovals();
+      if(reread&&projectID===currentProject?.id)await pollPermissions();
+    }
   }
 
   // --- Employees & Settings Modal ---
@@ -1036,27 +1189,62 @@
     if (!btn || !icon || !label) return; const setIcon = (name, size) => { if (icon._mounted === `${name}:${size}` && icon.firstChild) return; mountIcon(icon, name, size); icon._mounted = `${name}:${size}`; };
     const T = (zh,en) => currentLang === "en" ? en : zh, loop = isLoopConversation(), running = activeTaskIDs.size > 0 && !loop;
     const single = isSingleBotChat(), root = running && currentSteerRoot(), teamBusy = running && !single;
+    const steerTarget = syncMemberSteer(), targetName = steerTarget ? memberSteer.name(steerTarget) : "", steerLocked = !!steerTarget?.ended, steerUnproven = steerLocked && steerTarget.reason === "restored";
+    const lockedHint = steerUnproven ? T(`正在确认 ${targetName} 是否仍在运行 · 暂不发送 · Esc 取消定向`,`Checking ${targetName} is still running · sending blocked · Esc cancels targeting`) : T(`${targetName} 已结束 · 禁止发送 · Esc 取消定向`,`${targetName} ended · sending blocked · Esc cancels targeting`);
     const handover = teamBusy && !!pendingTeamHandover(), acp = !!root?.steer_after_turn && !handover;
     const keepDraft = acp && !sameACPQueueTarget(root);
     const steerLabel = root?.mode === "leader" && root.phase === "waiting_children" ? T("补充当前团队任务", "Guide this team turn") : T("Steer · 引导当前任务", "Steer current task");
     const cleanup = running && lastLoadedTasks.some(task => taskInCurrentView(task) && cleanupPendingTask(task));
+    const workspaceBlock = currentView.type === "project" && !loop ? sessionWorkspace?.submitBlock() || "" : "";
     const select = el("send-mode"), wrap = el("send-mode-wrap"), input = el("chat-input-text"), hint = el("dispatcher-hint-text");
     const hasInput = !!(input.value.trim() || chatAttachments?.has() || reviewComments?.has()), showStop = running && !hasInput;
     const scope = root ? JSON.stringify([draftKey(),chatNavigation,root.id,acp,handover]) : "";
     if (select.dataset.scope !== scope) { select.dataset.scope=scope; select.value=acp ? "next" : "steer"; }
-    wrap.hidden = !root || cleanup || !hasInput;
+    wrap.hidden = !root || cleanup || !hasInput || !!steerTarget;
     select.disabled = wrap.hidden || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy();
     select.setAttribute("aria-label",wrap.title=T("运行中发送方式", "Send mode while running"));
     el("send-mode-steer").textContent = acp ? T("Steer · ACP 不支持中途引导","Steer · unavailable for ACP") : handover ? T("交给团队（需确认）","Hand over to Team (confirm)") : steerLabel;
     el("send-mode-next").textContent = T("下一轮","Next round");
     sendModeMenu?.sync(scope, acp);
-    const next = running && (acp || select.value === "next"), guiding = running && !next && !handover;
+    const next = running && !steerTarget && (acp || select.value === "next"), guiding = running && !next && !handover;
     const teamACP = guiding && teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && task.parent_id && task.steer_after_turn && ["pending","running"].includes(task.status));
     btn.setAttribute("aria-busy", String(dispatchBusy));
-    if (currentProject) input.placeholder = next ? T("本轮完成后发送…","Send after this turn…") : handover ? T("交给团队协作…","Message for Team…") : teamBusy ? T("补充说明…","Add a note…") : t(single ? "directPlaceholder" : "inputPlaceholder");
+    const persist = el("btn-persist");
+    if (persist && window.BotsTeamContext?.persistentGoal) {
+      const on = window.BotsTeamContext.persistentGoal(input.value) !== null;
+      persist.hidden = !currentProject || loop || (running && !next) || !!steerTarget;
+      persist.disabled = input.disabled || input.readOnly || dispatchBusy || workspaceAttachBusy || historyMutationBusy();
+      persist.setAttribute("aria-checked", String(on));
+      persist.title = T("持续执行 · 自动核对目标并继续，最多 12 轮，可能增加用量。仅本条消息生效。", "Persistent · Check the goal and continue for up to 12 rounds. May use more tokens. This message only.");
+      persist.setAttribute("aria-label", persist.title);
+      if (!persist._bound) {
+        persist._bound = true;
+        persist.addEventListener("click", () => {
+          const goal = window.BotsTeamContext.persistentGoal(input.value);
+          input.value = goal === null ? "/persistent " + input.value : goal;
+          input.dispatchEvent(new Event("input", {bubbles:true}));
+          if (goal === null) {
+            const notice = showNotice(persist.title);
+            setTimeout(() => { if (noticeVersion === notice) showNotice(""); }, 6000);
+          } else if (el("workspace-notice-text").textContent === persist.title) showNotice("");
+          focusComposerEnd();
+        });
+      }
+    }
+    const planToggle = el("btn-plan-first");
+    if (planToggle && window.BotsTeamPlanFirst) {
+      if (!planToggle._planBound) { planToggle._planBound = true; planToggle.addEventListener("click", () => { const key = draftKey(), on = planFirstOn.get(key) === true; if (on) planFirstOn.delete(key); else { if (planFirstState().reason) return; planFirstOn.set(key, true); } updateSendStopButton(); focusComposer(); }); }
+      const plan = planFirstState(), on = planFirstOn.get(draftKey()) === true;
+      planToggle.hidden = !plan.visible || showStop;
+      planToggle.disabled = (!!plan.reason && !on) || dispatchBusy || workspaceAttachBusy || historyMutationBusy();
+      planToggle.setAttribute("aria-checked", String(on)); planToggle.classList.toggle("is-on", on); planToggle.classList.toggle("is-blocked", !!plan.reason);
+      el("plan-first-label").textContent = T("先出方案", "Plan first");
+      planToggle.title = plan.reason ? window.BotsTeamPlanFirst.reasonText(plan.reason, currentLang === "en") : T("先出方案：协调员先给出分工方案（成员、任务、依赖、验收标准），你确认后才派工。默认关闭。", "Plan first: the coordinator proposes the work (members, tasks, dependencies, acceptance) and nobody starts until you confirm. Off by default.");
+    }
+    if (currentProject) input.placeholder = next ? T("本轮完成后发送…","Send after this turn…") : steerTarget ? T(`补充给 ${targetName}…`,`Note for ${targetName}…`) : handover ? T("交给团队协作…","Message for Team…") : teamBusy ? T("补充说明…","Add a note…") : t(single ? "directPlaceholder" : "inputPlaceholder");
     const sshHint = !running && sshMCP.hint(dispatchEmployee(),currentLang === "en",dispatchTarget() === "team");
-    hint.hidden = !(loop || cleanup || keepDraft || sshHint);
-    hint.textContent = loop ? T("在 Loop 计划中管理或停止此计划","Manage or stop this plan in Loop plans") : cleanup ? T("清理待核验 · 检查 SSH","Cleanup unconfirmed · check SSH") : next ? T("Enter 排队到下一轮","Enter to queue the next turn") : handover ? T("Enter 交给团队","Enter to hand over to Team") : teamACP ? T("Enter 补充给团队 · 不打断 ACP","Enter to guide the team · running ACP is not interrupted") : guiding ? T("Enter 补充","Enter to guide") : sshHint || T("Enter 发送","Enter to send");
+    hint.hidden = !(loop || cleanup || keepDraft || sshHint || steerTarget || workspaceBlock);
+    hint.textContent = workspaceBlock ? workspaceBlock : loop ? T("在 Loop 计划中管理或停止此计划","Manage or stop this plan in Loop plans") : steerLocked ? lockedHint : cleanup ? T("清理待核验 · 检查 SSH","Cleanup unconfirmed · check SSH") : next ? T("Enter 排队到下一轮","Enter to queue the next turn") : handover ? T("Enter 交给团队","Enter to hand over to Team") : steerTarget ? T(`Enter 只补充给 ${targetName} · Esc 取消定向`,`Enter guides ${targetName} only · Esc cancels targeting`) : teamACP ? T("Enter 补充给团队 · 不打断 ACP","Enter to guide the team · running ACP is not interrupted") : guiding ? T("Enter 补充","Enter to guide") : sshHint || T("Enter 发送","Enter to send");
     if (showStop) {
       btn.className = "grok-action-btn btn-stop";
       btn.disabled = !currentProject || dispatchBusy || workspaceAttachBusy;
@@ -1067,10 +1255,10 @@
       return;
     }
     btn.className = "grok-action-btn btn-send";
-    btn.disabled = loop || keepDraft || !currentProject || !hasInput || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || !!mainContext?.isBusy() || (running && (!root || cleanup)) || ((!running || next) && !dispatchAvailable());
+    btn.disabled = loop || !!workspaceBlock || keepDraft || steerLocked || !currentProject || !hasInput || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || !!mainContext?.isBusy() || (running && (!root || cleanup)) || ((!running || next) && !dispatchAvailable());
     setIcon(next ? "queueNext" : running ? "steer" : "arrow-up", 19);
     btn.dataset.action = next ? "next" : running ? "steer" : "send";
-    label.textContent = loop ? T("Loop 专属会话","Loop conversation") : next ? T("排队到下一轮","Queue for next turn") : handover ? T("交给团队","Hand over to Team") : guiding ? steerLabel : t("send");
+    label.textContent = loop ? T("Loop 专属会话","Loop conversation") : next ? T("排队到下一轮","Queue for next turn") : handover ? T("交给团队","Hand over to Team") : steerLocked ? (steerUnproven ? T("目标待确认 · 暂不发送","Target unconfirmed · sending blocked") : T("目标已结束 · 禁止发送","Target ended · sending blocked")) : guiding ? (steerTarget ? T(`补充给 ${targetName}`,`Guide ${targetName}`) : steerLabel) : t("send");
     if (keepDraft && !cleanup) {
       label.textContent = T("保留草稿", "Keep draft");
       input.placeholder = hint.textContent = T("选中正在运行的团队或 Bot 后再发送", "Select the running team or Bot to send");
@@ -1083,11 +1271,18 @@
     const hasInput = !!(document.getElementById("chat-input-text").value.trim() || chatAttachments?.has() || reviewComments?.has());
     if (activeTaskIDs.size > 0 && !hasInput) return stopCurrentTasks();
     if (historyMutationBusy() || mainContext?.isBusy()) return;
+    // A targeted draft goes to its member or nowhere: checked before deciding
+    // between a new turn, the next turn or a whole-turn Steer.
+    if (memberSteer?.get(draftKey())) return submitSteer();
     if (!activeTaskIDs.size) return submitCurrentTask();
     const root=currentSteerRoot();
     if (!root || lastLoadedTasks.some(task => taskInCurrentView(task) && cleanupPendingTask(task))) return;
     if (root.steer_after_turn && !pendingTeamHandover()) return queueACPFollowup(root);
     if (document.getElementById("send-mode").value === "next") return submitCurrentTask(true);
+    if (window.BotsTeamContext?.persistentGoal?.(document.getElementById("chat-input-text").value) != null) {
+      showNotice(currentLang === "en" ? "Choose Next turn to start a new Persistent task." : "要开启新的持续任务，请选择「下一轮」。", true);
+      return;
+    }
     return submitSteer();
   }
 
@@ -1097,6 +1292,32 @@
   function queueACPFollowup(root) {
     if (sameACPQueueTarget(root)) return submitCurrentTask(true);
     showNotice(currentLang === "en" ? "Select the running team or Bot to queue a follow-up. Draft kept." : "请选中正在运行的团队或 Bot 后再排队发送，草稿已保留。", true);
+  }
+
+  // 定向补充: only a member that is running now, inside the running Leader turn.
+  function memberSteerable(rootID, taskID, runID = "") {
+    const root = currentSteerRoot();
+    if (!root || root.id !== rootID || root.mode !== "leader" || root.steer_after_turn || isSingleBotChat() || isLoopConversation()) return false;
+    if (lastLoadedTasks.some(task => taskInCurrentView(task) && cleanupPendingTask(task))) return false;
+    const task = lastLoadedTasks.find(item => item.id === taskID);
+    return !!task && task.id !== root.id && task.project_id === root.project_id && taskInCurrentView(task) && task.status === "running" && !!task.run_id && (!runID || task.run_id === runID) && !task.steer_after_turn && !task.control?.user_interrupted;
+  }
+  function targetMember(rootID, taskID, employeeID) {
+    if (!memberSteer) return;
+    if (memberSteer.is(taskID)) { memberSteer.clear(); focusComposer(); return; }
+    if (!memberSteerable(rootID, taskID)) { showNotice(currentLang === "en" ? "This member is no longer running; nothing was targeted." : "该成员已不在运行，无法定向补充。", true); scheduleTimelineRender(); return; }
+    const task = lastLoadedTasks.find(item => item.id === taskID);
+    // Pinned now: a later send never follows the member into a restarted Run.
+    memberSteer.set({scope:draftKey(), rootID, taskID, runID:task.run_id, employeeID:task.assigned_employee_id || employeeID});
+  }
+  function composerHasDraft() {
+    return !!(document.getElementById("chat-input-text").value.trim() || chatAttachments?.has() || reviewComments?.has());
+  }
+  // An ended member (or a changed Run) locks a waiting targeted draft; nothing is sent or re-routed.
+  function syncMemberSteer() {
+    if (!memberSteer?.get()) { memberSteer?.render(); return null; } // another conversation's chip never shows here
+    if (timelineLoad && timelineLoad.status !== "ready") { memberSteer.render(); return memberSteer.get(); }
+    return memberSteer.sync(target => memberSteerable(target.rootID, target.taskID, target.runID), composerHasDraft());
   }
 
   function currentSteerRoot() {
@@ -1137,7 +1358,7 @@
   }
 
   async function submitSteer() {
-    const input=document.getElementById("chat-input-text"), draft=input.value, reviewSnap=reviewComments?.capture(), message=reviewSnap?reviewComments.formatForPrompt(draft,reviewSnap):draft.trim();
+    const input=document.getElementById("chat-input-text"), draft=input.value, reviewSnap=reviewComments?.capture({elements:true}), message=reviewSnap?reviewComments.formatForPrompt(draft,reviewSnap):draft.trim();
     if ((!message && !chatAttachments?.has()) || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || isLoopConversation() || chatAttachments?.allowSend(message, true) === false) return;
     const projectID=currentProject.id, scope=draftKey(), navigation=chatNavigation;
     if (/^\/(?:[a-z0-9-]+(?:\s|$)|$)/i.test(message)) {
@@ -1145,31 +1366,106 @@
       if (handled !== null && handled !== undefined) return;
       if (projectID !== currentProject?.id || scope !== draftKey() || navigation !== chatNavigation || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || isLoopConversation()) return;
     }
-    if (pendingTeamHandover()) return handoverToTeam();
+    const T=(zh,en)=>currentLang==="en"?en:zh, target=memberSteer?.get(scope)||null, targetName=target?memberSteer.name(target):"";
+    // A targeted note goes to that member (plus the coordinator's copy) or nowhere.
+    const blocked=()=>{composerDrafts.set(scope,draft);showNotice(target?.reason==="restored"
+      ?T(`还没有确认 ${targetName} 仍在刷新前的同一次运行中，定向补充未发送（不会改发整轮）；草稿已保留。请稍候，或按 Esc 或点 × 取消定向后再改发。`,`${targetName} is not yet confirmed to be in the same run as before the reload; the targeted note was not sent (never re-routed to the whole turn). Draft kept. Wait, or press Esc or × to stop targeting first.`)
+      :T(`${targetName} 已结束或已换新的运行，定向补充未发送（不会改发整轮）；草稿已保留。按 Esc 或点 × 取消定向后才能改发。`,`${targetName} has finished or started a new run; the targeted note was not sent (never re-routed to the whole turn). Draft kept. Press Esc or × to stop targeting first.`),true);};
+    if (target && (target.ended || !memberSteerable(target.rootID, target.taskID, target.runID))) { memberSteer.lock(target); blocked(); return; }
+    if (!target && pendingTeamHandover()) return handoverToTeam();
     const root=currentSteerRoot();
-    if (root?.steer_after_turn) return queueACPFollowup(root);
+    if (!target && root?.steer_after_turn) return queueACPFollowup(root);
     composerDrafts.set(scope,draft);
     if(!root){showNotice(currentLang === "en" ? "No unfinished root task in this conversation; draft kept." : "当前会话没有未结束的根任务；草稿已保留。",true);return;}
+    if(target&&target.rootID!==root.id){memberSteer.lock(target);blocked();return;}
+    const body={message,expected_run_id:root.run_id||"",...(target?{target_task_id:target.taskID,target_run_id:target.runID}:{})};
+    // The receipt consumes exactly this draft version; edits, a new target or a
+    // conversation switch made meanwhile are never cleared or re-routed by it.
+    const version=composerDrafts.begin?composerDrafts.begin(scope):null;let settled=false;
+    const settle=delivered=>{settled=true;return version===null?delivered&&composerDrafts.get(scope)===draft&&(composerDrafts.delete(scope),true):composerDrafts.settle(scope,version,delivered);};
     dispatchBusy=true;updateSendStopButton();
     try {
-      const response=await apiFetch(`/api/tasks/${encodeURIComponent(root.id)}/steer`,{method:"POST",body:{message,expected_run_id:root.run_id||""}});
+      const response=await apiFetch(`/api/tasks/${encodeURIComponent(root.id)}/steer`,{method:"POST",body});
       const data=await response.json();
-      if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);
-      if(!data || typeof data.id!=="string" || !data.id || data.status!=="queued")throw new Error("Invalid steer receipt");
-      reviewComments?.sent(reviewSnap);
-      if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation) {
-        if(input.value===draft){input.value="";window.BotsTeamChatState?.resizeInput(input);}
-        if(composerDrafts.get(scope)===draft)composerDrafts.delete(scope);
-        composerHistory?.record(scope,draft);
+      if(!response.ok){
+        if(target&&window.BotsTeamMemberSteer?.targetGone(data?.error)){memberSteer.lock(target);throw new Error(T(`${targetName} 已结束或已开始新的运行，补充未发送（不会改发整轮）；草稿已保留。按 Esc 或点 × 取消定向后才能改发。`,`${targetName} has finished or started a new run; nothing was sent (never re-routed to the whole turn). Draft kept. Press Esc or × to stop targeting first.`));}
+        throw new Error(data.error||`HTTP ${response.status}`);
       }
-    } catch(error) {if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation)showNotice(t("sendError")+error.message,true);}
-    finally {dispatchBusy=false;updateSendStopButton();}
+      if(!data || typeof data.id!=="string" || !data.id || data.status!=="queued")throw new Error("Invalid steer receipt");
+      if(target&&(data.target_task_id!==target.taskID||typeof data.recipient_steer_id!=="string"||!data.recipient_steer_id))throw new Error(T("未确认定向补充回执，请先查看会话再决定是否重发。","Targeted steer receipt not confirmed; check the conversation before resending."));
+      const consumed=settle(true);
+      memberSteer?.sent(target,consumed); // delivered: the sent version and its target are used up, whatever the member does next
+      reviewComments?.sent(reviewSnap);
+      composerHistory?.record(scope,draft);
+      if(consumed && projectID===currentProject?.id && scope===draftKey() && input.value===draft){input.value="";window.BotsTeamChatState?.resizeInput(input);}
+    } catch(error) {if(!settled)settle(false);if(projectID===currentProject?.id && scope===draftKey() && navigation===chatNavigation)showNotice(t("sendError")+error.message,true);}
+    finally {if(!settled)settle(false);dispatchBusy=false;updateSendStopButton();}
+  }
+
+  // 1-based position of a root turn in the current conversation (0 if unknown).
+  function turnNumber(taskID) {
+    const ordinal = currentWindow()?.ordinal(taskID);
+    if (ordinal) return ordinal; // absolute, whatever part of the conversation is loaded
+    return lastLoadedTasks.filter(task => taskInCurrentView(task) && !task.parent_id).findIndex(task => task.id === taskID) + 1;
+  }
+  // "第 N 轮 · 标题" for the turn a snapshot diff compares against.
+  function turnLabel(taskID) {
+    const roots = lastLoadedTasks.filter(task => taskInCurrentView(task) && !task.parent_id), index = roots.findIndex(task => task.id === taskID);
+    if (index < 0) return "";
+    const title = String(roots[index].title || "").slice(0, 40), number = turnNumber(taskID) || index + 1;
+    return `${currentLang === "en" ? `Turn ${number}` : `第 ${number} 轮`}${title ? ` · ${title}` : ""}`;
+  }
+
+  // Turn review "send back": the draft review comments go through the
+  // coordinator. A running turn gets exactly one Steer; an ended turn gets one
+  // new Leader turn in the same conversation. Comments are cleared only after
+  // a confirmed receipt, so any failure keeps all of them.
+  async function sendTurnReview(rootID) {
+    const T = (zh, en) => currentLang === "en" ? en : zh;
+    const snap = reviewComments?.capture();
+    if (!snap?.items?.length) throw new Error(T("没有可发送的批注。", "No comments to send."));
+    if (!currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || isLoopConversation()) throw new Error(T("当前正在处理其他发送或操作，请稍后再试。", "Another send or action is in progress; try again shortly."));
+    const project = currentProject, scope = draftKey(), navigation = chatNavigation;
+    const root = lastLoadedTasks.find(task => task.id === rootID && !task.parent_id && task.project_id === project.id);
+    if (!root || !taskInCurrentView(root)) throw new Error(T("这一轮不在当前会话中，请回到该会话后再发送。", "This turn is not in the current conversation; open it there to send."));
+    if (cleanupPendingTask(root)) throw new Error(T("这一轮的远端清理待核验，请先检查 SSH。", "Remote cleanup for this turn is unconfirmed; check SSH first."));
+    const message = reviewComments.formatForPrompt(T("以下是对本轮改动的审阅批注（作者提示供协调员分派参考）。", "Review comments on this turn's changes (author hints help the coordinator route them)."), snap);
+    const running = ["pending", "running"].includes(root.status);
+    const current = () => project.id === currentProject?.id && scope === draftKey() && navigation === chatNavigation;
+    dispatchBusy = true; updateSendStopButton();
+    try {
+      if (running && !root.steer_after_turn) {
+        const response = await apiFetch(`/api/tasks/${encodeURIComponent(root.id)}/steer`, {method:"POST", body:{message, expected_run_id:root.run_id || ""}});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        if (!data || typeof data.id !== "string" || !data.id || data.status !== "queued") throw new Error(T("未确认补充回执，请先查看会话再决定是否重发。", "Steer receipt not confirmed; check the conversation before resending."));
+        reviewComments.sent(snap);
+        return {mode:"steer"};
+      }
+      // Ended (or an ACP turn that cannot be steered): one new turn via the coordinator.
+      const direct = root.channel === "direct";
+      const leader = direct ? null : root.mode === "leader" ? employees.find(e => e.id === root.assigned_employee_id) || teamEmployee() : dispatchAvailable("team") ? teamEmployee() : null;
+      const target = direct ? employees.find(e => e.id === root.assigned_employee_id) : leader || employees.find(e => e.id === root.assigned_employee_id);
+      if (!target) throw new Error(T("找不到协调员，请检查团队配置。", "Coordinator not found; check the team setup."));
+      const mode = direct || !leader ? "direct" : "leader";
+      if (!direct && root.conversation_id === currentConversationId && sessionWorkspace?.submitBlock()) throw new Error(sessionWorkspace.submitBlock());
+      const response = await apiFetch("/api/tasks", {method:"POST", body:{project_id:project.id, assigned_employee_id:target.id, channel:direct ? "direct" : "project", conversation_id:direct ? undefined : root.conversation_id || undefined, title:message.slice(0, 60), description:message, mode, ...(direct ? {} : workspaceExpectation(root.conversation_id))}});
+      const created = await response.json();
+      if (!response.ok) throw new Error(created?.error || `HTTP ${response.status}`);
+      if (!created?.id || created.project_id !== project.id || created.assigned_employee_id !== target.id || (!direct && root.conversation_id && created.conversation_id !== root.conversation_id)) throw new Error(T("未确认新一轮回执，请先查看会话再决定是否重发。", "New-turn receipt not confirmed; check the conversation before resending."));
+      reviewComments.sent(snap);
+      if (current() && !lastLoadedTasks.some(task => task.id === created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); setupTimelineScroll().resume(); }
+      return {mode:running ? "queued" : "turn"};
+    } finally {
+      dispatchBusy = false; updateSendStopButton();
+      if (project.id === currentProject?.id) { loadTasks(true); pollStatus(); }
+    }
   }
 
   async function stopCurrentTasks() {
     if (!currentProject || dispatchBusy || isLoopConversation()) return;
     const projectID = currentProject.id, scope = draftKey(), employeeID = currentView.type === "bot" ? currentView.id : conversationTarget(), conversationID = currentView.type === "project" ? currentConversationId || "" : "";
-    const single = isSingleBotChat() && !(conversationID && lastLoadedTasks.some(task => task.conversation_id === conversationID && !task.parent_id && (task.mode !== "direct" || task.loop_id))); // Team/Loop history: backend rejects Direct stop (Android uses the same rule)
+    const single = isSingleBotChat() && !(conversationID && conversationHasTeamHistory(conversationID)); // Team/Loop history: backend rejects Direct stop (Android uses the same rule)
     dispatchBusy = true; updateSendStopButton();
     try {
       const response = await apiFetch(single ? "/api/direct/stop" : "/api/team/stop", { method: "POST", body: {project_id:projectID,conversation_id:conversationID || undefined,...(single ? {assigned_employee_id:employeeID} : {})} });
@@ -1189,9 +1485,26 @@
 
   async function submitCurrentTask(queueNext = false) {
     const input = document.getElementById("chat-input-text");
-    const draft = input.value, reviewSnap = reviewComments?.capture();
-    const desc = reviewSnap ? reviewComments.formatForPrompt(draft, reviewSnap) : (draft.trim() || (chatAttachments?.has() ? (currentLang === "en" ? "Please review the attached files." : "请查看附件。") : ""));
+    const draft = input.value, reviewSnap = reviewComments?.capture({elements:true}); // code comments and page-element chips; sendTurnReview() stays code-only
+    const goal = window.BotsTeamContext?.persistentGoal?.(draft), sendPersist = goal != null;
+    if (sendPersist && !goal.trim() && !reviewSnap && !chatAttachments?.has()) {
+      showNotice(currentLang === "en" ? "Add a goal after the command. Persistent can use more tokens (up to 12 rounds)." : "请在命令后写下目标和完成标准。持续执行最多 12 轮，可能增加用量。");
+      focusComposerEnd(); return;
+    }
+    const content = goal ?? draft;
+    const desc = reviewSnap ? reviewComments.formatForPrompt(content, reviewSnap) : (content.trim() || (chatAttachments?.has() ? (currentLang === "en" ? "Please review the attached files." : "请查看附件。") : ""));
     if (!desc || !currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || isLoopConversation() || chatAttachments?.allowSend(desc, !queueNext && activeTaskIDs.size > 0) === false || window.BotsTeamModelGate?.blocks()) return;
+    const workspaceBlock = currentView.type === "project" ? sessionWorkspace?.submitBlock() : "";
+    if (workspaceBlock) { showNotice(workspaceBlock, true); return; }
+    // 「先出方案」 applies only to an idle team turn; with the switch on but unavailable nothing is sent
+    // (never silently as an ordinary turn).
+    const planFirstWanted = !queueNext && currentView.type === "project" && planFirstOn.get(draftKey()) === true, planFirst = planFirstWanted ? planFirstState() : null;
+    if (planFirst?.visible && planFirst.reason) { showNotice(window.BotsTeamPlanFirst.reasonText(planFirst.reason, currentLang === "en"), true); return; }
+    const sendPlanFirst = !!planFirst?.visible;
+    // The workspace selection this send was confirmed against; re-checked after every asynchronous step.
+    const workspaceSnapshot = currentView.type === "project" && currentConversationId ? sessionWorkspace?.snapshot() || null : null;
+    const workspaceUnchanged = () => !workspaceSnapshot || !!sessionWorkspace?.matches(workspaceSnapshot);
+    if (memberSteer?.get(draftKey())) { showNotice(currentLang === "en" ? "This draft is targeted at a member; it is never sent as a new turn. Press Esc or × to stop targeting first." : "这份草稿定向给某位成员，不会作为新一轮发送；请先按 Esc 或点 × 取消定向。", true); return; }
     if (queueNext && currentView.type === "project" && !currentConversationId) { showNotice(currentLang === "en" ? "Waiting for the active conversation; draft kept." : "正在等待当前会话就绪，草稿已保留。",true); return; }
     if (!dispatchAvailable()) return;
     const project = currentProject, target = currentView.type === "bot" ? currentView.id : conversationTarget();
@@ -1213,20 +1526,27 @@
     let sendReceipt; dispatchBusy = true; updateSendStopButton();
     try {
       const stillCurrent = () => navigation === chatNavigation && draftID === draftKey() && !historyMutationBusy() && !isLoopConversation() &&
-        target === dispatchTarget() && replying?.id === dispatchEmployee(target)?.id && dispatchAvailable(target);
+        target === dispatchTarget() && replying?.id === dispatchEmployee(target)?.id && dispatchAvailable(target) && workspaceUnchanged();
+      if (!workspaceUnchanged()) { showNotice(currentLang === "en" ? "This conversation's workspace changed before sending; nothing was sent and the draft is kept. Check the workspace and send again." : "发送前会话的工作区选择已变化，没有发送，草稿已保留；请确认工作区后再发送。", true); return; }
       const attachmentSnapshot = chatAttachments?.hasLocalDrafts?.() ? await chatAttachments.prepareForSend(stillCurrent) : chatAttachments?.capture();
+      if (navigation === chatNavigation && draftID === draftKey() && !workspaceUnchanged()) { showNotice(currentLang === "en" ? "This conversation's workspace changed before sending; nothing was sent and the draft is kept. Check the workspace and send again." : "发送前会话的工作区选择已变化，没有发送，草稿已保留；请确认工作区后再发送。", true); return; }
       if (attachmentSnapshot === null || !stillCurrent()) return;
+      if (sendPlanFirst && attachmentSnapshot?.ids?.length) { showNotice(window.BotsTeamPlanFirst.reasonText("attachments", currentLang === "en"), true); return; }
       sendReceipt = conversationUI?.sending(document.getElementById("chat-timeline"), currentLang === "en", {text:desc,name:replying?employeeDisplayName(replying):target,avatar:node=>mountBotAvatar(node,replying,24)});
       pendingSendReceipt = {node:sendReceipt,scope:draftID,navigation}; setupTimelineScroll().resume();
       const response = await apiFetch("/api/tasks", {
         method: "POST", body: {
           project_id: project.id, attachment_ids: attachmentSnapshot?.ids || [],
           assigned_employee_id: replying.id,
-          channel: botSubmission ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: desc, mode: target === "team" ? "leader" : "direct"
+          channel: botSubmission ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: desc, mode: target === "team" ? "leader" : "direct",
+          ...(botSubmission || !workspaceSnapshot?.expectation ? {} : {workspace_expectation: workspaceSnapshot.expectation}),
+          ...(sendPersist ? {persist: true} : {}),
+          ...(sendPlanFirst ? {plan_first: true} : {})
         }
       });
       if (!response.ok) {
         const error = await response.json();
+        if (sendPlanFirst && /^plan_first_/.test(error?.code || "")) throw new Error(window.BotsTeamPlanFirst.reasonText(error.code, currentLang === "en"));
         throw new Error(error.error || `HTTP ${response.status}`);
       }
       const created = typeof response.json === "function" ? await response.json() : null;
@@ -1313,11 +1633,36 @@
     }
   }
 
-  function cancelTaskRead() { taskSnapshot.reset(); }
+  function cancelTaskRead() { taskSnapshot.reset(); for (const snapshot of taskSnapshots.values()) snapshot.reset(); taskSnapshots.clear(); }
   function loadTasks(afterChange = false) {
     if (!currentProject) return;
     const projectID = currentProject.id;
-    return taskSnapshot.load((signal, current) => readTaskSnapshot(projectID, signal, current), afterChange === true);
+    if (!taskWindows) return taskSnapshot.load((signal, current) => readTaskSnapshot(projectID, signal, current), afterChange === true);
+    // One single-flight read per chat scope: a read for another chat never answers this one.
+    const key = timelineKey(), win = taskWindows.ensure(key);
+    if (!win.loaded) win.failed = false;
+    let snapshot = taskSnapshots.get(key);
+    if (!snapshot) {
+      taskSnapshots.set(key, snapshot = new window.BotsTeamProjectHistory.Snapshot());
+      for (const [old, idle] of [...taskSnapshots]) if (taskSnapshots.size > 6 && old !== key && !idle.flight) taskSnapshots.delete(old);
+    }
+    return snapshot.load((signal, current) => readTaskWindow(projectID, key, signal, current), afterChange === true);
+  }
+  function publishTasks(projectID, tasks) {
+    taskLoadFailureProject = "";
+    lastLoadedTasks = tasks;
+    if (timelineLoad?.projectID === projectID) { timelineLoad.tasks = true; timelineLoad.taskError = false; timelineLoad.finish(); }
+    if (!timelineLoad || timelineLoad.conversations) conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
+    if (currentView.type === "project") syncTargetPickerWithView();
+    filterAndRenderTimeline(tasks);
+    renderConversationRail();
+  }
+  function taskReadFailed(projectID) {
+    if (timelineLoad && !timelineLoad.tasks) { timelineLoad.taskError = true; timelineLoad.finish(); filterAndRenderTimeline(); }
+    if (taskLoadFailureProject !== projectID) {
+      taskLoadFailureProject = projectID;
+      showNotice(currentLang === "en" ? "Could not refresh tasks. The previous snapshot was kept." : "任务状态刷新失败，已保留上一份记录。", true);
+    }
   }
   async function readTaskSnapshot(projectID, signal, current) {
     try {
@@ -1325,22 +1670,121 @@
       const tasks = await res.json();
       if (!current() || projectID !== currentProject?.id) return;
       if (!res.ok || !Array.isArray(tasks)) throw new Error("Task snapshot unavailable");
-      taskLoadFailureProject = "";
-      lastLoadedTasks = tasks;
-      if (timelineLoad?.projectID === projectID) { timelineLoad.tasks = true; timelineLoad.taskError = false; timelineLoad.finish(); }
-      if (!timelineLoad || timelineLoad.conversations) conversationsUI?.observe(new Set(tasks.filter(task => task.channel !== "direct").map(task => task.conversation_id)));
-      if (currentView.type === "project") syncTargetPickerWithView();
-      filterAndRenderTimeline(tasks);
-      renderConversationRail();
+      publishTasks(projectID, tasks);
     } catch {
-      if (current() && projectID === currentProject?.id && timelineLoad && !timelineLoad.tasks) {
-        timelineLoad.taskError = true; timelineLoad.finish(); filterAndRenderTimeline();
-      }
-      if (current() && projectID === currentProject?.id && taskLoadFailureProject !== projectID) {
-        taskLoadFailureProject = projectID;
-        showNotice(currentLang === "en" ? "Could not refresh tasks. The previous snapshot was kept." : "任务状态刷新失败，已保留上一份记录。", true);
-      }
+      if (current() && projectID === currentProject?.id) taskReadFailed(projectID);
     }
+  }
+  async function readTaskPage(key, options, signal) {
+    const res = await apiFetch(TaskWindow.url(key, options), signal ? {signal} : undefined), data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    return data;
+  }
+  // The latest 20 turns of this chat, then every turn outside them that still has live or
+  // cleanup-pending work (approvals, questions, stop and Steer act on those), then turns
+  // held from earlier reads that were unsettled (so they never stay "running" here).
+  // An older server answers with the whole scope as an array; that is used as-is.
+  async function readTaskWindow(projectID, key, signal, current) {
+    const live = () => current() && projectID === currentProject?.id;
+    try {
+      const data = await readTaskPage(key, {}, signal);
+      if (!live()) return;
+      const win = taskWindows.ensure(key), result = win.apply(data);
+      if (!result.legacy) for (const anchor of win.needs(result.roots, cleanupPendingTask).slice(0, 12)) {
+        try { const extra = await readTaskPage(key, {around:anchor, count:1}, signal); if (!live()) return; win.apply(extra); }
+        catch (error) { if (error?.name === "AbortError" || !live()) return; } // keep the copy of that turn we had
+      }
+      if (key !== timelineKey()) return; // kept for when that chat is opened again
+      publishTasks(projectID, taskWindows.tasks(projectID, key));
+    } catch {
+      if (!live()) return;
+      const win = taskWindows.get(key);
+      if (win && !win.loaded && key === timelineKey()) { win.failed = true; filterAndRenderTimeline(); }
+      taskReadFailed(projectID);
+    }
+  }
+  function setTimelineBusy(busy) { const timeline = document.getElementById("chat-timeline"); if (busy) timeline.setAttribute("aria-busy", "true"); else timeline.removeAttribute("aria-busy"); }
+  // Republish after a page read that only adds turns; the first visible message stays put.
+  function showLoadedWindow(projectID, key, reset) {
+    const restore = timelineScroll?.pin() || (() => {});
+    lastLoadedTasks = taskWindows.tasks(projectID, key);
+    filterAndRenderTimeline(); restore();
+    if (reset) loadTasks(true); // history changed under us: the tail is read again
+  }
+  // "Load earlier": the 20 turns before the first loaded one. A failure pauses the
+  // automatic top-of-timeline loading until the user retries.
+  async function loadEarlierTurns(manual = false) {
+    const key = timelineKey(), win = currentWindow(), projectID = currentProject?.id, navigation = chatNavigation;
+    if (!win || win.legacy || win.earlier === "loading" || win.before() <= 0 || (!manual && win.earlier === "error")) return false;
+    const current = () => key === timelineKey() && navigation === chatNavigation && projectID === currentProject?.id;
+    win.earlier = "loading"; setTimelineBusy(true); filterAndRenderTimeline();
+    try {
+      const data = await readTaskPage(key, {before:win.firstRoot()});
+      if (taskWindows.get(key) !== win) return false;
+      const {reset} = win.apply(data); win.earlier = "idle";
+      if (current()) showLoadedWindow(projectID, key, reset);
+      return true;
+    } catch {
+      if (taskWindows.get(key) === win) win.earlier = "error";
+      if (current()) filterAndRenderTimeline();
+      return false;
+    } finally { if (current()) setTimelineBusy(false); }
+  }
+  // "Load this stretch": the turns right after an anchored range, toward the latest.
+  async function loadTurnGap(key, afterRoot) {
+    const win = taskWindows?.get(key), projectID = currentProject?.id, navigation = chatNavigation;
+    if (!win?.loaded || win.legacy || key !== timelineKey() || win.gapStatus.get(afterRoot) === "loading") return false;
+    const current = () => key === timelineKey() && navigation === chatNavigation && projectID === currentProject?.id;
+    win.gapStatus.set(afterRoot, "loading"); filterAndRenderTimeline();
+    try {
+      const data = await readTaskPage(key, {after:afterRoot});
+      if (taskWindows.get(key) !== win) return false;
+      const {reset} = win.apply(data); win.gapStatus.delete(afterRoot);
+      if (current()) showLoadedWindow(projectID, key, reset);
+      return true;
+    } catch {
+      if (taskWindows.get(key) === win) win.gapStatus.set(afterRoot, "error");
+      if (current()) filterAndRenderTimeline();
+      return false;
+    }
+  }
+  // Search, notifications and other "locate this task" entries: a turn outside the window
+  // is read around its own place (5 turns before it); within 60 turns of the latest the
+  // stretch up to the tail is filled, farther away a gap banner remains between them.
+  // Resolves false when superseded by navigation; throws when it still cannot be shown.
+  async function ensureTaskLoaded(taskID, alive = () => true) {
+    const key = timelineKey(), win = taskWindows?.get(key), projectID = currentProject?.id, navigation = chatNavigation;
+    if (!win || win.legacy || !taskID || win.has(taskID)) return true;
+    const current = () => alive() && key === timelineKey() && navigation === chatNavigation && projectID === currentProject?.id;
+    try {
+      win.apply(await readTaskPage(key, {around:taskID, count:TaskWindow.AROUND}));
+      if (!current()) return false;
+      const step = win.plan(taskID);
+      if (step) { win.apply(await readTaskPage(key, {after:step.after, count:step.count})); if (!current()) return false; }
+    } catch { if (!current()) return false; }
+    if (!current()) return false;
+    lastLoadedTasks = taskWindows.tasks(projectID, key); filterAndRenderTimeline();
+    if (!win.has(taskID)) throw new Error(currentLang === "en" ? "Conversation opened; history is still loading. Retry locating the result." : "会话已打开，历史仍在读取，请重试定位结果。");
+    return true;
+  }
+  const holdsRoot = (node, id) => node?.dataset?.conversationId === id || node?.dataset?.taskId === id || Array.from(node?.querySelectorAll?.("[data-task-id]") || []).some(item => item.dataset?.taskId === id);
+  function windowBanner(id, kind, onLoad) {
+    let banner = windowBanners.get(id);
+    if (!banner) { windowBanners.set(id, banner = new TaskWindow.Banner(kind, onLoad)); if (windowBanners.size > 32) windowBanners.delete(windowBanners.keys().next().value); }
+    return banner;
+  }
+  // "Earlier" pill on top; a gap pill before the first turn after each unloaded stretch.
+  // A conversation that is fully loaded shows neither.
+  function placeWindowBanners(layout) {
+    const key = timelineKey(), win = currentWindow();
+    if (!win || win.legacy) return layout;
+    const english = currentLang === "en", nodes = [...layout], before = win.before();
+    for (const gap of win.gaps()) {
+      const banner = windowBanner(`${key}:gap:${gap.after}`, "gap", () => loadTurnGap(key, gap.after)).update({count:gap.count, status:win.gapStatus.get(gap.after) || "idle", english});
+      const at = gap.before ? nodes.findIndex(node => holdsRoot(node, gap.before)) : -1;
+      if (at >= 0) nodes.splice(at, 0, banner); else if (!gap.before) nodes.push(banner);
+    }
+    return before > 0 ? [windowBanner(`${key}:earlier`, "earlier", () => loadEarlierTurns(true)).update({count:before, status:win.earlier, english}), ...nodes] : nodes;
   }
 
   function filterAndRenderTimeline(tasks = lastLoadedTasks) {
@@ -1475,7 +1919,7 @@
     try {
       const response=await apiFetch(`/api/tasks/${encodeURIComponent(ref.taskId)}/cancel`,{method:"POST",body:{expected_run_id:ref.runID||"",reason:"User interrupted this task; no automatic redispatch"}}), task=await response.json();
       if (!response.ok) throw new Error(task.error||`HTTP ${response.status}`);
-      if (projectID===currentProject?.id) { const index=lastLoadedTasks.findIndex(item=>item.id===task.id); if(index>=0)lastLoadedTasks[index]=task; filterAndRenderTimeline(); }
+      if (projectID===currentProject?.id) { const index=lastLoadedTasks.findIndex(item=>item.id===task.id); if(index>=0)lastLoadedTasks[index]=task; taskWindows?.get(timelineKey())?.put(task); filterAndRenderTimeline(); }
     } catch(error) { showNotice(error.message,true); }
     finally { interruptingTasks.delete(ref.taskId); updateTaskActions(ref); if(projectID===currentProject?.id)loadTasks(true); }
   }
@@ -1496,7 +1940,7 @@
         return task;
       }));
       if(projectID===currentProject?.id){
-        for(const result of results)if(result.status==="fulfilled"){const index=lastLoadedTasks.findIndex(task=>task.id===result.value.id);if(index>=0)lastLoadedTasks[index]=result.value;}
+        for(const result of results)if(result.status==="fulfilled"){const index=lastLoadedTasks.findIndex(task=>task.id===result.value.id);if(index>=0)lastLoadedTasks[index]=result.value;taskWindows?.get(timelineKey())?.put(result.value);}
         const failures=results.filter(result=>result.status==="rejected");
         if(failures.length)showNotice(`${currentLang==="en"?"Some Bot tasks could not be stopped":"部分 Bot 任务未能停止"}: ${failures.map(result=>result.reason?.message||String(result.reason)).join("; ")}`,true);
       }
@@ -1563,8 +2007,10 @@
     if (!teamBlockUI && typeof window !== "undefined" && window.BotsTeamTeamBlock) teamBlockUI = new window.BotsTeamTeamBlock.UI({
       employee: id => employees.find(member => member.id === id), name: employeeDisplayName, avatar: (container, emp, size) => mountBotAvatar(container, emp, size),
       focus: focusTask, locate:id=>longConversation?.revealTask(id), refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
+      steer: targetMember, steerable: memberSteerable, steering: taskID => !!memberSteer?.is(taskID),
       continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
       runs: id => messageProjection ? [...messageProjection.state(id).runs.values()] : [], todos: id => taskStreams[id]?.todos, capability: id => pendingCapabilities.get(id) || "",
+      locateApproval, capabilityLabel,
       markdownOptions, version: () => fileRenderVersion,
       handoff: (task, fetch) => deliveryUI?.peek(task, fetch ? scheduleTimelineRender : null), path: path => window.BotsTeamMessages?.localPath(path, window.BotsTeamWorkspace.root(currentProject) || "") || path
     });
@@ -1582,6 +2028,11 @@
   function teamBoard(plan, node, rootID, view) {
     const block = teamBlock(), entries = plansFor(rootID, true), children = view.tasks.filter(task => task.parent_id === rootID);
     const batch = block ? window.BotsTeamTeamBlock.batch(plan, entries, children) : null;
+    // An approved 「先出方案」 panel becomes this turn's first team block in place.
+    if (!node && block) node = planFirstUI?.adopt(rootID) || null;
+    // Member tasks can arrive before the persisted plan: the interim block that took the panel stays this batch's element.
+    const interim = `plan:children:${rootID}`, held = planFirstUI?.held(rootID);
+    if (!node && block && held && plan.id !== interim && messageNodes.get(interim) === held) { node = held; messageNodes.delete(interim); }
     if (!node) node = block ? block.create() : document.createElement("section");
     block?.update(node, {plan: batch.plan, tasksByID: view.tasksByID, rootID, latest: rootID === view.latest && (!entries.length || entries.at(-1).id === plan.id), startedAt: plan.time, english: currentLang === "en",
       extra: batch.extra, batchID:plan.id, title:batch.plan.summary, batchNumber: batch.number, stopTasks: children});
@@ -1598,13 +2049,17 @@
     const entering = beginTimelineRender(timeline);
     longConversation?.begin(timelineKey(), tasks);
     const restoring = timelineLoad && timelineLoad.projectID === currentProject?.id && timelineLoad.status !== "ready";
-    if (restoring) {
+    // Bounded history: a chat opened for the first time has nothing to show until its tail arrives.
+    const scopeWindow = !restoring && !tasks.length ? taskWindows?.get(timelineKey()) : null;
+    const scopeState = scopeWindow && !scopeWindow.loaded ? (scopeWindow.failed ? "error" : taskSnapshots.get(timelineKey())?.flight ? "loading" : "") : "";
+    if (restoring || scopeState) {
+      const state = restoring ? timelineLoad.status : scopeState;
       const status = document.createElement("div"); status.className = "workbench-empty timeline-load-state"; status.setAttribute("role", "status");
-      status.textContent = timelineLoad.status === "error" ? (currentLang === "en" ? "Could not load this conversation. Your draft is kept. " : "未能载入目标对话，草稿已保留。 ") : (currentLang === "en" ? "Loading conversation…" : "正在载入目标对话…");
-      if (timelineLoad.status === "slow") status.textContent = currentLang === "en" ? "Still loading this conversation… " : "仍在载入对话，请稍候… ";
-      if (["error", "slow"].includes(timelineLoad.status)) {
+      status.textContent = state === "error" ? (currentLang === "en" ? "Could not load this conversation. Your draft is kept. " : "未能载入目标对话，草稿已保留。 ") : (currentLang === "en" ? "Loading conversation…" : "正在载入目标对话…");
+      if (state === "slow") status.textContent = currentLang === "en" ? "Still loading this conversation… " : "仍在载入对话，请稍候… ";
+      if (["error", "slow"].includes(state)) {
         const retry = document.createElement("button"); retry.type = "button"; retry.className = "text-btn"; retry.textContent = currentLang === "en" ? "Retry" : "重试";
-        retry.addEventListener("click", retryTimelineLoad); status.appendChild(retry);
+        retry.addEventListener("click", restoring ? retryTimelineLoad : () => loadTasks()); status.appendChild(retry);
       }
       timeline.replaceChildren(...[hero, status].filter(Boolean)); if (hero) hero.style.display = "none";
       longConversation?.finish(); timelineScroll.end(false); updateSendStopButton(); return;
@@ -1616,7 +2071,7 @@
     // Initial mounting compacts settled earlier batches; live updates never fold
     // a batch merely because it ended or another dispatch arrived.
     const parents=new Set(single?[]:tasks.map(task=>task.parent_id).filter(Boolean)),planless=entry=>entry.kind==="reply"&&entry.latest&&!entry.task.parent_id&&parents.has(entry.task.id)&&!plansFor(entry.task.id).length;
-    const teamView={tasks,tasksByID,latest:[...entries].reverse().find(entry=>!entry.task.parent_id)?.task.id};
+    const teamView={tasks,tasksByID,latest:[...entries].reverse().find(entry=>!entry.task.parent_id&&entry.kind!=="restore")?.task.id};
     timelineRendering=true;let nodes;try{nodes=entries.map(entry=>{
       const task=entry.task;let node=messageNodes.get(entry.id);
       if(entry.kind==="user" || entry.kind==="steer") {
@@ -1646,6 +2101,7 @@
         }
       }
       else if(entry.kind==="plan") node=teamBoard(entry,node,task.id,teamView);
+      else if(entry.kind==="restore") node=turnRestoreUI?turnRestoreUI.row(entry,node):null;
       else {
         let ref=messageRefs.get(entry.id);
         if(!ref){node=createChatCard(task,entry.id,!entering&&entry.latest&&["pending","running"].includes(entry.status));ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
@@ -1676,10 +2132,15 @@
         // The Leader's plan is part of the message that created it: its team block
         // sits right under that Run's words, not pinned to the top of the turn.
         let boardCount = 0;
-        if (plans.length || ref.planSlot) {
+        // 「先出方案」: the draft waits for confirmation in the turn's team block (never a separate pending list).
+        const planDraftNode = !task.parent_id && task.plan_first && entry.latest && !single ? planFirstUI?.node(task) || null : null;
+        if (plans.length || ref.planSlot || planDraftNode) {
           if (!ref.planSlot) { ref.planSlot = document.createElement("div"); ref.planSlot.className = "chat-card-pipelines"; }
           if (ref.planSlot.parentElement !== ref.card) { const at = Array.from(ref.card.children).indexOf(ref.sumContent?.parentElement); ref.card.insertBefore(ref.planSlot, ref.card.children[at >= 0 ? at + 1 : 1] || null); }
-          const boards = plans.map(plan => teamBoard(plan, messageNodes.get(plan.id), task.id, teamView)).filter(Boolean); boardCount = boards.length;
+          const boards = plans.map(plan => teamBoard(plan, messageNodes.get(plan.id), task.id, teamView)).filter(Boolean);
+          const panel = planDraftNode && !boards.includes(planDraftNode) && planFirstUI?.node(task) ? planDraftNode : null;
+          if (panel) boards.push(panel);
+          boardCount = boards.length;
           if (longConversation) longConversation.placeBoards(ref.planSlot, boards);
           else if (boards.length !== ref.planSlot.children.length || boards.some((board, index) => ref.planSlot.children[index] !== board)) ref.planSlot.replaceChildren(...boards);
           ref.planSlot.hidden = !boards.length;
@@ -1703,17 +2164,19 @@
     // A single-Bot view never delegates, so any member reply here belongs to an
     // earlier team turn of this conversation, already shown as a team-block row.
     const placed = grouped ? nodes : nodes.map((node,index)=>entries[index].kind==="reply"&&tasksByID.has(entries[index].task.parent_id)?null:node);
-    const layout = grouped ? conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en") : turnUsageUI && messageProjection ? turnUsageUI.layout(messageProjection.group(entries,tasks),entries,placed,group=>turnChangesUI?.card(group)) : placed;
+    const layout = grouped ? conversationUI.layout(entries,nodes,tasks,currentProject?.id||"",currentLang==="en") : turnUsageUI && messageProjection ? turnUsageUI.layout(messageProjection.group(entries,tasks),entries,placed,group=>turnChangesUI?.single(group)) : placed;
     const receipt = pendingSendReceipt?.scope===draftKey() && pendingSendReceipt.navigation===chatNavigation ? pendingSendReceipt.node : null;
-    const desired=[hero,...layout,receipt].filter(Boolean);
+    const desired=[hero,...placeWindowBanners(layout),receipt].filter(Boolean);
     if(timeline.insertBefore){for(let i=0;i<desired.length;i++){if(timeline.children[i]!==desired[i])timeline.insertBefore(desired[i],timeline.children[i]||null);}const keep=new Set(desired);for(const child of Array.from(timeline.children))if(!keep.has(child))child.remove();}
     else timeline.replaceChildren(...desired);
     lastTimelineIDs = new Set(entries.map(entry=>entry.id));
+    retainTimeline(timelineKey(), entries, tasks);
     if(hero)hero.style.display=tasks.length?"none":"";
     longConversation?.finish();
     timelineScroll.end(tasks.length > 0);
     updateSendStopButton();
     workbench?.syncBrowserContext?.();
+    workbench?.nativeBrowser?.renderPick?.(); // a pick started in another chat or draft ends here
     if(workbench?.inspectedTaskID)workbench.refreshMember?.(workbench.inspectedTaskID);
   }
 
@@ -1959,11 +2422,22 @@
   // --- SSE Event Stream ---
 
   const streams = new window.BotsTeamProjectHistory.Streams({project:()=>currentProject?.id, event:handleStreamEvent,
-    connect:cached=>{ timelineLoad?.scope(cached); streamState = "connecting"; renderConnectionStatus(); },
-    disconnected:()=>{ streamState = "reconnecting"; renderConnectionStatus(); },
-    ready:catchUp=>{ streamState = "connected"; statusReachable = true; renderConnectionStatus(); timelineLoad?.replayed(); if (catchUp || timelineLoad?.taskError) loadTasks(true); pollPermissions(); questionInbox?.refresh(); },
-    update:()=>{ scheduleTaskRefresh(); pollPermissions(); questionInbox?.refresh(); scheduleWorkspaceRefresh(); }
+    connect:cached=>{ evidenceResync = cached; replayedRestores.clear(); timelineLoad?.scope(cached); streamState = "connecting"; renderConnectionStatus(); },
+    disconnected:()=>{ evidenceResync = true; streamState = "reconnecting"; renderConnectionStatus(); },
+    ready:catchUp=>{ streamState = "connected"; statusReachable = true; renderConnectionStatus(); timelineLoad?.replayed(); if (catchUp || timelineLoad?.taskError) loadTasks(true); resyncTurnEvidence(); pollPermissions(); questionInbox?.refresh(); },
+    update:()=>{ scheduleTaskRefresh(); pollPermissions(); questionInbox?.refresh(); scheduleWorkspaceRefresh(); recentRail?.invalidate(); if (taskWindows) conversationsUI?.refreshOrder()?.catch?.(() => {}); } // other chats' running/cleanup state
   });
+  // Replayed events never invalidate evidence one by one; after a reconnect the
+  // turns on screen (and any turn with replayed restore events) are re-read once.
+  let evidenceResync = false; const replayedRestores = new Set();
+  function resyncTurnEvidence() {
+    const ids = [...replayedRestores], again = evidenceResync;
+    replayedRestores.clear(); evidenceResync = false;
+    if (!again) return;
+    turnEvidenceUI?.refresh(ids);
+    turnReviewUI?.refresh();
+    sessionWorkspace?.reconnected();
+  }
   function startSSE(force = true) {
     if (!currentProject) return;
     const ordinary = currentView.type === "project" && conversationsUI && !isDirectoryless() && !isLoopConversation();
@@ -1983,8 +2457,13 @@
     if (ev.id && ev.id <= stream.lastID && !steerEvent) return;
     if (!steerEvent) stream.lastID = Math.max(stream.lastID,ev.id || 0);
     messageProjection?.ingest(ev);
+    if (ev.type === "turn_restored" || ev.type === "restore_reconciled") {
+      try { const data = JSON.parse(ev.payload); if (ev.type === "turn_restored") turnRestoreUI?.record(data); else turnRestoreUI?.reconciled(data, ev.task_id); } catch { /* not a receipt */ }
+      if (!replay) turnEvidenceUI?.invalidate(ev.task_id); // the turn's checks now describe older content
+      else replayedRestores.add(ev.task_id);
+    }
     if (!steerEvent) activityProjection?.ingest(ev);
-    if (!memberOnly && ev.type.startsWith("permission_") && !replay) pollPermissions();
+    if (!memberOnly && ev.type.startsWith("permission_") && !replay) { pollPermissions(); recentRail?.invalidate(); }
     if (!memberOnly) questionInbox?.event(ev,replay);
     if (ev.type === "team_plan") {
       try {
@@ -2027,45 +2506,79 @@
     workbench?.event(ev, employee ? employeeDisplayName(employee) : "", replay);
     if (memberOnly) return; // The inspector consumes history, not navigation or project invalidations.
     const terminal=["task_completed","task_failed","task_cancelled","task_interrupted"].includes(ev.type);
-    const changesTasks = !record || ev.type.startsWith("question_") || ["team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type) || terminal;
+    if(ev.type==="plan_decision"&&!replay)planFirstUI?.changed(ev.task_id);
+    if(ev.type==="task_phase"&&!replay&&ev.task_id)planFirstUI?.changed(ev.task_id);
+    const changesTasks = !record || ev.type.startsWith("question_") || ["plan_decision","team_plan","task_created","run_starting","task_phase","task_interrupt_requested","dispatch_paused","task_retry_requested","remote_execution","remote_cleanup_confirmed","remote_cleanup_external"].includes(ev.type) || terminal;
     if (!replay && changesTasks) scheduleTaskRefresh();
     let mutatesFiles=false;
-    if(ev.type==="tool_execution_end"){try{mutatesFiles=["write","edit","bash"].includes(JSON.parse(ev.payload).toolName);}catch{}}
-    if(terminal||mutatesFiles)scheduleWorkspaceRefresh();
-    if(steerEvent || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.run_id&&["context_usage","model_observation"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("memory_")||terminal)scheduleTimelineRender();
+    if(ev.type==="tool_execution_end"){try{const tool=JSON.parse(ev.payload).toolName;mutatesFiles=["write","edit","bash"].includes(tool);if(!replay&&tool==="preview_service")workbench?.services?.refresh();}catch{}}
+    if(terminal||mutatesFiles||ev.type==="turn_restored"||ev.type==="restore_reconciled")scheduleWorkspaceRefresh();
+    if(terminal&&!replay)sessionWorkspace?.refreshIfLive();
+    if(steerEvent || ev.type==="turn_restored" || ev.type==="restore_reconciled" || ["auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","team_plan","todo_update","tool_execution_start","tool_execution_end","task_phase","loop_round","persist_round","remote_execution","remote_cleanup_confirmed","remote_cleanup_external","compaction_summary"].includes(ev.type)||ev.run_id&&["context_usage","model_observation"].includes(ev.type)||ev.type.startsWith("permission_")||ev.type.startsWith("question_")||ev.type.startsWith("memory_")||terminal)scheduleTimelineRender();
     return replay && changesTasks; // One catch-up at the boundary, not one per historical event.
   }
 
   // --- Workspace Files & Editor (Retained IDE Experience) ---
 
+  // "@" file references read only the list of this project, chat and actual workspace.
+  let mentionFiles = {key: "", status: "loading", files: [], complete: false}, mentionsUI = null;
+  function mentionFileKey() { return currentProject ? JSON.stringify([currentProject.id, draftKey(), sessionWorkspace ? sessionWorkspace.viewState().key ?? "" : "main"]) : ""; }
+  let fileListNotice = 0;
   async function loadFiles() {
     if (!currentProject || isDirectoryless()) return;
     const projectID = currentProject.id, sequence = ++fileListSequence;
+    let waiting = false, key = "", token = "";
+    fileListLoading = sequence;
+    // A list belongs to the project, chat and workspace it was requested for; a late answer is dropped.
+    const current = () => sequence === fileListSequence && projectID === currentProject?.id && (!key || mentionFileKey() === key && (sessionWorkspace?.token() || "") === token);
     try {
-      const res = await apiFetch(`/api/files?project_id=${encodeURIComponent(projectID)}`);
-      const files = await res.json();
+      // A conversation's separate workspace is listed through its selector; an unusable selection lists
+      // nothing rather than the main folder.
+      const view = sessionWorkspace ? await sessionWorkspace.ready() : null;
       if (sequence !== fileListSequence || projectID !== currentProject?.id) return;
+      // Resolved for a conversation the user already left: list again for the one now shown.
+      if (view?.stale) return loadFiles();
+      if (view && view.projectID !== projectID) return;
+      // Still unresolved: keep the current list and list again once the selection is known.
+      if (view?.pending) { waiting = true; sessionWorkspace.ready().then(() => { if (sequence === fileListSequence) loadFiles(); }); return; }
+      if (view && sessionWorkspace.viewState().key !== view.key) return loadFiles();
+      key = mentionFileKey(); token = sessionWorkspace?.token() || "";
+      const unusable = sessionWorkspace?.unusable(view) || "";
+      if (unusable) { renderFileList([], "unavailable", key); const empty = document.querySelector("#file-list .empty-state"); if (empty) empty.textContent = sessionWorkspace.reason(unusable); return; }
+      const res = await apiFetch(`/api/files?project_id=${encodeURIComponent(projectID)}${view?.selector ? window.BotsTeamSessionWorkspace.query(view.selector) : ""}`);
+      const files = await res.json();
+      if (!current()) return;
       if (res.status === 503 && window.BotsTeamWorkspace?.isRemote(currentProject)) {
         // An offline SSH project is a state, not an error: no local fallback, show how to reconnect.
-        renderFileList([]);
+        renderFileList([], "unavailable", key);
         const empty = document.querySelector("#file-list .empty-state");
         if (empty) { empty.textContent = currentLang === "en" ? "SSH not connected. " : "SSH 未连接。"; const reconnect = sshRecover()?.button("text-btn"); if (reconnect) empty.appendChild(reconnect); }
         return;
       }
-      if (workspaceMissing?.files(res.ok, res.status, files)) { renderFileList([]); const empty = document.querySelector("#file-list .empty-state"); if (empty) empty.textContent = workspaceMissing.emptyText(); return; }
+      if (workspaceMissing?.files(res.ok, res.status, files)) { renderFileList([], "unavailable", key); const empty = document.querySelector("#file-list .empty-state"); if (empty) empty.textContent = workspaceMissing.emptyText(); return; }
       if (!res.ok) throw new Error(files.error || `HTTP ${res.status}`);
-      renderFileList(Array.isArray(files) ? files : []);
+      renderFileList(Array.isArray(files) ? files : [], Array.isArray(files) ? "ready" : "unavailable", key);
+      // A later successful read clears the error a transient failure left behind (only if it is still shown).
+      if (fileListNotice && fileListNotice === noticeVersion) showNotice("");
+      fileListNotice = 0;
     } catch (error) {
-      if (sequence === fileListSequence && projectID === currentProject?.id) showNotice(t("filesLoadError") + error.message, true);
+      if (!current()) return;
+      // "@" then says this workspace's list is unavailable instead of loading forever; the panel keeps its list.
+      if (key) mentionFiles = {key, status: "unavailable", files: [], complete: false};
+      fileListNotice = showNotice(t("filesLoadError") + error.message, true);
+    } finally {
+      if (!waiting && fileListLoading === sequence) fileListLoading = 0;
     }
   }
 
-  function renderFileList(files) {
+  function renderFileList(files, status = "ready", key = mentionFileKey()) {
+    // The server lists at most 5000 paths: even a full list never proves a file is absent.
+    mentionFiles = {key, status, files: status === "ready" ? (files || []).filter(path => typeof path === "string") : [], complete: status === "ready" && (files || []).length < 5000};
     const list = document.getElementById("file-list"), remote = !!window.BotsTeamWorkspace?.isRemote(currentProject);
     const projectDownload = document.getElementById("btn-download-project");
     if (projectDownload) projectDownload.hidden = !remote;
     // An unchanged list skips the link version bump, reply re-render and list rebuild; empty/error lists always render.
-    const signature = files?.length ? JSON.stringify([currentProject?.id, remote, currentLang, window.BotsTeamWorkspace?.root(currentProject) || "", getFileEditor().path, files]) : "";
+    const signature = files?.length ? JSON.stringify([currentProject?.id, remote, currentLang, window.BotsTeamWorkspace?.root(currentProject) || "", getFileEditor().path, files, sessionWorkspace?.viewState().key || ""]) : "";
     if (signature && signature === fileListSignature && list.firstElementChild && workbench?.filesLoaded !== false) return; fileListSignature = signature; fileRenderVersion++;
     workbench?.setFiles(files || []);
     Object.values(taskCards).forEach(ref => { if (ref.lastSummary) renderMessageBody(ref, stoppedText(ref,ref.lastSummary)); });
@@ -2114,7 +2627,9 @@
       markdownOptions, download: downloadRemote, employeeName: id => { const emp = employees.find(e=>e.id===id); return emp && employeeDisplayName(emp); },
       viewOnly: true, // files and turn changes are for reading; no in-app Save
       reviewComments: () => reviewComments, latestTaskID: () => lastLoadedTasks.filter(t => taskInCurrentView(t) && !t.parent_id).at(-1)?.id || "",
-      readOnly: () => !!projectManager?.deleting.has(currentProject?.id)
+      scope: () => draftKey(), turnLabel, reviewTurn: (taskID, projectID, options) => !!turnReviewUI?.open(taskID, projectID, options),
+      readOnly: () => !!projectManager?.deleting.has(currentProject?.id),
+      workspace: () => sessionWorkspace
     });
     return fileEditor;
   }
@@ -2136,6 +2651,8 @@
   async function downloadRemote(filePath, folder = false, notEditable = false, source = null) {
     if (downloadBusy) return {error:currentLang === "en" ? "Another download is being checked." : "正在检查另一个下载，请稍候。"}; if (!currentProject || !(window.BotsTeamWorkspace?.isRemote(currentProject)||window.BotsTeamWorkspace?.has(currentProject))) return;
     const english = currentLang === "en", projectID = currentProject.id, scope = draftKey(), remote = window.BotsTeamWorkspace.isRemote(currentProject);
+    const refusal = remote ? "" : hostFileRefusal();
+    if (refusal) { showNotice(refusal, true); return {error:refusal}; }
     const query = `project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(filePath || "")}${folder ? "&folder=1" : ""}`;
     downloadBusy = true; let checkNotice = showNotice(english ? "Checking download…" : "正在检查下载…");
     try {
@@ -2249,7 +2766,9 @@
   }
 
   function handleComposerKeydown(event) {
+    if (mentionsUI?.keydown(event)) return; // an open "@" menu owns arrows, Enter, Tab and Esc
     if (mainContextUI()?.keydown(event)) return;
+    if (memberSteer?.keydown(event)) return; // Esc: back to guiding the whole turn
     if (currentProject && !isLoopConversation() && composerHistory?.keydown(event, document.getElementById("chat-input-text"), draftKey())) { saveComposerDraft(); return; }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
@@ -2303,21 +2822,46 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:openTurn});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice,changed:()=>{questionDialog?.refresh();window.BotsTeamLoops?.syncAttention({loops:conversationsUI?.loopConversations,questions:[...questionInbox?.items?.values()||[]],permissions:permissionSnapshot,tasks:lastLoadedTasks,english:currentLang==="en"});}});
-    if(window.BotsTeamPrompts)questionDialog=new window.BotsTeamPrompts.QuestionDialog(document.getElementById("question-dialog"),document.getElementById("question-stack"),{language:()=>currentLang,scope:timelineKey,pending:id=>questionInbox?.items.get(id)});
-    if(window.BotsTeamLongConversation)longConversation=new window.BotsTeamLongConversation(document.getElementById("batch-navigation"),{english:()=>currentLang==="en",timeline:()=>document.getElementById("chat-timeline"),scroll:()=>timelineScroll,cards:()=>taskCards,todos:id=>taskStreams[id]?.todos,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):id;},focus:focusTask});
+    if(window.BotsTeamPrompts)questionDialog=new window.BotsTeamPrompts.QuestionDialog(document.getElementById("question-dialog"),document.getElementById("question-stack"),{language:()=>currentLang,scope:timelineKey,pending:id=>questionInbox?.items.get(id),approvals:()=>approvalCards.size>0,dock:()=>{const parent=document.querySelector(".composer-inbox"),before=document.getElementById("approval-banner");return parent&&before?.parentNode===parent?{parent,before}:null;}});
+    if(window.BotsTeamLongConversation)longConversation=new window.BotsTeamLongConversation(document.getElementById("batch-navigation"),{english:()=>currentLang==="en",timeline:()=>document.getElementById("chat-timeline"),scroll:()=>timelineScroll,cards:()=>taskCards,todos:id=>taskStreams[id]?.todos,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):id;},focus:focusTask,earlier:()=>{const win=currentWindow();const count=win&&!win.legacy?win.before():0;return count>0?{count,loading:win.earlier==="loading",load:()=>loadEarlierTurns(true)}:null;}});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
-    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail,onLoopOpen:loadTasks});
-    const historyOptions = {api:apiFetch, language:()=>currentLang, navigation:()=>chatNavigation, busy:()=>dispatchBusy||retryBusy||workspaceAttachBusy||conversationsUI?.busy, canLeave:canLeaveProject, project:()=>currentProject, activateProject:(project,view)=>{viewSwitchSequence++;return activateProject(project,view);}, conversations:()=>conversationsUI, loadTasks, focusTask, ready:()=>!timelineLoad||timelineLoad.status==="ready", locate:node=>timelineScroll?.hold(node)}; window.BotsTeamHistoryNavigation?.init(historyOptions); window.BotsTeamNotifications?.init({api:apiFetch, language:()=>currentLang, notice:showNotice, showModal, hideModal, navigate:window.BotsTeamHistoryNavigation?.(historyOptions), projectName:id=>{const p=projects.find(x=>x.id===id);return p?projectDisplayName(p):"";}, employeeName:id=>{const m=employees.find(e=>e.id===id);return m?employeeDisplayName(m):"";}, viewing:()=>currentProject&&!activeModals().length?{project_id:currentProject.id,conversation_id:currentView.type==="project"?currentConversationId:"",employee_id:currentView.type==="bot"?currentView.id:""}:null, refreshActions:()=>Promise.allSettled([pollPermissions(),questionInbox?.refresh()]), openCredential:async id=>{await credentialInbox?.refresh();return credentialInbox?.current?.id===id;}, openLoops:()=>{openLoopTask();return !!document.getElementById("loops-modal")?.classList.contains("active");}});
-    if (window.BotsTeamRecentRail) recentRail = new window.BotsTeamRecentRail({...historyOptions, navigation:()=>`${viewSwitchSequence}:${chatNavigation}`, query:()=>sidebarSearchQuery, name:id=>{const emp=employees.find(e=>e.id===id); return emp && employeeDisplayName(emp);}, selected:r=>currentProject?.id===r.project_id && (r.channel==="direct" ? currentView.type==="bot" && currentView.id===r.employee_id : currentView.type==="project" && currentConversationId===r.conversation_id), notice:msg=>showNotice(msg,true)});
+    if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail,onLoopOpen:loadTasks,workspaceTag:item=>sessionWorkspace?.summary(item.id,item)||null,workspaceMenu:()=>sessionWorkspace?.openMenu(),status:item=>recentRail?.conversationStatus(currentProject?.id||"",item)||null});
+    const historyOptions = {api:apiFetch, language:()=>currentLang, navigation:()=>chatNavigation, busy:()=>dispatchBusy||retryBusy||workspaceAttachBusy||conversationsUI?.busy, canLeave:canLeaveProject, project:()=>currentProject, activateProject:(project,view)=>{viewSwitchSequence++;return activateProject(project,view);}, conversations:()=>conversationsUI, loadTasks, focusTask, ready:()=>!timelineLoad||timelineLoad.status==="ready", locate:node=>timelineScroll?.hold(node), ensureTask:taskWindows?ensureTaskLoaded:null}; historySearch = window.BotsTeamHistoryNavigation?.init(historyOptions) || null; window.BotsTeamNotifications?.init({api:apiFetch, language:()=>currentLang, notice:showNotice, showModal, hideModal, navigate:window.BotsTeamHistoryNavigation?.(historyOptions), projectName:id=>{const p=projects.find(x=>x.id===id);return p?projectDisplayName(p):"";}, employeeName:id=>{const m=employees.find(e=>e.id===id);return m?employeeDisplayName(m):"";}, viewing:()=>currentProject&&!activeModals().length?{project_id:currentProject.id,conversation_id:currentView.type==="project"?currentConversationId:"",employee_id:currentView.type==="bot"?currentView.id:""}:null, refreshActions:()=>Promise.allSettled([pollPermissions(),questionInbox?.refresh()]), openCredential:async id=>{await credentialInbox?.refresh();return credentialInbox?.current?.id===id;}, openLoops:()=>{openLoopTask();return !!document.getElementById("loops-modal")?.classList.contains("active");}});
+    if (window.BotsTeamRecentRail) recentRail = new window.BotsTeamRecentRail({...historyOptions, navigation:()=>`${viewSwitchSequence}:${chatNavigation}`, query:()=>sidebarSearchQuery, name:id=>{const emp=employees.find(e=>e.id===id); return emp && employeeDisplayName(emp);}, selected:r=>currentProject?.id===r.project_id && (r.channel==="direct" ? currentView.type==="bot" && currentView.id===r.employee_id : currentView.type==="project" && currentConversationId===r.conversation_id), notice:msg=>showNotice(msg,true), inform:msg=>showNotice(msg), focusComposer:focusComposerEnd, attend:r=>window.BotsTeamNotifications?.openPending?.(r.notification_id),
+      // One status read serves Recent, the project rail (with this project's full status) and the approval banner.
+      sidebarProject:()=>currentView.type==="project"&&currentProject&&!isDirectoryless()?currentProject.id:"", background:()=>!!currentProject, onStatus:()=>{renderConversationRail();renderApprovalElsewhere();}});
     if(window.BotsTeamAttachments)chatAttachments=new window.BotsTeamAttachments.Attachments({api:apiFetch,language:()=>currentLang,notice:showNotice,change:updateSendStopButton,running:()=>activeTaskIDs.size>0,disabled:()=>dispatchBusy||workspaceAttachBusy||historyMutationBusy()||isLoopConversation(),allowLargePaste:()=>!(window.BotsTeamWorkspace?.isRemote?.(currentProject)&&!window.BotsTeamCapabilities?.supports?.(dispatchEmployee(),"attachments_remote")),scope:()=>({key:draftKey(),project_id:currentProject?.id||"",conversation_id:currentView.type==="bot"?"":currentConversationId,channel:currentView.type==="bot"?"direct":"project",employee_id:currentView.type==="bot"?currentView.id:conversationTarget()==="team"?currentProject?.leader_employee_id:conversationTarget()})});
-    if(window.BotsTeamReviewComments)reviewComments=new window.BotsTeamReviewComments.ReviewComments({language:()=>currentLang,scope:()=>draftKey(),change:updateSendStopButton,notice:showNotice,open:(p,m,l)=>openFile(p,m,l)});
+    if(window.BotsTeamReviewComments)reviewComments=new window.BotsTeamReviewComments.ReviewComments({language:()=>currentLang,scope:()=>draftKey(),change:updateSendStopButton,notice:showNotice,open:(p,m,l)=>openFile(p,m,l),openElement:item=>workbench?.revealElement(item)});
     if(window.BotsTeamQueuePolish)queuePolish=new window.BotsTeamQueuePolish.QueuePolish({api:apiFetch,language:()=>currentLang,scope:()=>draftKey(),notice:showNotice,tasks:()=>lastLoadedTasks.filter(taskInCurrentView),runningRoot:currentSteerRoot,onDraftChanged:updateSendStopButton,refreshTasks:()=>loadTasks(true)});
     if(window.BotsTeamConnectionHealth){connectionHealth=new window.BotsTeamConnectionHealth.ConnectionHealth({isStreamOpen:()=>streams?.main?.source?.readyState===1,reconnect:()=>startSSE(false)});connectionHealth.bind();}
-    if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:openTurn,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
+    const memberName = id => { const member = employees.find(e => e.id === id); return member ? employeeDisplayName(member) : ""; };
+    const reviewTurn = (taskID, projectID, options) => !!turnReviewUI?.open(taskID, projectID, options);
+    if (window.BotsTeamMemberSteer) memberSteer = new window.BotsTeamMemberSteer({container:document.getElementById("chat-steer-target"),language:()=>currentLang,scope:()=>draftKey(),name:memberName,changed:()=>{updateSendStopButton();scheduleTimelineRender();},notice:showNotice,dismiss:version=>{if(noticeVersion===version)showNotice("");},focus:focusComposer,store:composerDrafts.target?composerDrafts:null});
+    if (window.BotsTeamTurnEvidence) turnEvidenceUI = new window.BotsTeamTurnEvidence({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:memberName,inspect:focusTask,restorePending:id=>!!turnRestoreUI?.pending?.(id)});
+    const showRunning = () => recentRail?.reveal("running");
+    if (window.BotsTeamTurnRestore) {
+      turnRestoreUI = new window.BotsTeamTurnRestore({api:apiFetch,language:()=>currentLang,project:()=>currentProject,notice:showNotice,turnNumber,running:showRunning,compare:(path,taskID)=>getFileEditor().openTurnSnapshot(path,taskID),refresh:()=>{if(currentProject){loadTasks(true);scheduleWorkspaceRefresh();}recentRail?.refresh(true);}});
+      turnRestoreUI.on(rootID => { turnEvidenceUI?.restoreChanged(rootID); scheduleTimelineRender(); });
+    }
+    if (window.BotsTeamPlanFirst) planFirstUI = new window.BotsTeamPlanFirst.PlanFirst({api:apiFetch,language:()=>currentLang,name:memberName,notice:showNotice,confirm:message=>window.confirm(message),render:scheduleTimelineRender,refresh:()=>{scheduleTaskRefresh();scheduleTimelineRender();pollStatus();}});
+    if (window.BotsTeamPhaseTimings) phaseTimingsUI = new window.BotsTeamPhaseTimings.PhaseTimings({api:apiFetch,onChange:id=>workbench?.refreshMember(id)});
+    if (window.BotsTeamTurnReview) turnReviewUI = new window.BotsTeamTurnReview({api:apiFetch,project:()=>currentProject,language:()=>currentLang,scope:()=>draftKey(),name:memberName,comments:()=>reviewComments,evidence:()=>turnEvidenceUI,host:getFileEditor,task:id=>lastLoadedTasks.find(task=>task.id===id),send:sendTurnReview,inspect:focusTask,notice:showNotice,snapshot:(path,taskID,back)=>getFileEditor().openTurnSnapshot(path,taskID,back),restore:()=>turnRestoreUI,running:showRunning,workspace:()=>currentView.type==="project"?sessionWorkspace:null});
+    if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:openTurn,name:memberName,review:turnReviewUI?reviewTurn:null});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
-    if (conversationUI) conversationUI.footer = (group,latest) => window.BotsTeamTurnChanges.footer(group,[turnChangesUI?.card(group,latest),turnUsageUI?.card(group)]);
+    if (conversationUI) { conversationUI.capability = capabilityLabel; conversationUI.continueTask = id => { const ref = taskRef(id); if (ref) continueTask(ref); }; conversationUI.canContinue = task => !isLoopConversation() && !task?.loop_id && retryTargetAvailable(task, employees.find(e => e.id === task?.assigned_employee_id)); }
+    if (conversationUI) conversationUI.footer = (group,latest) => window.BotsTeamTurnChanges.footer(group,[turnChangesUI?.card(group,latest),turnEvidenceUI?.card(group),turnUsageUI?.card(group)]);
+    if (window.BotsTeamSessionWorkspace) sessionWorkspace = new window.BotsTeamSessionWorkspace({
+      api: apiFetch, language: () => currentLang, notice: showNotice,
+      project: () => currentProject && !isDirectoryless() ? currentProject : null,
+      conversation: () => currentView.type === "project" && currentConversationId ? conversationsUI?.current() || {id: currentConversationId} : null,
+      conversationView: () => currentView.type === "project" && !!currentProject && !isDirectoryless(),
+      canLeave: workspaceCanLeave, busy: () => activeTaskIDs.size > 0 || dispatchBusy,
+      loopActive: () => isLoopConversation() || (conversationsUI?.loops?.current(currentProject?.id) || []).some(job => !!job.current_task_id),
+      onViewChange: workspaceViewChanged, onChange: workspaceStateChanged,
+      openPicker: () => { if (!document.getElementById("btn-composer-workspace").disabled && composerControls?.kind !== "workspace") composerControls?.toggle("workspace"); }
+    });
     workbench = new window.BotsTeamWorkbench({
-      api: apiFetch, project: () => currentProject, language: () => currentLang, refreshFiles: loadFiles, openFile, openTurn, notice: showNotice, layout: workspaceLayout,
+      api: apiFetch, project: () => currentProject, workspace: () => currentView.type === "project" ? sessionWorkspace : null, language: () => currentLang, refreshFiles: loadFiles, openFile, openTurn, reviewTurn: turnReviewUI ? reviewTurn : null, notice: showNotice, layout: workspaceLayout,
       download: (path, source) => downloadRemote(path, false, false, source),
       recoverRemote: () => openBotSettings("remote-ssh"),
       browserContext, activity: () => activityProjection, syncMemberStream,
@@ -2339,7 +2883,16 @@
       continue: (taskID) => { const ref = taskCards[taskID] || taskRef(taskID); if (ref) continueTask(ref); },
       retry: (taskID) => { const ref = taskCards[taskID] || taskRef(taskID); if (ref) openRetry(ref); },
       // Member detail: the Run's full final reply and the member's own checklist.
-      reply: finalReply, todos: taskID => taskStreams[taskID]?.todos
+      reply: finalReply, todos: taskID => taskStreams[taskID]?.todos,
+      phaseTimings: (task, parent) => phaseTimingsUI?.item(task, parent) || null,
+      // Browser "pick an element": chips go to the draft the pick started from, and only
+      // while that chat can still send (not a Loop chat, archived or read-only input).
+      pickContext: () => ({draftKey: draftKey(), navigation: chatNavigation, canSend: canSendFromComposer()}),
+      elementPicked: (sample, context) => {
+        const result = reviewComments?.addElement(sample, {key: context.draftKey}) || null;
+        if (result?.ok && context.draftKey === draftKey() && context.navigation === chatNavigation) focusComposerEnd();
+        return result;
+      }
     });
     workbench.init();
     window.workbench = workbench;
@@ -2360,19 +2913,45 @@
       context: mainContextUI, navigation: () => chatNavigation,
       setTarget: id => { if (!dispatchAvailable(id)) return; const select=document.getElementById("dispatch-target-select");select.value=id;select.dispatchEvent(new Event("change",{bubbles:true})); },
       changeWorkspace: async id => currentView.type === "bot" ? changeBotWorkspace(id) : switchProject(id),
-      workspaceBusy: () => workspaceAttachBusy,
+      workspaceBusy: () => workspaceAttachBusy, sessionWorkspace: () => currentView.type === "project" ? sessionWorkspace : null,
       addWorkspace: () => projectManager?.open(currentView.type === "bot" ? {...currentView} : undefined), openSettings: openBotSettings, notice: showNotice,
       addRemoteWorkspace: () => projectManager?.openRemote(currentView.type === "bot" ? {...currentView} : undefined),
       saveModel: async (employee,provider,model,thinking) => {
         if(currentView.type==="project"){await conversationsUI.saveModel(employee.id,{provider_id:provider,model_id:model.id,thinking_level:thinking});return;}
         const response=await apiFetch(`/api/employees/${encodeURIComponent(employee.id)}`,{method:"POST",body:{provider_id:provider,model_id:model.id,thinking_level:thinking}}),data=await response.json();
         if(!response.ok)throw new Error(data?.error||`HTTP ${response.status}`);
-        if(data?.id!==employee.id || data.provider_id!==provider || data.model_id!==model.id)throw new Error(currentLang === "en" ? "Bot model change not confirmed." : "未确认 Bot 模型变更。");
+        if(data?.id!==employee.id || data.provider_id!==provider || data.model_id!==model.id || data.thinking_level!==thinking)throw new Error(currentLang === "en" ? "Bot model change not confirmed." : "未确认 Bot 模型变更。");
         await loadEmployees();
       }, resetModel: employee => conversationsUI.saveModel(employee.id,null), conversationScoped: () => currentView.type === "project"
     });
     composerControls.init();
     setupTimelineScroll();
+    // Bounded history: reading up to within one screen of the top loads earlier turns. Only
+    // the reader's own scrolling counts (never a restore or the first paint), and a failed
+    // load waits for a manual retry.
+    const timelineEl = document.getElementById("chat-timeline"), nearTop = () => timelineEl.scrollTop < timelineEl.clientHeight;
+    if (taskWindows) {
+      timelineEl.addEventListener("scroll", () => { if (nearTop() && timelineScroll?.userScrolling()) loadEarlierTurns(false); }, {passive:true});
+      timelineEl.addEventListener("wheel", event => { if (event.deltaY < 0 && nearTop()) loadEarlierTurns(false); }, {passive:true});
+    }
+    // ⌘K quick jump and ⌘⇧K next chat that needs me (handlers register with app-commands).
+    window.BotsTeamQuickJump?.init({
+      language: () => currentLang, rail: () => recentRail,
+      projects: () => projects.filter(project => !isDirectoryless(project)).map(project => ({id: project.id, name: projectDisplayName(project), meta: window.BotsTeamWorkspace?.root(project) || ""})),
+      currentProject: () => currentView.type === "project" ? currentProject?.id || "" : "",
+      openProject: item => switchProject(item.id),
+      members: () => employees.filter(targetAvailable).map(member => ({id: member.id, name: employeeDisplayName(member), meta: member.model_id || ""})),
+      openMember: item => switchView({type: "bot", id: item.id}),
+      conversations: () => currentView.type === "project" && currentProject && conversationsUI && !isDirectoryless() ? conversationsUI.list.map(item => ({project_id: currentProject.id, channel: "project", conversation_id: item.id, title: conversationsUI.title(item), project_name: projectDisplayName(currentProject)})) : [],
+      search: () => historySearch,
+      turnReview: () => {
+        const rootID = currentWindow()?.summary.latest || lastLoadedTasks.filter(task => taskInCurrentView(task) && !task.parent_id).at(-1)?.id;
+        return rootID && currentProject && turnReviewUI && turnChangesUI?.cards?.get(rootID)?.review ? () => !!turnReviewUI.open(rootID, currentProject.id) : null;
+      },
+      workbench: () => workbench, focusComposer: focusComposerEnd,
+      dismiss: () => { composerControls?.close(false); setAttachMenu(false); },
+      notice: message => showNotice(message, true)
+    });
     document.getElementById("btn-close-retry").addEventListener("click",()=>hideModal("retry-task-modal"));
     document.getElementById("btn-new-loop").addEventListener("click", openLoopTask);
     document.getElementById("btn-sidebar-workflows").addEventListener("click", () => { const manager = getWorkflows(); if (!manager) return; manager.mount(document.getElementById("workflows-settings-root")); manager.load(); showModal("workflows-modal"); });
@@ -2475,6 +3054,13 @@
       filterAndRenderTimeline(); updateWorkspaceUI();
     });
 
+    // "@" references: visible plain text only; never an attachment, file content or a new target.
+    if (window.BotsTeamMentions && document.getElementById("mention-menu")) mentionsUI = new window.BotsTeamMentions(document.getElementById("chat-input-text"), document.getElementById("mention-menu"), {
+      language: () => currentLang, enabled: () => !!currentProject && !isLoopConversation() && !document.getElementById("chat-input-text").disabled,
+      fileKey: () => mentionFileKey(), files: () => isDirectoryless() ? {key: mentionFileKey(), status: "unavailable"} : mentionFiles, refreshFiles: () => { if (currentProject && !isDirectoryless()) loadFiles(); },
+      // Turn numbers are absolute ordinals of this chat; an unknown ordinal is left out, never guessed from what is loaded.
+      turns: () => { const win = currentWindow(); return win ? lastLoadedTasks.filter(task => taskInCurrentView(task) && !task.parent_id).map(task => ({id: task.id, number: win.ordinal(task.id), title: String(task.title || "").slice(0, 60)})).filter(turn => turn.number > 0) : []; }
+    });
     // Enter key dispatching
     document.getElementById("chat-input-text").addEventListener("keydown", handleComposerKeydown);
   }

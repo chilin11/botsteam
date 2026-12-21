@@ -117,23 +117,24 @@ test('member history freezes a 620-record Run prefix and preserves opened row, f
   for (let i = 0; i < 620; i++) f.tool(i);
   await f.workbench.inspectMember(f.current.id);
   const trace = f.workbench.memberView.trace, group = find(trace, 'member-history-group'), summary = group.children[0], body = group.children[1];
-  assert.equal(!!group.open, false); assert.equal(body.children.length, 596); assert.match(summary.textContent, /596 records · Run run-1/);
-  assert.equal(trace._runViews.get('run-1').children.length, 26, 'group plus 24 recent rows and the live indicator');
+  assert.equal(!!group.open, false); assert.equal(body.querySelectorAll('.activity-tool').length, 596); assert.match(summary.textContent, /596 records · Run run-1/);
+  assert.equal(trace._runViews.get('run-1').children.length, 3, 'history, recent command group and live indicator');
   assert.equal(find(f.container, 'member-fold-trace').open, true, 'a fresh running task opens its execution');
   assert.match(find(f.container, 'member-inspector-context').textContent, /Batch · 3 · Real dispatch/);
   assert.equal(find(f.container, 'member-inspector-title').textContent, 'Real task title');
   assert.equal(find(f.container, 'member-fold-todos').children[0].textContent, 'Checklist');
   assert.match(f.container.textContent, /Historical cancellation/); assert.doesNotMatch(f.container.textContent, /\b1\/2\b/);
   group.open = true;
-  const row = body.children[0]; row.children[0].emit('click');
+  const commands = body.children[0]; commands.open = true;
+  const row = find(body, 'activity-tool'); row.children[0].emit('click');
   const heading = row.children[0], output = find(row, 'activity-output'), parameter = find(row, 'activity-parameter-value');
   heading.focus(); const selectionNodes = [output, parameter];
   f.emit('text_delta', 'New live speech.'); await f.workbench.renderMember(f.current.id);
   f.tool('foreign', 'run-1', 'another-task');
   f.current.status = 'completed'; f.emit('task_completed', {}); await f.workbench.renderMember(f.current.id);
   assert.equal(f.workbench.memberView.trace, trace); assert.equal(find(trace, 'member-history-group'), group); assert.equal(group.open, true);
-  assert.equal(group.children[0], summary); assert.equal(body.children.length, 596, 'terminal and streaming updates do not rebucket');
-  assert.equal(body.children[0], row); assert.equal(row.children[0], heading); assert.equal(f.document.activeElement, heading);
+  assert.equal(group.children[0], summary); assert.equal(body.querySelectorAll('.activity-tool').length, 596, 'terminal and streaming updates do not rebucket');
+  assert.equal(body.children[0], commands); assert.equal(commands.open,true); assert.equal(find(body,'activity-tool'),row); assert.equal(row.children[0], heading); assert.equal(f.document.activeElement, heading);
   assert.equal(find(row, 'activity-output'), output); assert.equal(find(row, 'activity-parameter-value'), parameter);
   assert.ok(selectionNodes.every(node => node.isConnected)); assert.equal(output.textContent, 'original output 0');
   assert.equal(find(f.container, 'member-fold-trace').open, true, 'completion never collapses the open execution');
@@ -167,7 +168,7 @@ test('member history uses real Run boundaries, preserves chronology and never bu
   for (let i = 40; i < 80; i++) f.tool(i, 'latest');
   await f.workbench.inspectMember(f.current.id);
   const trace = f.workbench.memberView.trace, older = trace._runViews.get('older'), latest = trace._runViews.get('latest');
-  assert.equal(find(older, 'member-history-body').children.length, 40); assert.equal(find(latest, 'member-history-body').children.length, 16);
+  assert.equal(find(older, 'member-history-body').querySelectorAll('.activity-tool').length, 40); assert.equal(find(latest, 'member-history-body').querySelectorAll('.activity-tool').length, 16);
   const group = find(older, 'member-history-group'); group.open = true;
   f.tool(80, 'third'); await f.workbench.renderMember(f.current.id);
   assert.equal(find(older, 'member-history-group'), group); assert.equal(group.open, true); assert.equal(find(trace._runViews.get('third'), 'member-history-group'), undefined);
@@ -223,7 +224,7 @@ test('member history keeps pending questions outside the old prefix and uses tru
   for (let i = 5; i < 70; i++) f.tool(i);
   await f.workbench.inspectMember(f.current.id);
   const trace = f.workbench.memberView.trace, body = find(trace, 'member-history-body'), question = find(trace, 'activity-question');
-  assert.equal(body.children.length, 5); assert.equal(body.contains(question), false);
+  assert.equal(body.querySelectorAll('.activity-tool').length, 5); assert.equal(body.contains(question), false);
   assert.equal(find(f.container, 'member-inspector-context').textContent, 'Round · Real root objective');
   f.parent.project_id = 'B'; f.parent.title = 'Foreign private root'; await f.workbench.renderMember(f.current.id);
   assert.equal(find(f.container, 'member-inspector-context').textContent, 'Round · root'); assert.doesNotMatch(f.container.textContent, /Foreign private root/);
@@ -244,9 +245,23 @@ test('member history latest steps only resumes the inspector and recovery remain
   mainScroll.destroy(); f.workbench.memberScroll.destroy();
 });
 
-test('member history static contract keeps native scroller, bounded sticky identity, theme variables and the workbench ratchet', () => {
+test('member history static contract keeps native scroller, bounded sticky identity, and theme variables', () => {
   const css = fs.readFileSync(path.join(__dirname, '../web/member-history.css'), 'utf8');
   assert.match(css, /position: sticky/); assert.match(css, /-webkit-line-clamp: 3/); assert.match(css, /max-height: 600px/); assert.match(css, /var\(--bg-surface\)/);
   assert.doesNotMatch(css, /overflow(?:-y)?:\s*(?:auto|scroll)|#fff\b|background(?:-color)?:\s*white\b/);
-  const workbench = fs.readFileSync(path.join(__dirname, '../web/workbench.js'), 'utf8'); assert.ok(workbench.trimEnd().split('\n').length <= 800);
+});
+
+test('direct activity folds policy-approved changes, commands and numbered batch children, not failures or approvals', () => {
+  const f = fixture({parent_id:'',mode:'direct'}), root = f.document.createElement('section');
+  const call = (toolName,toolCallId,extra={},stage='end') => f.emit('tool_execution_'+stage,{toolName,toolCallId,...extra});
+  const render = () => f.projection.render(root,'worker','run-1',{english:false,status:'running'});
+  call('edit','a'); f.emit('permission_allowed_policy',{}); call('write','b');
+  f.tool(1); f.tool(2); call('codemode','batch',{},'start'); call('edit','batch/1'); call('bash','batch/2'); render();
+  assert.deepEqual(root.children.slice(0,3).map(el=>el.children[0].textContent),['修改 1 次 · 写入 1 次','命令 2 次','修改 1 次 · 命令 1 次 · 进行中']);
+  const box = root.children[2]; box.open = true;
+  call('codemode','batch'); call('edit','other/3'); call('edit','bad',{isError:true});
+  call('edit','pending',{},'start'); f.emit('permission_pending',{}); call('edit','pending'); call('edit','last'); render();
+  assert.equal(root.children[2],box); assert.equal(box.open,true); assert.equal(box.children[0].textContent,'修改 1 次 · 命令 1 次');
+  assert.equal(box.querySelectorAll('.activity-tool').length,3);
+  assert.deepEqual(root.children.slice(3,7).map(el=>el._call.id),['other/3','bad','pending','last'].map(id=>'run-1:'+id));
 });

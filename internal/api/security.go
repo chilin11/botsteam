@@ -5,6 +5,7 @@ import (
 	"botsteam/internal/browserhost"
 	"botsteam/internal/computeruse"
 	"botsteam/internal/engine"
+	"botsteam/internal/worktree"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -25,6 +26,7 @@ import (
 )
 
 type Services struct {
+	Worktrees     *worktree.Manager
 	Permissions   *permissions.Broker
 	Plugins       *plugins.Manager
 	DataDir       string

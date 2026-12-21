@@ -23,6 +23,10 @@ const searchTimeout = 30 * time.Second
 // Like read, these need no approval: the walk is confined to the project root,
 // never follows links and withholds the same protected paths as the file API.
 func (s *Server) serveSearchTool(ctx context.Context, w http.ResponseWriter, run permissions.Run, name string, raw json.RawMessage) {
+	if name == "repo_map" {
+		s.serveRepoMap(ctx, w, run, raw)
+		return
+	}
 	if s.runtimeIsSSH(ctx, run) {
 		writeError(w, 403, "SSH projects search through the remote executor; no local fallback")
 		return
@@ -63,9 +67,13 @@ func (s *Server) serveSearchTool(ctx context.Context, w http.ResponseWriter, run
 
 // searchHide withholds protected names and the App's own data directory.
 func (s *Server) searchHide(root string) search.Hide {
+	return searchHideData(root, s.services.DataDir)
+}
+
+func searchHideData(root, dataDir string) search.Hide {
 	data := ""
-	if s.services.DataDir != "" {
-		if abs, err := filepath.Abs(s.services.DataDir); err == nil {
+	if dataDir != "" {
+		if abs, err := filepath.Abs(dataDir); err == nil {
 			if rel, err := filepath.Rel(root, abs); err == nil && filepath.IsLocal(rel) {
 				data = rel
 			}
@@ -88,6 +96,10 @@ func (s *Server) searchHide(root string) search.Hide {
 // serveSSHSearch runs grep/find on the SSH helper. Results are filtered again
 // locally so protected paths stay hidden even if the helper's own rules differ.
 func (s *Server) serveSSHSearch(ctx context.Context, w http.ResponseWriter, io remotessh.WorkspaceIO, name string, raw json.RawMessage) {
+	if name == "repo_map" {
+		writeError(w, 403, "repo_map unavailable over SSH")
+		return
+	}
 	var args search.GrepRequest
 	if err := json.Unmarshal(raw, &args); err != nil {
 		writeError(w, 400, "invalid search arguments")

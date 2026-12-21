@@ -23,6 +23,14 @@ func toolRunFixture(t *testing.T, afterBegin ...func()) (*ToolRun, *helperServer
 // toolRunFixtureRejecting answers reject like a helper that predates that kind.
 func toolRunFixtureRejecting(t *testing.T, reject string, afterBegin ...func()) (*ToolRun, *helperServer, string) {
 	t.Helper()
+	return toolRunFixtureHook(t, reject, func(kind string) {
+		if kind == "tools_begin" && len(afterBegin) > 0 {
+			afterBegin[0]()
+		}
+	})
+}
+func toolRunFixtureHook(t *testing.T, reject string, after func(string)) (*ToolRun, *helperServer, string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	root := evalSymlinks(t, t.TempDir())
@@ -39,8 +47,8 @@ func toolRunFixtureRejecting(t *testing.T, reject string, afterBegin ...func()) 
 			return nil, errors.New("helper request kind forbidden")
 		}
 		out, err := h.handle(ctx, f)
-		if f.Kind == "tools_begin" && err == nil && len(afterBegin) > 0 {
-			afterBegin[0]()
+		if err == nil {
+			after(f.Kind)
 		}
 		return out, err
 	})

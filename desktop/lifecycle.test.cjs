@@ -125,3 +125,23 @@ test('no stability clock without a marker, and disarm stops all decisions', () =
   for (let i = 0; i < 6; i++) assert.equal(b.crashed({}).action, 'ignored');
   assert.equal(calls.reload + calls.relaunch + calls.dialog.length + calls.write.length, 0);
 });
+
+test('macOS DisplayLink startup preserves trials, respects opt-outs and skips software rendering', () => {
+  const { enableDisplayLink } = require('./lifecycle.cjs');
+  function run(flags) {
+    const commandLine = {
+      hasSwitch: key => key in flags, getSwitchValue: key => flags[key] ?? '',
+      removeSwitch: key => delete flags[key], appendSwitch: (key, value) => { flags[key] = value; },
+    };
+    enableDisplayLink(commandLine);
+    enableDisplayLink(commandLine);
+    return flags['enable-features'];
+  }
+  assert.equal(run({}), 'CADisplayLinkInBrowser,CADisplayLinkInGpu');
+  assert.equal(run({ 'enable-features': 'A,A,CADisplayLinkInGpu' }), 'A,CADisplayLinkInGpu,CADisplayLinkInBrowser');
+  assert.equal(run({ 'enable-features': 'A,CADisplayLinkInGpu<Trial', 'disable-features': 'CADisplayLinkInBrowser' }), 'A,CADisplayLinkInGpu<Trial');
+  for (const flags of [{ 'disable-gpu': '' }, { 'disable-gpu-compositing': '' }, { 'disable-hardware-acceleration': '' },
+    { 'use-angle': 'swiftshader' }, { 'use-gl': 'swiftshader' }]) assert.equal(run(flags), undefined);
+  const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
+  assert.match(main, /if \(gpuFallback\) app.disableHardwareAcceleration\(\);\s*else if \(process.platform === 'darwin'\) enableDisplayLink\(app.commandLine\);[\s\S]*app.whenReady\(/);
+});

@@ -23,6 +23,8 @@
   <link rel="stylesheet" href="appearance-settings.css">
   <link rel="stylesheet" href="team-templates.css">
   <link rel="stylesheet" href="history-search.css">
+  <link rel="stylesheet" href="quick-jump.css">
+  <link rel="stylesheet" href="task-window.css">
   <link rel="stylesheet" href="attachments.css">
   <link rel="stylesheet" href="provider-wizard.css">
   <link rel="stylesheet" href="model-gate.css">
@@ -30,8 +32,14 @@
   <link rel="stylesheet" href="reply-fold.css">
   <link rel="stylesheet" href="project-live.css">
   <link rel="stylesheet" href="review-comments.css">
+  <link rel="stylesheet" href="turn-review.css">
+  <link rel="stylesheet" href="plan-first.css">
+  <link rel="stylesheet" href="session-workspace.css">
+  <link rel="stylesheet" href="member-steer.css">
+  <link rel="stylesheet" href="sidebar-recent.css">
   <link rel="stylesheet" href="image-lightbox.css">
   <link rel="stylesheet" href="browser-mute.css">
+  <link rel="stylesheet" href="browser-picker.css">
   <link rel="stylesheet" href="conversation-extras.css">
   <link rel="stylesheet" href="notifications.css">
   <link rel="stylesheet" href="memory.css">
@@ -41,12 +49,13 @@
     <button type="button" id="btn-sidebar-backdrop" class="sidebar-backdrop" aria-label="收起侧栏 / Close sidebar" tabindex="-1"></button>
     <aside class="app-sidebar" id="app-sidebar" aria-label="项目与成员 / Projects and team">
       <div class="sidebar-resizer" id="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="app-sidebar" aria-label="调整侧栏宽度 / Resize sidebar" title="拖动调整宽度，双击恢复 / Drag to resize, double-click to reset"></div>
-      <div class="sidebar-search-box"><span data-icon="search" data-icon-size="16"></span><input type="search" id="sidebar-search-input" class="sidebar-search-input" placeholder="搜索项目、成员、聊天" aria-label="搜索项目、成员或聊天 / Search projects, team or chats" autocomplete="off"><button type="button" class="sidebar-search-chats-btn" id="btn-history-search" title="搜索聊天记录 · ⌘K / Search chat history · ⌘K" aria-label="搜索聊天记录 / Search chat history"><span data-icon="chat" data-icon-size="15"></span></button></div>
+      <div class="sidebar-search-box"><span data-icon="search" data-icon-size="16"></span><input type="search" id="sidebar-search-input" class="sidebar-search-input" placeholder="搜索项目、成员、聊天" aria-label="搜索项目、成员或聊天 / Search projects, team or chats" autocomplete="off"><button type="button" class="sidebar-search-chats-btn" id="btn-history-search" title="搜索聊天记录 · ⌘⇧F / Search chat history · ⌘⇧F" aria-keyshortcuts="Meta+Shift+F" aria-label="搜索聊天记录 / Search chat history"><span data-icon="chat" data-icon-size="15"></span></button></div>
       <button type="button" class="sidebar-search-chats" id="sidebar-search-chats" hidden><span data-icon="chat" data-icon-size="14"></span><span class="sidebar-search-chats-label" id="sidebar-search-chats-label"></span><kbd>↵</kbd></button>
       <div class="sidebar-sections">
         <section class="sidebar-section sidebar-project-section">
           <div class="sidebar-section-header"><div class="sidebar-chat-tabs" role="tablist" aria-label="会话导航 / Chat navigation"><button type="button" role="tab" id="tab-sidebar-projects" aria-selected="true" aria-controls="sidebar-project-list" data-i18n="sidebarProjects">项目</button><button type="button" role="tab" id="tab-sidebar-recent" aria-selected="false" aria-controls="sidebar-recent-list" tabindex="-1" data-i18n="sidebarRecent">最近</button></div><button type="button" class="sidebar-icon-btn" id="btn-new-project" aria-label="打开本地文件夹 / Open local folder" title="打开本地文件夹 / Open local folder"><span data-icon="plus" data-icon-size="16"></span></button></div>
           <div class="sidebar-list" id="sidebar-project-list" role="tabpanel" aria-labelledby="tab-sidebar-projects"></div>
+          <div class="sidebar-recent-filter-bar" id="sidebar-recent-filter" hidden></div>
           <div class="sidebar-list" id="sidebar-recent-list" role="tabpanel" aria-labelledby="tab-sidebar-recent" hidden></div>
         </section>
         <section class="sidebar-section sidebar-team-section">
@@ -95,13 +104,15 @@
         </div>
         <div class="workspace-notice" id="workspace-notice" role="status" hidden><span id="workspace-notice-text"></span><button type="button" class="icon-btn" id="btn-dismiss-notice" aria-label="关闭提示 / Dismiss notification"><span data-icon="close" data-icon-size="16"></span></button></div>
         <div class="dispatcher-island" id="attachment-drop-zone">
+          <div class="steer-target" id="chat-steer-target" hidden></div>
           <div class="review-chips" id="chat-review-chips" role="list" aria-label="代码批注 / Review comments" hidden></div>
           <div class="attachment-drafts" id="chat-attachment-drafts" role="list" aria-label="待发送附件 / Draft attachments" hidden></div>
           <p class="attachment-hint" id="chat-attachment-hint" role="status" hidden></p>
           <input type="file" id="chat-attachment-input" multiple hidden>
           <label class="sr-only" for="chat-input-text" data-i18n="taskInputLabel">消息或任务目标</label>
           <section class="slash-commands" id="slash-commands" aria-label="斜杠命令 / Slash commands" hidden><button type="button" id="btn-slash-compact" class="slash-command"><code>/compact</code><span id="slash-compact-description">压缩主会话上下文 · 可附保留重点</span><kbd>Tab ↹</kbd></button><div id="slash-skill-list"></div></section>
-          <textarea id="chat-input-text" class="grok-textarea composer-input" rows="1" placeholder="先打开本地文件夹" title="空输入按 ↑ 召回；Alt+↑/↓ 浏览已发送输入 / Empty input: ↑ recalls; Alt+↑/↓ browses sent inputs" aria-controls="slash-commands" aria-expanded="false" disabled></textarea>
+          <section class="mention-menu" id="mention-menu" role="listbox" aria-label="引用文件或轮次 / Reference a file or turn" hidden></section>
+          <textarea id="chat-input-text" class="grok-textarea composer-input" rows="1" placeholder="先打开本地文件夹" title="空输入按 ↑ 召回；Alt+↑/↓ 浏览已发送输入 / Empty input: ↑ recalls; Alt+↑/↓ browses sent inputs" aria-controls="slash-commands mention-menu" aria-expanded="false" disabled></textarea>
           <div class="dispatcher-bottom-bar">
             <div class="dispatcher-left-controls">
               <button type="button" class="grok-action-btn btn-attach" id="btn-quick-attach" title="工作区工具 / Workspace tools" aria-label="工作区工具 / Workspace tools" aria-controls="quick-attach-menu" aria-expanded="false"><span data-icon="plus" data-icon-size="20"></span></button>
@@ -110,8 +121,10 @@
               <button type="button" class="composer-chip composer-target-chip" id="btn-composer-target" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="对话对象 / Conversation target"><span data-icon="bot" data-icon-size="14"></span><span id="composer-target-label">团队协作</span></button>
               <button type="button" class="composer-chip composer-model-chip" id="btn-composer-model" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="模型与推理 / Model and reasoning"><span id="composer-model-label">选择模型</span></button>
               <button type="button" class="composer-chip composer-reasoning-chip" id="btn-composer-reasoning" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="推理强度 / Reasoning level"><span id="composer-reasoning-label">Reasoning</span></button>
+              <button type="button" class="composer-chip composer-persist" id="btn-persist" role="switch" aria-label="Persistent" aria-checked="false" hidden><span aria-hidden="true">∞</span><span>Persist</span></button>
             </div>
             <div class="dispatcher-right-actions"><span class="dispatcher-hint-text" id="dispatcher-hint-text" hidden></span>
+              <button type="button" class="plan-first-toggle" id="btn-plan-first" role="switch" aria-checked="false" hidden><span class="plan-first-toggle-mark" aria-hidden="true"></span><span id="plan-first-label">先出方案</span></button>
               <div class="send-split"><button type="button" class="grok-action-btn btn-send" id="btn-send-stop" title="发送 / Send" aria-labelledby="action-btn-label" disabled><span class="action-btn-icon" id="action-btn-icon" data-icon="arrowUp" data-icon-size="20"></span><span class="sr-only action-btn-label" id="action-btn-label">发送</span></button>
                 <div class="send-mode-wrap" id="send-mode-wrap" hidden>
                   <button type="button" class="send-mode-toggle" id="send-mode" value="steer" aria-label="运行中发送方式 / Send mode while running" aria-haspopup="menu" aria-controls="send-mode-menu" aria-expanded="false"><span data-icon="chevronDown" data-icon-size="12" aria-hidden="true"></span></button>
@@ -365,6 +378,7 @@
                       <label for="cfg-fallback-model" data-i18n-pair>备用模型 / Fallback model</label>
                       <div class="role-fallback-controls">
                         <select id="cfg-fallback-model" class="grok-select" title="同一 Bot 的备用模型：主模型自动重试后仍因限流、额度、服务不可用、网络或模型不存在而失败时，本任务改用它继续一次；角色、工具、记忆和权限不变。主动停止、认证/权限错误、账号停用不会切换。 / A backup model for this same Bot: if the primary model still fails after automatic retries because of a rate limit, quota, outage, network error or missing model, this task continues once on it. Role, tools, memory and permissions stay the same. Stops, sign-in/permission errors and suspended accounts never switch."></select>
+                        <select id="cfg-fallback-thinking" class="grok-select" aria-label="备用模型思考深度 / Fallback thinking level" title="备用模型自己的思考深度，只在此 Bot 切换到备用模型时使用，不沿用主模型的档位。 / The fallback model's own thinking level. Used only when this Bot switches to its fallback model; the primary model's level never carries over." hidden></select>
                         <button type="button" class="bot-fast-toggle" id="cfg-fallback-fast" aria-pressed="false" disabled hidden>
                           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/></svg>
                         </button>
@@ -488,6 +502,7 @@
               <div class="setting-row"><div><label for="appearance-chat-size" data-i18n-pair>聊天字号 / Chat font size</label><p class="field-hint" id="appearance-chat-size-hint" data-i18n-pair>调整消息、输入框与 Bot 回复，保留标题层级。 / Adjust messages, the composer and Bot replies while retaining text hierarchy.</p></div><div class="appearance-size-control"><input id="appearance-chat-size" type="range" min="12" max="22" step="1" value="13" aria-describedby="appearance-chat-size-hint"><output id="appearance-chat-size-value" for="appearance-chat-size">13 px</output></div></div>
               <div class="setting-row"><div><label for="appearance-code-size" data-i18n-pair>代码字号 / Code font size</label><p class="field-hint" id="appearance-code-size-hint" data-i18n-pair>独立调整代码块、文件编辑器、Diff 和工具输出。 / Independently adjust code blocks, the file editor, diffs and tool output.</p></div><div class="appearance-size-control"><input id="appearance-code-size" type="range" min="10" max="20" step="1" value="12" aria-describedby="appearance-code-size-hint"><output id="appearance-code-size-value" for="appearance-code-size">12 px</output></div></div>
             </div>
+            <div class="appearance-group" id="quick-entry-settings" hidden></div>
             <section class="appearance-preview" aria-labelledby="appearance-preview-title">
               <h4 id="appearance-preview-title" data-i18n-pair>实时预览 / Live preview</h4>
               <div class="appearance-preview-conversation"><div class="chat-user-message"><div class="chat-user-bubble" data-i18n-pair>一起，把想法变成现实。 / Let's turn ideas into reality.</div></div><article class="chat-card"><strong class="chat-author-name" data-i18n="roleLeader">协调员</strong><div class="chat-summary-content message-markdown"><p data-i18n-pair>清晰的文字，让每一次对话都更轻松。 / Clear typography makes every conversation easier to read.</p><pre class="message-code"><code>const greeting = "Hello, 世界";
@@ -516,6 +531,7 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="memory-labels.js"></script>
   <script src="memory-writes.js"></script>
   <script src="memory-project.js"></script>
+  <script src="memory-employee-core.js"></script>
   <script src="memory-bar.js"></script>
   <script src="knowledge.js"></script>
   <script src="choices.js"></script>
@@ -556,8 +572,13 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="delivery.js"></script>
   <script src="turn-changes.js"></script>
   <script src="turn-usage.js"></script>
+  <script src="turn-evidence.js"></script>
+  <script src="turn-restore.js"></script>
+  <script src="turn-review.js"></script>
+  <script src="session-workspace.js"></script>
   <script src="conversations.js"></script>
   <script src="project-history.js"></script>
+  <script src="task-window.js"></script>
   <script src="history-search.js"></script>
   <script src="history-navigation.js"></script>
   <script src="attachments.js"></script>
@@ -572,6 +593,8 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="messages.js"></script>
   <script src="pipeline.js"></script>
   <script src="team-block.js"></script>
+  <script src="plan-first.js"></script>
+  <script src="phase-timings.js"></script>
   <script src="long-conversation.js"></script>
   <script src="conversation-export.js"></script>
   <script src="workflows.js"></script>
@@ -579,7 +602,9 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="mcp-interop.js"></script>
   <script src="mcp.js"></script>
   <script src="composer.js"></script>
+  <script src="mentions.js"></script>
   <script src="send-mode.js"></script>
+  <script src="member-steer.js"></script>
   <script src="runtime-capabilities.js"></script>
   <script src="review-comments.js"></script>
   <script src="queue-polish.js"></script>
@@ -596,6 +621,8 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="plugins.js"></script>
   <script src="model-gate.js"></script>
   <script src="app-commands.js"></script>
+  <script src="quick-jump.js"></script>
+  <script src="quick-entry.js"></script>
   <script src="bot-fast.js"></script>
   <script src="reply-fold.js"></script>
   <script src="download-status.js"></script>

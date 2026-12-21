@@ -14,6 +14,24 @@ screenshots of hidden Windows WebContentsView pages using native capturePage,
 while retaining the bounded CDP image and without showing/focusing the window.
 BotsTeam modifications (2026-12-04): scope CDP focus emulation to operations
 that need input or compositor frames, rather than the debugger lifetime.
+BotsTeam modifications (2026-12-14), behavior following upstream PI-Desktop
+#2796 and #2730 (reimplemented here; the source revision above is unchanged):
+attach() no longer sends Runtime.enable (Console.enable still reports console
+messages; Runtime.evaluate/callFunctionOn and an explicit raw Runtime.enable
+keep working). screenshot() bounds the encoded capture to 1280x2048 device
+pixels by scaling clip.scale with the page's devicePixelRatio, read from
+Page.getLayoutMetrics (device vs CSS visual viewport); viewport captures are
+clipped only when they would exceed the bound, and screenshot() reports
+whether it scaled.
+BotsTeam modifications (2026-12-15): fill() types through the browser's editing
+pipeline (select contents, then Input.insertText; Delete for an empty value)
+so framework-tracked inputs such as React's receive the change, sets <select>
+options by value or label and date/color/range inputs through the prototype
+value setter, fills contenteditable elements, and rejects non-fillable targets
+instead of overwriting their text. flattenAxTree() appends each node's value
+and interaction states (checked, expanded, selected, disabled, focused, ...).
+New press() sends one trusted key or modifier combination, optionally after
+focusing a snapshot uid (parseKeyCombo()).
 browser-cdp.cjs is its mechanical TypeScript 5.9.3 ES2022/CommonJS transpilation
 with an attribution header. Additional navigation/security/snapshot and
 image-size policies remain in browser-host.cjs.

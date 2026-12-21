@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -29,7 +30,7 @@ type coordinatorCatalog struct{ member, readOnly bool }
 
 func memberReadTool(name string) bool {
 	switch name {
-	case DeliveryTool, "task_history", "memory_search", "skill_list", "skill_read":
+	case DeliveryTool, "task_history", "memory_list", "memory_search", "skill_list", "skill_read":
 		return true
 	}
 	return false
@@ -104,7 +105,7 @@ func CoordinatorToolNames() []string { return slices.Sorted(maps.Keys(coordinato
 func CoordinatorTool(name string) bool { return coordinatorSchemas[name] != nil }
 
 type argumentSchema struct {
-	Type                                     string
+	Type, Pattern                            string
 	Properties                               map[string]*argumentSchema
 	Required, Enum                           []string
 	Items                                    *argumentSchema
@@ -155,6 +156,11 @@ func (s *argumentSchema) accepts(raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &v) != nil {
 			return false
 		}
+		if s.Pattern != "" {
+			if match, err := regexp.MatchString(s.Pattern, v); err != nil || !match {
+				return false
+			}
+		}
 		n := utf8.RuneCountInString(v)
 		return n >= s.MinLength && (s.MaxLength == 0 || n <= s.MaxLength) && (s.Enum == nil || slices.Contains(s.Enum, v))
 	case "integer":
@@ -178,6 +184,22 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 		raw = json.RawMessage(`{}`)
 	}
 	if len(raw) > 32<<10 || !schema.accepts(raw) {
+		if name == "memory_save" && len(raw) <= 32<<10 {
+			// Preserve actionable diagnostics even when the generated schema
+			// rejects these fields before a store call.
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(raw, &fields) == nil {
+				if tier, ok := fields["pin_tier"]; ok && !schema.Properties["pin_tier"].accepts(tier) {
+					return memoryProblem(id, "invalid_input", "invalid_pin_tier")
+				}
+				if summary, ok := fields["summary"]; ok && !schema.Properties["summary"].accepts(summary) {
+					if len(summary) > 0 && summary[0] == '"' {
+						return memoryProblem(id, "invalid_input", "summary_too_long")
+					}
+					return memoryProblem(id, "invalid_input", "summary_invalid")
+				}
+			}
+		}
 		return toolResult(id, true, "Invalid tool arguments; use its advertised schema")
 	}
 	if ctx.Err() != nil {
@@ -188,8 +210,15 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 		var conflict interface{ MemoryConflictReason() string }
 		if errors.As(err, &conflict) {
 			switch reason := conflict.MemoryConflictReason(); reason {
-			case "revision_mismatch", "core_limit", "duplicate_target", "inactive":
-				return toolResult(id, true, `{"ok":false,"code":"conflict","reason":"`+reason+`"}`)
+			case "revision_mismatch", "core_limit", "employee_core_limit", "duplicate_target", "inactive":
+				return memoryProblem(id, "conflict", reason)
+			}
+		}
+		var input interface{ MemoryInputReason() string }
+		if errors.As(err, &input) {
+			switch reason := input.MemoryInputReason(); reason {
+			case "summary_invalid", "summary_too_long", "summary_sync_required", "invalid_pin_tier", "invalid_pin_transition", "possible_credential", "invalid_scope", "invalid_request":
+				return memoryProblem(id, "invalid_input", reason)
 			}
 		}
 	}
@@ -206,6 +235,19 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 		return toolResult(id, true, "Unsupported or oversized coordinator result")
 	}
 	return toolResult(id, false, string(payload))
+}
+
+// Only fixed reasons from the switches above, never err.Error() or input.
+func memoryProblem(id json.RawMessage, code, reason string) []byte {
+	problem := map[string]any{"ok": false, "code": code, "reason": reason}
+	switch reason {
+	case "employee_core_limit":
+		problem["hint"] = "Free a slot in that tier first; do not automatically evict another entry."
+	case "summary_sync_required":
+		problem["hint"] = "Update or clear the summary, or recheck it before setting summary_confirmed."
+	}
+	raw, _ := json.Marshal(problem)
+	return toolResult(id, true, string(raw))
 }
 
 // Fixed diagnostics: never echo names, paths, driver errors or task contents.

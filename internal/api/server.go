@@ -23,6 +23,7 @@ import (
 
 // Server handles HTTP API, SSE streaming, and embedded frontend delivery.
 type Server struct {
+	nativeRename          func(int, string, int, string, bool) error
 	store                 *store.Store
 	engine                *engine.Engine
 	webFS                 fs.FS
@@ -31,7 +32,10 @@ type Server struct {
 	security              *securityState
 	services              Services
 	projectMu             sync.Mutex
+	worktreeOnce          sync.Once
+	worktreeMu            sync.Mutex
 	publications          ProjectPublicationGate
+	workspaceGate         workspaceGate
 	employeeMu            sync.Mutex // serialize partial profile updates across both upsert routes
 	mcpProbeMu            sync.Mutex
 	imageMu               sync.Mutex
@@ -103,6 +107,7 @@ func (s *Server) routes() {
 			"live_project_activity": activity,
 			"max_concurrency":       sched.Limit,
 			"scheduler":             sched,
+			"performance":           performanceProjection(s.engine.PerformanceSnapshot()),
 			"acp_ssh_mcp":           s.acpSSHReady(r.Context()),
 		})
 	})
@@ -140,8 +145,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tasks", s.handleSubmitTask)
 	s.mux.HandleFunc("PUT /api/skills/{id}", s.handleUpdateSkill)
 	s.mux.HandleFunc("DELETE /api/skills/{id}", s.handleDeleteSkill)
+	s.planRoutes()
 	s.mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes", s.handleTurnChanges)
+	s.mux.HandleFunc("GET /api/tasks/{id}/review", s.handleTurnReview)
+	s.registerRestoreRoutes()
+	s.mux.HandleFunc("GET /api/tasks/{id}/review/file", s.handleTurnReviewFile)
+	s.mux.HandleFunc("GET /api/tasks/{id}/evidence", s.handleTurnEvidence)
 	s.mux.HandleFunc("GET /api/tasks/{id}/changes/file", s.handleTurnPatch)
 	s.mux.HandleFunc("GET /api/tasks/{id}/usage", s.handleTurnUsage)
 	s.mux.HandleFunc("GET /api/tasks/{id}/conversation-usage", s.handleConversationUsage)
@@ -237,12 +247,16 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, store.ErrInvalidDispatchFocus.Error())
 		return
 	}
+	if string(fields["thinking_level"]) == "null" {
+		writeError(w, http.StatusBadRequest, "thinking_level must be a string")
+		return
+	}
 	fallback, err := parseFallbackFields(fields)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	fastValue, fastPresent, err := parseFastModeField(fields)
+	fast, err := parseFastModeField(fields)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -262,7 +276,9 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not load role configuration")
 		return
 	}
+	primaryChanged := existing == nil
 	if existing != nil {
+		oldProvider, oldModel := existing.ProviderID, existing.ModelID
 		if req.Name != "" {
 			existing.Name = req.Name
 		}
@@ -281,7 +297,8 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 		if _, present := fields["model_id"]; present {
 			existing.ModelID = req.ModelID
 		}
-		if req.ThinkingLevel != "" {
+		primaryChanged = oldProvider != existing.ProviderID || oldModel != existing.ModelID
+		if _, present := fields["thinking_level"]; present {
 			existing.ThinkingLevel = req.ThinkingLevel
 		}
 		if _, present := fields["instructions"]; present {
@@ -324,7 +341,11 @@ func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.applyEmployeeModelSettings(&req, fields, fastPresent, fastValue, fallback, existing == nil); err != nil {
+	if existing == nil {
+		// Apply new fallback settings against an empty profile, not the raw request.
+		req.FallbackProviderID, req.FallbackModelID = "", ""
+	}
+	if err := s.applyEmployeeModelSettings(&req, fields, fast, fallback, primaryChanged); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -361,11 +382,16 @@ func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": append(models, s.antigravityModels()...)})
 }
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
-	projectID := r.URL.Query().Get("project_id")
+	query, paged := taskListQuery(r.URL.RawQuery)
+	projectID := query.Get("project_id")
 	if projectID == "" {
 		projectID = "proj_botsteam"
 	}
-	tasks, err := s.store.ListConversationTasks(r.Context(), projectID, r.URL.Query().Get("conversation_id"))
+	if paged {
+		s.handleTaskPage(w, r, projectID, query)
+		return
+	}
+	tasks, err := s.store.ListConversationTasks(r.Context(), projectID, query.Get("conversation_id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -384,8 +410,20 @@ func (s *Server) handleSubmitTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task, err := s.engine.SubmitTask(r.Context(), req)
+	if err != nil && req.PlanFirst && strings.HasPrefix(err.Error(), "plan_first_") {
+		code := 400
+		if errors.Is(err, store.ErrPlanACP) || errors.Is(err, store.ErrPlanReadonly) {
+			code = 409
+		}
+		planError(w, code, err.Error())
+		return
+	}
 	if err != nil {
 		status := http.StatusBadRequest
+		if errors.Is(err, store.ErrExecutionBroker) || errors.Is(err, store.ErrIsolationACP) || errors.Is(err, store.ErrIsolationRemote) || errors.Is(err, store.ErrExecutionSelection) || errors.Is(err, store.ErrExecutionClosed) {
+			writeJSON(w, 409, map[string]string{"error": err.Error(), "code": err.Error(), "reason": err.Error()})
+			return
+		}
 		if errors.Is(err, engine.ErrContextBusy) {
 			status = http.StatusConflict
 		}
@@ -409,6 +447,22 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	if err := s.taskView(r.Context(), task); err != nil {
 		writeError(w, 500, "could not read task execution state")
 		return
+	}
+	if task.ParentID != "" && r.URL.Query().Get("include_phase_timings") == "true" {
+		items, err := s.engine.PhaseTimings(r.Context(), task.ParentID, time.Now().UTC())
+		if err != nil {
+			writeError(w, 500, "phase timings unavailable")
+			return
+		}
+		for _, item := range items {
+			if item.ID == task.ID {
+				writeJSON(w, 200, struct {
+					*core.Task
+					Timing engine.MemberTiming `json:"phase_timings"`
+				}{task, item})
+				return
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, task)
 }
@@ -506,6 +560,13 @@ func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) taskView(ctx context.Context, task *core.Task) error {
 	s.engine.TaskView(task)
+	if task.ParentID == "" && task.Mode == core.ModeLeader {
+		states, err := s.store.ProjectPlans(ctx, task.ProjectID)
+		if err != nil {
+			return err
+		}
+		applyPlanState(task, states[task.ID])
+	}
 	if s.services.Permissions != nil {
 		for _, approval := range s.services.Permissions.List(task.ProjectID) {
 			if approval.TaskID == task.ID && approval.Status == "pending" {

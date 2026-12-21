@@ -13,8 +13,9 @@ import (
 )
 
 // A preview service is ONE long-lived command per project (for example a dev
-// server) that the user starts and stops explicitly from the Browser panel. It
-// is not a task Run: it is never started by a model, is not fenced or replayed,
+// server) that the user starts and stops from the Browser panel, or a local
+// Bot starts through preview_service after the user approves that one start. It
+// is not a task Run: it is not fenced or replayed,
 // and its lifetime is bounded by its owner (the SSH connection for the helper,
 // the backend process for local projects) and by an explicit stop.
 

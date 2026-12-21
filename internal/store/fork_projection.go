@@ -141,7 +141,7 @@ func (s *Store) CommitFork(ctx context.Context, in ForkCommit) (*ForkResult, err
 	if _, err = tx.ExecContext(ctx, `UPDATE fork_message_anchors SET entry_id=? WHERE event_id=?`, in.EntryID, in.EventID); err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, t.ID); err != nil {
 		return nil, err
 	}
 	committed = true
@@ -320,9 +320,6 @@ func copyForkModel(ctx context.Context, tx *sql.Tx, t core.Task, dst string, obs
 	}
 	if selected.ProviderID == "" || selected.ModelID == "" {
 		return nil
-	}
-	if selected.ThinkingLevel == "" {
-		selected.ThinkingLevel = "off"
 	}
 	encoded, err := json.Marshal(map[string]core.ModelSelection{t.AssignedEmployeeID: selected})
 	if err != nil {

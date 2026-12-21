@@ -216,15 +216,18 @@ type RecentConversation struct {
 func (s *Store) RecentConversations(ctx context.Context) ([]RecentConversation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `WITH recent(project_id,conversation_id,employee_id,title,channel,activity) AS (
-		SELECT c.project_id,c.id,coalesce(f.employee_id,''),c.title,'project',max(`+taskActivity+`)
+	return s.recentConversationsLocked(ctx, false, 50, "")
+}
+func (s *Store) recentConversationsLocked(ctx context.Context, status bool, limit int, sidebar string) ([]RecentConversation, error) {
+	query := `WITH recent(project_id,conversation_id,employee_id,title,channel,activity) AS (
+		SELECT c.project_id,c.id,coalesce(f.employee_id,''),c.title,'project',max(` + taskActivity + `)
 		FROM conversations c JOIN tasks t ON t.conversation_id=c.id AND t.project_id=c.project_id
 		LEFT JOIN conversation_forks f ON f.conversation_id=c.id
 		WHERE c.archived=0 AND t.channel='project' AND (c.project_id NOT GLOB 'direct_*' OR f.conversation_id IS NOT NULL)
-		AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id)
+		AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id AND NOT (? AND (j.current_task_id<>'' OR j.attention_task_id<>'')))
 		GROUP BY c.id HAVING max(t.parent_id='')=1
 		UNION ALL
-		SELECT t.project_id,'',e.id,e.name,'direct',max(`+taskActivity+`)
+		SELECT t.project_id,'',e.id,e.name,'direct',max(` + taskActivity + `)
 		FROM tasks t JOIN employees e ON e.id=t.assigned_employee_id
 		WHERE t.channel='direct' AND t.parent_id='' AND t.conversation_id='' AND t.mode='direct'
 		GROUP BY t.project_id,e.id
@@ -232,7 +235,24 @@ func (s *Store) RecentConversations(ctx context.Context) ([]RecentConversation, 
 	SELECT p.id,p.name,r.conversation_id,r.employee_id,r.title,r.channel,r.activity
 	FROM recent r JOIN projects p ON p.id=r.project_id
 	WHERE p.id NOT GLOB 'direct_*' OR p.default_employee_id=r.employee_id
-	ORDER BY r.activity DESC,p.id,r.channel,r.conversation_id,r.employee_id LIMIT 50`)
+	ORDER BY r.activity DESC,p.id,r.channel,r.conversation_id,r.employee_id LIMIT ?`
+	args := []any{status, limit}
+	if sidebar != "" {
+		query = `WITH first_page AS (` + query + `)
+ SELECT * FROM first_page UNION ALL
+ SELECT p.id,p.name,c.id,coalesce(f.employee_id,''),c.title,'project',max(` + taskActivity + `)
+ FROM conversations c JOIN projects p ON p.id=c.project_id
+ JOIN tasks t ON t.conversation_id=c.id AND t.project_id=c.project_id
+ LEFT JOIN conversation_forks f ON f.conversation_id=c.id
+ WHERE c.project_id=? AND c.archived=0 AND t.channel='project'
+ AND (p.id NOT GLOB 'direct_*' OR p.default_employee_id=f.employee_id)
+ AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id)
+ AND NOT EXISTS (SELECT 1 FROM first_page a WHERE a.id=p.id AND a.conversation_id=c.id AND a.channel='project')
+ GROUP BY c.id HAVING max(t.parent_id='')=1
+ ORDER BY 7 DESC,1,6,3,4`
+		args = append(args, sidebar)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +276,49 @@ func (s *Store) RecentConversations(ctx context.Context) ([]RecentConversation, 
 func (s *Store) ListConversations(ctx context.Context, projectID string, archived bool) ([]core.Conversation, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.listConversationsLocked(ctx, projectID, archived)
+}
+
+type ConversationActivity struct {
+	core.Conversation
+	RunningCount int `json:"running_count"`
+	CleanupCount int `json:"cleanup_count"`
+}
+
+func (s *Store) ListConversationsWithActivity(ctx context.Context, projectID string, archived bool) ([]ConversationActivity, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	list, err := s.listConversationsLocked(ctx, projectID, archived)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ConversationActivity, len(list))
+	byID := make(map[string]*ConversationActivity, len(list))
+	for i, c := range list {
+		out[i].Conversation = c
+		out[i].RunningCount = c.ActiveCount
+		byID[c.ID] = &out[i]
+	}
+	rows, err := s.db.QueryContext(ctx, chatCleanup+`SELECT t.conversation_id,count(*),sum(t.status IN ('pending','running')) FROM cleanup c JOIN tasks t ON t.id=c.id WHERE t.channel='project' GROUP BY t.conversation_id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var count, active int
+		if err := rows.Scan(&id, &count, &active); err != nil {
+			return nil, err
+		}
+		if c := byID[id]; c != nil {
+			c.CleanupCount = count
+			c.RunningCount -= active
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listConversationsLocked(ctx context.Context, projectID string, archived bool) ([]core.Conversation, error) {
 	flag := 0
 	if archived {
 		flag = 1
@@ -305,7 +368,10 @@ func (s *Store) CreateConversation(ctx context.Context, projectID, title string)
 		return nil, errors.Join(errors.New("project not found"), err)
 	}
 	var id string
-	err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND c.title_source='default' AND c.title='' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) AND NOT EXISTS (SELECT 1 FROM conversation_model_settings m WHERE m.conversation_id=c.id AND m.models_json<>'{}') ORDER BY c.updated_at DESC LIMIT 1`, projectID).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT c.id FROM conversations c WHERE c.project_id=? AND c.archived=0 AND c.title_source='default' AND c.title='' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) AND NOT EXISTS (SELECT 1 FROM conversation_model_settings m WHERE m.conversation_id=c.id AND m.models_json<>'{}')
+ AND NOT EXISTS(SELECT 1 FROM conversation_execution x WHERE x.conversation_id=c.id)
+ AND NOT EXISTS(SELECT 1 FROM execution_bindings b WHERE b.project_id=c.project_id AND b.conversation_id=c.id AND b.state<>'removed')
+ ORDER BY c.updated_at DESC LIMIT 1`, projectID).Scan(&id)
 	now := time.Now().UTC()
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

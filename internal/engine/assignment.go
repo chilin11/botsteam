@@ -110,25 +110,11 @@ func needsCapabilityEscalation(task *core.Task, summary string) bool {
 // Existing team_plan events are the durable audit log, including assessed single
 // delegations. No new scheduler, task status, configuration, or DB schema is needed.
 func (e *Engine) planNodes(ctx context.Context, parentID string) ([]PlanNode, error) {
-	if parentID == "" {
-		return nil, nil
-	}
-	plans, err := e.store.TaskPlans(ctx, parentID)
-	if err != nil {
-		return nil, err
-	}
-	var nodes []PlanNode
-	for _, raw := range plans {
-		var plan PlanReceipt
-		if err := json.Unmarshal([]byte(raw), &plan); err != nil {
-			return nil, fmt.Errorf("invalid persisted assignment plan: %w", err)
-		}
-		nodes = append(nodes, plan.Tasks...)
-	}
-	return nodes, nil
+	view, err := e.loadPlanView(ctx, parentID)
+	return view.nodes, err
 }
 
-func (e *Engine) taskAssignment(ctx context.Context, task *core.Task) (*assignmentContext, error) {
+func (e *Engine) taskAssignment(ctx context.Context, task *core.Task, view planView) (*assignmentContext, error) {
 	if task.ParentID == "" {
 		return nil, nil
 	}
@@ -137,15 +123,9 @@ func (e *Engine) taskAssignment(ctx context.Context, task *core.Task) (*assignme
 		return nil, err
 	}
 	assignment := &assignmentContext{AssignedBy: name, ReadOnly: task.ReadOnly}
-	nodes, err := e.planNodes(ctx, task.ParentID)
-	if err != nil {
-		return nil, err
-	}
-	for _, node := range nodes {
-		if node.TaskID == task.ID && node.Assessment != nil {
-			assignment.Assessment, assignment.Level = node.Assessment, node.Level
-			return assignment, nil
-		}
+	if node := view.byID[task.ID]; node.Assessment != nil {
+		assignment.Assessment, assignment.Level = node.Assessment, node.Level
+		return assignment, nil
 	}
 	if name == "" && !task.ReadOnly {
 		return nil, nil

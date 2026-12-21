@@ -36,6 +36,7 @@ import (
 
 	"botsteam/internal/remoteaccess"
 	"botsteam/internal/store"
+	"botsteam/internal/worktree"
 )
 
 //go:embed web/*
@@ -233,12 +234,22 @@ func run() error {
 	if runtime.GOOS != "windows" {
 		antigravity.RequireIsolatedAccounts()
 	}
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPLocalAdmission: antigravity.LocalAdmission, ACPBrowserMode: func() string { return antigravity.BrowserPreference(browser.Available()) }, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
+	worktrees := worktree.NewManager(dataDir)
+	eng := engine.NewEngine(db, engine.Options{ReviewChecks: os.Getenv("BOTSTEAM_REVIEW_CHECKS") == "1", ReviewProbe: func(ctx context.Context, t *core.Task, root string, visit func() error) error {
+		return apiServer.Load().ReviewProbe(ctx, t, root, visit)
+	}, Worktrees: worktrees, PreviewActive: api.ManagedPreviewActive, PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPLocalAdmission: antigravity.LocalAdmission, ACPBrowserMode: func() string { return antigravity.BrowserPreference(browser.Available()) }, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
 		r, err := antigravity.RotateAfterLimit(sessionDir, sessionID, tried)
 		return r.FromID, r.From, r.To, err
 	}, SSHMCPAvailable: antigravity.SSHMCPAvailable, RemoteWorkspace: func(ctx context.Context, w *core.WorkspaceRef) (remotessh.WorkspaceIO, error) {
 		return remote.Workspace(api.WithReconnect(ctx), w)
 	},
+		OnRunCleanup: func(runID string) {
+			if e := eventEngine.Load(); e != nil {
+				if err := e.RevokeRunLogs(runID); err != nil {
+					log.Printf("run log cleanup pending: %v", err)
+				}
+			}
+		},
 		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
 			if project.Workspace.IsRemote() {
 				srv := apiServer.Load()
@@ -280,10 +291,22 @@ func run() error {
 				}
 			}
 			var ownedPaths []string
+			unattended := false
 			if eng := eventEngine.Load(); eng != nil {
 				ownedPaths = eng.TaskOwnedPaths(ctx, task)
+				unattended = eng.UnattendedTask(ctx, task)
 			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly || reviewOnly, ReviewOnly: reviewOnly, WorkspaceMissing: missing})
+			// An explicit provider/model encoding declaration is the opt-in. Never
+			// infer a tokenizer from model-name prefixes or a tool argument.
+			_, managed := engine.PreparedExecution(ctx)
+			_, planning := engine.PlanningContext(ctx, ctx, task.ID, runID)
+			if !managed && !planning && !directoryless && missing == "" && !task.ReadOnly && !reviewOnly && root == project.RootPath && core.AllowsToolCapability(employee.ToolCapabilities, "files") && employee.ProviderID != "" && employee.ModelID != "" {
+				var encodings map[string]map[string]string
+				if raw := os.Getenv("BOTSTEAM_REPO_MAP_ENCODINGS"); raw != "" && json.Unmarshal([]byte(raw), &encodings) == nil {
+					ctx = permissions.WithLocalPiRepoMap(ctx, root, encodings[employee.ProviderID][employee.ModelID])
+				}
+			}
+			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly || reviewOnly, ReviewOnly: reviewOnly, Unattended: unattended, WorkspaceMissing: missing})
 			if len(servers) > 0 {
 				run, lookupErr := broker.Lookup(token)
 				if lookupErr == nil {
@@ -295,7 +318,10 @@ func run() error {
 				}
 			}
 			// BOTSTEAM_DEFER_TOOLS: declare only everyday tools; the rest load via tool_search.
-			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0", "BOTSTEAM_DEFER_TOOLS": "1"}
+			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0", "BOTSTEAM_DEFER_TOOLS": "1", "BOTSTEAM_REPO_MAP_ENABLED": "0"}
+			if run, err := broker.Lookup(token); err == nil && run.AllowsTool("repo_map") {
+				env["BOTSTEAM_REPO_MAP_ENABLED"] = "1"
+			}
 			if !directoryless && missing == "" && filepath.IsAbs(project.RootPath) {
 				env["BOTSTEAM_CODE_QUERY"] = "1"
 				if engine.LocalBashCommandJobsAvailable() {
@@ -318,7 +344,7 @@ func run() error {
 		return err
 	}
 	srv := api.NewServer(db, eng, webFS, workspace)
-	srv.ConfigureServices(api.Services{Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr, Antigravity: antigravity, AppBaseURL: baseURL, AppVersion: appVersion, AppBuild: appBuild})
+	srv.ConfigureServices(api.Services{Worktrees: worktrees, Permissions: broker, Plugins: pluginManager, DataDir: dataDir, MCP: mcpManager, PiPath: piPath, ExtensionPath: extensionPath, Computer: computeruse.New(), Browser: browser, Remote: remote, RemoteAccess: remoteAccess, ListenAddr: addr, Antigravity: antigravity, AppBaseURL: baseURL, AppVersion: appVersion, AppBuild: appBuild})
 	apiServer.Store(srv)
 	// Quarantined SSH Runs reconnect and read their cleanup receipts in the background.
 	reconcileCtx, stopReconcile := context.WithCancel(context.Background())

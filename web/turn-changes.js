@@ -18,10 +18,12 @@
     return path.length <= 512 && !/[\\:\x00-\x1f]/.test(path) && path.split("/").every(part => part && part !== "." && part !== "..") ? path : null;
   }
   class TurnChanges {
-    // options: api(url), project(), language(), open(path), name(employeeID)
+    // options: api(url), project(), language(), open(path), name(employeeID), review(taskID, projectID)?
     constructor(options) { this.o = options; this.cards = new Map(); this.requests = new Map(); this.scope = ""; }
     // Re-selecting the same project keeps cached summaries; stamps still detect changes.
     reset() { const scope = this.o.project()?.id || ""; if (scope === this.scope && this.cards.size) return; this.cards.clear(); this.requests.clear(); this.scope = scope; }
+    // Single-Bot chats have no footer line: show the card directly.
+    single(group) { return this.card(group); }
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     card(group, latest) {
       const project = this.o.project(), root = group.root;
@@ -41,6 +43,12 @@
         entry = { el, title, meta, body, projectID:project.id, stamp: null, data: null, expanded: false, rootFiles:null, rootStamp:"" };
         el.open = false;
         el.addEventListener("toggle", () => { if (el.open) this.load(group.id, entry); });
+        if (this.o.review) {
+          // "审阅全部": every hunk of the turn in one commentable view.
+          const review = node("button", "turn-footer-link turn-footer-review"); review.type = "button";
+          review.addEventListener("click", event => { event.preventDefault?.(); event.stopPropagation?.(); this.o.review(group.id, entry.projectID); });
+          summary.appendChild(review); el._extra = entry.review = review;
+        }
         this.cards.set(group.id, entry);
       }
       const changed = entry.stamp !== stamp || entry.rootStamp !== rootStamp || entry.language !== this.o.language();
@@ -96,6 +104,11 @@
     }
     render(entry) {
       entry.title.textContent = this.text("本轮改动", "Changes this turn");
+      if (entry.review) {
+        entry.review.textContent = this.text("审阅全部", "Review all");
+        entry.review.setAttribute("aria-label", this.text("审阅全部本轮改动并批注", "Review and comment on all changes this turn"));
+        entry.review.hidden = !!entry.data && !this.summarize(entry.rootFiles ? [entry.rootFiles, ...entry.data] : entry.data).files.length;
+      }
       if (!entry.data) {
         entry.meta.textContent = entry.loading ? this.text("读取中…", "Loading…") : entry.error ? this.text("读取失败", "Failed to load") : "";
         if (entry.error) {
@@ -179,17 +192,18 @@
         link.addEventListener("click", () => { card.open = !card.open; link.setAttribute("aria-expanded", String(card.open)); });
         card._link = link; card._summary = card.children[0];
       }
-      const parts = Array.from(card._summary?.children || []);
+      const parts = Array.from(card._summary?.children || []).filter(child => child !== card._extra);
       if (parts.length) card._link.append(...parts);
       card._link.setAttribute("aria-expanded", String(!!card.open));
-      return card._link;
-    });
+      return card._extra ? [card._link, card._extra] : [card._link];
+    }).flat();
     const sync = (parent, nodes) => { nodes.forEach((child, index) => { if (parent.children[index] !== child) parent.insertBefore(child, parent.children[index] || null); }); for (const child of Array.from(parent.children).slice(nodes.length)) child.remove(); };
     sync(box._links, links); sync(box, [box._links, ...cards]);
     return box;
   };
   TurnChanges.restore = card => {
     if (card?._link && card._summary && card._link.children.length) card._summary.append(...Array.from(card._link.children));
+    if (card?._extra && card._summary && card._summary.lastChild !== card._extra) card._summary.appendChild(card._extra);
     return card;
   };
   TurnChanges.receiptPath = receiptPath;

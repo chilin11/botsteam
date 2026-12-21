@@ -47,14 +47,137 @@ export type BrowserConsoleMessage = {
   timestamp: number;
 };
 
+export type AxValue = { type?: string; value?: unknown };
+
 export type AxNode = {
   nodeId?: string;
   ignored?: boolean;
   role?: { value?: string };
   name?: { value?: string };
+  value?: AxValue;
+  properties?: { name?: string; value?: AxValue }[];
   backendDOMNodeId?: number;
   childIds?: string[];
 };
+
+const MAX_AX_VALUE_CHARS = 120;
+
+/**
+ * Value and interaction state of one AX node as ` value="..." checked focused`
+ * so a snapshot can verify fill/click results without a screenshot. Chromium
+ * masks password values in the accessibility tree.
+ */
+export function axDetails(node: AxNode, name = ""): string {
+  const parts: string[] = [];
+  const raw = node.value?.value;
+  if ((typeof raw === "string" || typeof raw === "number") && String(raw) !== "" && String(raw) !== name) {
+    const text = String(raw);
+    parts.push(`value=${JSON.stringify(text.length > MAX_AX_VALUE_CHARS ? `${text.slice(0, MAX_AX_VALUE_CHARS)}…` : text)}`);
+  }
+  for (const property of node.properties ?? []) {
+    const value = property.value?.value;
+    switch (property.name) {
+      case "checked":
+      case "pressed":
+        if (value === "true" || value === true) parts.push(property.name);
+        else if (value === "mixed") parts.push(`${property.name}=mixed`);
+        break;
+      case "expanded":
+        if (typeof value === "boolean") parts.push(value ? "expanded" : "collapsed");
+        break;
+      case "selected":
+      case "disabled":
+      case "focused":
+      case "required":
+      case "readonly":
+      case "modal":
+        if (value === true) parts.push(property.name);
+        break;
+      case "invalid":
+        if (typeof value === "string" && value !== "false") parts.push("invalid");
+        break;
+    }
+  }
+  return parts.length ? ` ${parts.join(" ")}` : "";
+}
+
+const KEY_ALIASES: Record<string, string> = {
+  esc: "Escape", return: "Enter", del: "Delete", space: " ", spacebar: " ",
+  up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", pgup: "PageUp", pgdn: "PageDown",
+};
+const NAMED_KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
+  Enter: { code: "Enter", keyCode: 13, text: "\r" }, Tab: { code: "Tab", keyCode: 9 },
+  Escape: { code: "Escape", keyCode: 27 }, Backspace: { code: "Backspace", keyCode: 8 },
+  Delete: { code: "Delete", keyCode: 46 }, Insert: { code: "Insert", keyCode: 45 }, " ": { code: "Space", keyCode: 32, text: " " },
+  ArrowUp: { code: "ArrowUp", keyCode: 38 }, ArrowDown: { code: "ArrowDown", keyCode: 40 },
+  ArrowLeft: { code: "ArrowLeft", keyCode: 37 }, ArrowRight: { code: "ArrowRight", keyCode: 39 },
+  Home: { code: "Home", keyCode: 36 }, End: { code: "End", keyCode: 35 },
+  PageUp: { code: "PageUp", keyCode: 33 }, PageDown: { code: "PageDown", keyCode: 34 },
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, { code: `F${i + 1}`, keyCode: 112 + i }])),
+};
+const MODIFIER_BITS: Record<string, number> = { alt: 1, option: 1, control: 2, ctrl: 2, meta: 4, cmd: 4, command: 4, shift: 8 };
+
+export type KeyPress = { key: string; code: string; keyCode: number; text?: string; modifiers: number };
+
+/** Parse "Enter", "a", "Shift+Tab" or "Control+k" into one CDP key press; null if unsupported. */
+export function parseKeyCombo(combo: string): KeyPress | null {
+  const trimmed = combo.trim();
+  const parts = trimmed.endsWith("++") ? [...trimmed.slice(0, -2).split("+"), "+"] : trimmed.split("+");
+  let modifiers = 0;
+  for (const part of parts.slice(0, -1)) {
+    const bit = MODIFIER_BITS[part.trim().toLowerCase()];
+    if (!bit) return null;
+    modifiers |= bit;
+  }
+  const last = parts[parts.length - 1] ?? "";
+  const named = KEY_ALIASES[last.trim().toLowerCase()] ?? Object.keys(NAMED_KEYS).find((name) => name.toLowerCase() === last.trim().toLowerCase());
+  const shortcut = (modifiers & 7) !== 0;
+  if (named !== undefined) {
+    const key = NAMED_KEYS[named];
+    return { key: named, code: key.code, keyCode: key.keyCode, modifiers, ...(key.text && !shortcut ? { text: key.text } : {}) };
+  }
+  if ([...last].length !== 1) return null;
+  const upper = last.toUpperCase();
+  const key = modifiers & 8 ? upper : last;
+  const code = /^[A-Z]$/.test(upper) ? `Key${upper}` : /^[0-9]$/.test(last) ? `Digit${last}` : "";
+  const keyCode = code ? upper.charCodeAt(0) : 0;
+  return { key, code, keyCode, modifiers, ...(shortcut ? {} : { text: key }) };
+}
+
+// Typing goes through the browser's editing pipeline (like Playwright's fill)
+// rather than assigning .value: frameworks such as React track the instance
+// value setter and ignore script assignments, leaving their state unchanged.
+// Value-only controls use the prototype setter, which those trackers observe.
+const FILL_PREPARE = `function (value) {
+  const el = this, view = el.ownerDocument.defaultView;
+  const set = proto => { Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value); };
+  const fire = () => { el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); };
+  if (el.disabled === true) return { error: "element is disabled" };
+  if (el instanceof view.HTMLSelectElement) {
+    const options = Array.from(el.options);
+    const option = options.find(o => o.value === value) || options.find(o => o.label.trim() === value.trim());
+    if (!option) return { error: "no <select> option with that value or label; options: " + options.slice(0, 20).map(o => JSON.stringify(o.label.trim() || o.value)).join(", ") };
+    el.focus({ preventScroll: true });
+    value = option.value; set(view.HTMLSelectElement.prototype); fire();
+    return { mode: "set" };
+  }
+  if (el instanceof view.HTMLInputElement || el instanceof view.HTMLTextAreaElement) {
+    if (el.readOnly) return { error: "element is read-only" };
+    const type = el instanceof view.HTMLInputElement ? el.type : "textarea";
+    if (["checkbox", "radio", "button", "submit", "reset", "image", "file", "hidden"].includes(type)) return { error: "fill does not apply to <input type=" + type + ">; use click" };
+    el.focus({ preventScroll: true });
+    if (["date", "time", "datetime-local", "month", "week", "color", "range"].includes(type)) { set(view.HTMLInputElement.prototype); fire(); return { mode: "set" }; }
+    el.select();
+    return { mode: "type" };
+  }
+  if (el.isContentEditable) {
+    el.focus({ preventScroll: true });
+    const range = el.ownerDocument.createRange(); range.selectNodeContents(el);
+    const selection = view.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    return { mode: "type" };
+  }
+  return { error: "element is not fillable; use the uid of an input, textarea, select or contenteditable element" };
+}`;
 
 export type SnapshotResult = {
   tree: string;
@@ -64,6 +187,30 @@ export type SnapshotResult = {
 
 export function isAllowedCdpMethod(method: string): boolean {
   return BROWSER_CDP_ALLOWLIST.has(method.trim());
+}
+
+type ViewportMetrics = { pageX?: number; pageY?: number; clientWidth?: number; clientHeight?: number };
+export type LayoutMetrics = {
+  contentSize?: { width?: number; height?: number };
+  cssContentSize?: { width?: number; height?: number };
+  visualViewport?: ViewportMetrics;
+  cssVisualViewport?: ViewportMetrics;
+};
+
+/**
+ * The page's devicePixelRatio (device scale factor x page zoom), derived from
+ * Page.getLayoutMetrics: the visual viewport in device pixels over the same
+ * viewport in CSS pixels. Read from the browser, not page script, so a page
+ * cannot redefine window.devicePixelRatio to inflate a capture. Unknown -> 1.
+ */
+export function layoutDevicePixelRatio(metrics: LayoutMetrics | undefined): number {
+  const ratio = Number(metrics?.visualViewport?.clientWidth) / Number(metrics?.cssVisualViewport?.clientWidth);
+  return Number.isFinite(ratio) && ratio > 0 ? Math.min(8, Math.max(0.25, ratio)) : 1;
+}
+
+/** clip.scale keeping a CSS-sized capture within the encoded pixel bounds. */
+export function boundedCaptureScale(width: number, height: number, ratio: number): number {
+  return Math.min(1, SCREENSHOT_MAX_WIDTH / (width * ratio), SCREENSHOT_MAX_HEIGHT / (height * ratio));
 }
 
 /**
@@ -99,7 +246,7 @@ export function flattenAxTree(nodes: AxNode[]): {
         uids.set(uid, node.backendDOMNodeId);
       }
       const label = name ? `${role} ${JSON.stringify(name)}` : role;
-      lines.push(`${"  ".repeat(depth)}- ${uid} ${label}`);
+      lines.push(`${"  ".repeat(depth)}- ${uid} ${label}${axDetails(node, name)}`);
     }
     for (const childId of node.childIds ?? []) {
       const child = byId.get(childId);
@@ -172,7 +319,11 @@ export class BrowserCdp {
       if (this.messages.length > MAX_CONSOLE_MESSAGES) this.messages.shift();
     };
     wc.debugger.on("message", this.onDebuggerMessage);
-    await wc.debugger.sendCommand("Runtime.enable");
+    // No Runtime.enable (upstream #2796): with the Runtime domain on, console.table
+    // timing exposes the debugger and anti-debugging sites close the guest, and
+    // each console call is recorded twice. Console.enable still reports console
+    // messages; Runtime.evaluate/callFunctionOn do not need the domain enabled.
+    // An explicit raw `cdp` Runtime.enable still works when a caller opts in.
     await wc.debugger.sendCommand("Console.enable");
     await wc.debugger.sendCommand("Page.enable");
     await wc.debugger.sendCommand("DOM.enable");
@@ -244,31 +395,37 @@ export class BrowserCdp {
     };
   }
 
+  // The capture is encoded in device pixels (CSS size x devicePixelRatio). Bound
+  // it at the source (upstream #2730) so a high-DPI viewport or full page is not
+  // encoded oversized and then decoded and shrunk again by the host.
   async screenshot(
     wc: WebContents,
     input: { fullPage?: boolean } = {},
-  ): Promise<{ mimeType: string; data: string }> {
+  ): Promise<{ mimeType: string; data: string; scaled: boolean }> {
     await this.attach(wc);
     let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+    const metrics = (await wc.debugger.sendCommand("Page.getLayoutMetrics")) as LayoutMetrics;
+    const ratio = layoutDevicePixelRatio(metrics);
     if (input.fullPage) {
-      const metrics = (await wc.debugger.sendCommand("Page.getLayoutMetrics")) as {
-        contentSize?: { width?: number; height?: number };
-        cssContentSize?: { width?: number; height?: number };
-      };
-      const size = metrics.cssContentSize ?? metrics.contentSize ?? { width: 0, height: 0 };
+      const size = metrics?.cssContentSize ?? metrics?.contentSize ?? { width: 0, height: 0 };
       const width = Math.max(1, Number(size.width) || 1);
       const height = Math.max(1, Number(size.height) || 1);
-      const scale = Math.min(
-        1,
-        SCREENSHOT_MAX_WIDTH / width,
-        SCREENSHOT_MAX_HEIGHT / height,
-      );
-      clip = { x: 0, y: 0, width, height, scale };
+      clip = { x: 0, y: 0, width, height, scale: boundedCaptureScale(width, height, ratio) };
+    } else {
+      // Viewport: clip to the visible area (document coordinates) only when it
+      // would exceed the bounds; otherwise keep the plain viewport capture.
+      const view = metrics?.cssVisualViewport;
+      const width = Number(view?.clientWidth), height = Number(view?.clientHeight);
+      if (width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height)) {
+        const scale = boundedCaptureScale(width, height, ratio);
+        if (scale < 1) clip = { x: Number(view?.pageX) || 0, y: Number(view?.pageY) || 0, width, height, scale };
+      }
     }
     const capture = wc.debugger.sendCommand("Page.captureScreenshot", {
       format: "jpeg",
       quality: 70,
-      ...(clip ? { clip, captureBeyondViewport: true } : {}),
+      // Only a full page captures beyond the viewport; a viewport clip must not relayout the page.
+      ...(clip ? { clip, ...(input.fullPage ? { captureBeyondViewport: true } : {}) } : {}),
     });
     // A hidden Windows WebContentsView may have no active compositor surface.
     // Electron's native capture raises the capturer count for the same frame
@@ -279,7 +436,7 @@ export class BrowserCdp {
     if (typeof result?.data !== "string" || !result.data) {
       throw new Error("screenshot produced no data");
     }
-    return { mimeType: "image/jpeg", data: result.data };
+    return { mimeType: "image/jpeg", data: result.data, scaled: !!clip && clip.scale < 1 };
   }
 
   async click(wc: WebContents, uid: string): Promise<void> {
@@ -346,21 +503,41 @@ export class BrowserCdp {
     if (!objectId) {
       throw Object.assign(new Error(`could not resolve ${uid}`), { code: "NOT_FOUND" });
     }
-    await wc.debugger.sendCommand("Runtime.callFunctionOn", {
+    const prepared = (await wc.debugger.sendCommand("Runtime.callFunctionOn", {
       objectId,
-      functionDeclaration: `function (value) {
-        this.focus({ preventScroll: true });
-        if ("value" in this) {
-          this.value = value;
-          this.dispatchEvent(new Event("input", { bubbles: true }));
-          this.dispatchEvent(new Event("change", { bubbles: true }));
-          return;
-        }
-        this.textContent = value;
-        this.dispatchEvent(new Event("input", { bubbles: true }));
-      }`,
+      functionDeclaration: FILL_PREPARE,
       arguments: [{ value: text }],
-    });
+      returnByValue: true,
+    })) as { result?: { value?: { mode?: string; error?: string } } };
+    const outcome = prepared.result?.value;
+    if (outcome?.error) throw Object.assign(new Error(outcome.error), { code: "INVALID_ARGUMENT" });
+    if (outcome?.mode !== "type") return;
+    if (text) {
+      await wc.debugger.sendCommand("Input.insertText", { text });
+      return;
+    }
+    const del = { key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 };
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "rawKeyDown", ...del });
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", ...del });
+  }
+
+  /** Trusted key press on the focused element, or on `uid` after focusing it. */
+  async press(wc: WebContents, combo: string, uid?: string): Promise<void> {
+    const press = parseKeyCombo(combo);
+    if (!press) {
+      throw Object.assign(
+        new Error(`unsupported key "${combo}"; use e.g. Enter, Tab, Escape, ArrowDown, Backspace, a, Shift+Tab or Control+k`),
+        { code: "INVALID_ARGUMENT" },
+      );
+    }
+    const backendNodeId = uid === undefined ? undefined : this.requireUid(uid);
+    await this.attach(wc);
+    if (backendNodeId !== undefined) await wc.debugger.sendCommand("DOM.focus", { backendNodeId });
+    const base = { key: press.key, code: press.code, windowsVirtualKeyCode: press.keyCode, nativeVirtualKeyCode: press.keyCode, modifiers: press.modifiers };
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", press.text
+      ? { type: "keyDown", ...base, text: press.text, unmodifiedText: press.text }
+      : { type: "rawKeyDown", ...base });
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", ...base });
   }
 
   async evaluate(wc: WebContents, expression: string): Promise<unknown> {

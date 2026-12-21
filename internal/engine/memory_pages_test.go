@@ -193,6 +193,8 @@ func TestMemoryPageReceiptsPinExposureWithoutCountingEveryPage(t *testing.T) {
 			t.Fatalf("unexpected delivered or pinned reference after %s/%t: %v", representation, done, err)
 		}
 	}
+	receipt("card", false, 0)
+	receipt("snippet", false, 0)
 	receipt("deferred", false, 0)
 	receipt("parts", false, 0)
 	receipt("parts", true, 1)

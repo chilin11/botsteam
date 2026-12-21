@@ -144,6 +144,9 @@ func (s *Server) relinkProject(ctx context.Context, id string, input projectReli
 	for _, c := range collisions {
 		scope.TargetIDs = append(scope.TargetIDs, c.ID)
 	}
+	if !p.Workspace.IsRemote() && (s.workspaceGate.busy(id, p.RootPath) || s.workspaceGate.busy(id, target.RootPath)) {
+		return nil, store.ErrRelinkBusy
+	}
 	var result *store.ProjectRelinkResult
 	err = deps.WithRuntimeFence(ctx, scope, func() error {
 		input := store.ProjectRelinkRequest{Source: *p, Target: target, ExpectedBindingRevision: rev, VerifyTarget: verify}
@@ -214,6 +217,9 @@ func (s *Server) resolveProjectRelinkTarget(ctx context.Context, p *core.Project
 	}
 	root, identity, err := inspectLocalRelinkRoot(path)
 	if err != nil {
+		return store.ProjectRelinkTarget{}, nil, err
+	}
+	if err = s.checkProjectWorkspace(ctx, root); err != nil {
 		return store.ProjectRelinkTarget{}, nil, err
 	}
 	legacy, _ := filepath.Abs(s.workspaceRoot)

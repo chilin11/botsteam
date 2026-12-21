@@ -28,6 +28,7 @@ func TestSSHRunGuardChecksNativeConversationAndRevocation(t *testing.T) {
 		}
 		check(id, ssh, true)
 		check(id, team, coordinator)
+		check(id, "mcp_botsteam-coordinator_memory_list", coordinator)
 		check(id, "run_command", false)
 		check(`"conversationId":"other-session",`, ssh, false)
 		check(`"ConversationId":"our-session",`, ssh, false)
@@ -40,6 +41,9 @@ func TestSSHRunGuardChecksNativeConversationAndRevocation(t *testing.T) {
 	}
 	check(id, "mcp_botsteam-tools_task_result", true)
 	check(id, "mcp_botsteam-tools_memory_search", true)
+	check(id, "mcp_botsteam-tools_memory_list", true)
+	check(id, "mcp_botsteam-tools_memory_list_extra", false)
+	check(`"conversationId":"other-session",`, "mcp_botsteam-tools_memory_list", false)
 	check(id, "mcp_botsteam-tools_team_list", false)
 	check(id, "mcp_botsteam-tools_memory_save_extra", false)
 	check(id, team, false)

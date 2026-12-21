@@ -14,6 +14,7 @@ import (
 	"botsteam/internal/credentialhost"
 	"botsteam/internal/permissions"
 	"botsteam/internal/remotessh"
+	"botsteam/internal/runlog"
 )
 
 func (s *Server) sshRuntimeTarget(ctx context.Context, run permissions.Run) (*core.Project, remotessh.WorkspaceIO, error) {
@@ -84,6 +85,8 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		remoteError(w, remotessh.ErrVersionRequired)
 		return
 	}
+	var published publishedEdit
+	defer published.respond(ctx, s, w, run, req.CallID)
 	p, io, err := s.sshRuntimeTarget(ctx, run)
 	if err != nil {
 		remoteError(w, err)
@@ -129,6 +132,10 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 403, err.Error())
 		return
 	}
+	if (class == permissions.PathApprovalOnce || req.Name != "read") && !s.sameSSHSession(ctx, run, io) {
+		writeError(w, 409, "SSH target changed during consent; no replay")
+		return
+	}
 	// No file content crosses SSH for a credential path before this approval.
 	before, err := io.Read(ctx, clean)
 	if req.Name == "read" {
@@ -161,8 +168,10 @@ func (s *Server) serveSSHFile(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	success = true
-	changes := s.observeWrite(run, req.Name, clean, before.Content, *args.Content, before.Version != "missing", before.Version == expected)
-	writeJSON(w, 200, map[string]any{"ok": true, "path": args.Path, "changes": changes})
+	existed, exact := before.Version != "missing", before.Version != "" && before.Version == expected
+	changes := s.observeWrite(run, req.Name, clean, before.Content, *args.Content, existed, exact)
+	published = publishedEdit{path: clean, before: before.Content, after: *args.Content, existed: existed, exact: exact,
+		result: map[string]any{"ok": true, "path": args.Path, "changes": changes}}
 }
 
 func checkRemoteCredential(ctx context.Context, io remotessh.WorkspaceIO, clean string, mayCreate bool) error {
@@ -186,6 +195,11 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 403, "valid enabled SSH tool required")
 		return
 	}
+	var logArgs sshLogArgs
+	if json.Unmarshal(req.Args, &logArgs) == nil && strings.HasPrefix(logArgs.Path, runlog.Prefix) {
+		s.serveSSHLog(ctx, w, r, run, req.Name, req.CallID, logArgs)
+		return
+	}
 	if !normalizeToolRequest(w, req.Name, &req.Args) {
 		return
 	}
@@ -198,9 +212,12 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 	switch req.Name {
 	case "read", "ls":
 		var args struct {
-			Path string `json:"path"`
+			Path   string `json:"path"`
+			Offset int    `json:"offset"`
+			Limit  int    `json:"limit"`
 		}
-		if json.Unmarshal(req.Args, &args) != nil {
+		args.Offset, args.Limit = 1, 2000
+		if json.Unmarshal(req.Args, &args) != nil || args.Offset < 1 || args.Offset > 1<<31-1 || args.Limit < 1 || args.Limit > 2000 {
 			writeError(w, 400, "invalid file arguments")
 			return
 		}
@@ -217,6 +234,10 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 				}
 				if err = s.services.Permissions.AskFileOnce(ctx, run, req.CallID, "read", remoteResource(p.Workspace.CanonicalRoot, clean)); err != nil {
 					writeError(w, 403, err.Error())
+					return
+				}
+				if !s.sameSSHSession(ctx, run, io) {
+					writeError(w, 409, "SSH target changed during consent; no replay")
 					return
 				}
 			}
@@ -236,7 +257,7 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 				}
 				return
 			}
-			out, err := io.Read(ctx, clean)
+			out, err := remotessh.ReadLines(ctx, io, clean, args.Offset, args.Limit)
 			if err != nil {
 				remoteError(w, err)
 				return
@@ -279,7 +300,7 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 		if args.Sudo {
 			capability = "sudo"
 		}
-		if err = s.services.Permissions.Ask(ctx, run, capability, permissions.SafeText(args.Command, 4096), fmt.Sprintf("Execute on SSH host in %s. sudo:true runs the ENTIRE command as root; separate sudo approval required. App keys are not forwarded. Not an OS sandbox.", p.Workspace.CanonicalRoot)); err != nil {
+		if err = s.services.Permissions.Ask(ctx, run, capability, args.Command, fmt.Sprintf("Execute on SSH host in %s. sudo:true runs the ENTIRE command as root; separate sudo approval required. App keys are not forwarded. Not an OS sandbox.", p.Workspace.CanonicalRoot)); err != nil {
 			writeError(w, 403, err.Error())
 			return
 		}
@@ -298,7 +319,7 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 		// Approval belongs to the connection/root verified for THIS call, not
 		// a newer session obtained by another call while consent was pending.
 		profile, status := tools.CredentialTarget()
-		if status.ID != io.Ref().AuthorityID {
+		if status.ID != io.Ref().AuthorityID || !tools.Owns(io) || !s.sameSSHSession(ctx, run, io) {
 			writeError(w, 409, "SSH tool session changed during consent; no replay")
 			return
 		}
@@ -335,6 +356,9 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 				}
 				asked = true
 				used, err = vault.Ask(inputCtx, credentialhost.Prompt{Scope: scope, RunID: run.RunID, TaskID: run.TaskID, ProjectID: run.ProjectID, Command: permissions.SafeText(args.Command, 4096), Rejected: rejected})
+				if err == nil && !s.sameSSHSession(inputCtx, run, io) {
+					return "", errors.New("SSH session changed during sudo approval; no replay")
+				}
 				return used, err
 			})
 			if out.Authenticated && used != "" {
@@ -347,6 +371,26 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 			remoteError(w, err)
 			return
 		}
+		if out.LogUnavailable && out.Summary == (runlog.Report{}) {
+			// A legacy helper already dropped the middle. Never turn the retained
+			// portion into a complete log or save it on the client.
+			safe := runlog.NewCapture(nil)
+			safe.Write([]byte(out.Output))
+			log := safe.Finish()
+			if log.Truncated || out.Truncated {
+				out.Summary = log.Report
+				out.Summary.Complete = false
+				out.Summary.Truncated = true
+			}
+			if log.Redacted {
+				out.Output = log.Output
+			}
+		}
+		if ref := out.Summary.LogRef; ref != "" && !s.bindSSHLog(ctx, run, binding, tools, ref) {
+			out.Summary.LogRef = ""
+			out.Summary.Complete = false
+			out.LogUnavailable = true
+		}
 		writeJSON(w, 200, out)
 	default:
 		writeError(w, 403, "tool not implemented for SSH; no local fallback")
@@ -357,4 +401,108 @@ func (s *Server) runtimeIsSSH(ctx context.Context, run permissions.Run) bool {
 	p, err := s.runtimeProject(ctx, run.ProjectID)
 	// A remote root-key remains remote even if the project was removed.
 	return err == nil && remoteProject(p) || permissions.IsRemoteRootKey(run.Root)
+}
+
+func (s *Server) sameSSHSession(ctx context.Context, run permissions.Run, io remotessh.WorkspaceIO) bool {
+	if ctx.Err() != nil || run.Context != nil && run.Context.Err() != nil || s.validateRunRoot(ctx, run) != nil {
+		return false
+	}
+	p, err := s.runtimeProject(ctx, run.ProjectID)
+	if err != nil || !remoteProject(p) || permissions.RemoteRootKey(p.Workspace.AuthorityID, p.Workspace.RootIdentity) != run.Root || p.Workspace.CanonicalRoot != io.Ref().CanonicalRoot || s.store.CheckRemoteAvailable(ctx, p.Workspace.AuthorityID) != nil {
+		return false
+	}
+	svc := s.services.Remote
+	svc.mu.RLock()
+	binding := svc.localTools[run.RunID]
+	svc.mu.RUnlock()
+	if binding == nil {
+		return false
+	}
+	binding.mu.Lock()
+	defer binding.mu.Unlock()
+	return !binding.closed && binding.tools != nil && binding.tools.Owns(io)
+}
+
+type sshLogArgs struct {
+	Path string `json:"path"`
+	runlog.Query
+}
+
+func (s *Server) bindSSHLog(ctx context.Context, run permissions.Run, b *remoteToolBinding, tools *remotessh.ToolRun, ref string) bool {
+	if !run.AllowsTool("read") || !run.AllowsPermission("file_read") || run.Context == nil || run.Context.Err() != nil || !strings.HasPrefix(ref, runlog.Prefix) || len(ref) != len(runlog.Prefix)+48 {
+		return false
+	}
+	task, err := s.store.GetTaskIdentity(ctx, run.TaskID)
+	if err != nil || task == nil || task.ProjectID != run.ProjectID || task.AssignedEmployeeID != run.EmployeeID {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || tools != b.tools || len(b.logs) >= 128 {
+		return false
+	}
+	if b.logs == nil {
+		b.logs = map[string]runlog.Owner{}
+	}
+	b.logs[ref] = logOwner(run, task)
+	return true
+}
+
+// ServeSSHRunLog accepts only the original authenticated runtime envelope.
+func (s *Server) ServeSSHRunLog(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run) {
+	var req struct {
+		Name   string     `json:"name"`
+		CallID string     `json:"call_id"`
+		Args   sshLogArgs `json:"args"`
+	}
+	if decodeToolEnvelope(w, r, &req) {
+		s.serveSSHLog(ctx, w, r, run, req.Name, req.CallID, req.Args)
+	}
+}
+func (s *Server) serveSSHLog(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run, name, id string, args sshLogArgs) {
+	deny := func() { writeError(w, 403, "run log unavailable") }
+	svc := s.services.Remote
+	if svc == nil || s.services.Permissions == nil || (name != "read" && name != "grep") || !run.AllowsTool(name) || !run.AllowsPermission("file_read") || !permissions.IsRemoteRootKey(run.Root) || run.Context == nil || id == "" || len(id) > 128 || strings.ContainsRune(id, 0) || !strings.HasPrefix(args.Path, runlog.Prefix) {
+		deny()
+		return
+	}
+	svc.mu.RLock()
+	b := svc.localTools[run.RunID]
+	svc.mu.RUnlock()
+	if b == nil {
+		deny()
+		return
+	}
+	tools := b.current()
+	live := func() bool {
+		cur, err := s.services.Permissions.Lookup(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if err != nil || ctx.Err() != nil || run.Context.Err() != nil || cur.RunID != run.RunID || cur.ProjectID != run.ProjectID || cur.TaskID != run.TaskID || cur.EmployeeID != run.EmployeeID || cur.Root != run.Root || cur.BindingRevision != run.BindingRevision || !cur.AllowsTool(name) || !cur.AllowsPermission("file_read") || cur.WorkspaceMissing != "" || s.validateRunRoot(ctx, run) != nil {
+			return false
+		}
+		task, err := s.store.GetTask(ctx, run.TaskID)
+		if err != nil || task == nil || task.Status != core.TaskRunning || task.Control != nil && task.Control.UserInterrupted || task.ProjectID != run.ProjectID || task.AssignedEmployeeID != run.EmployeeID {
+			return false
+		}
+		latest, err := s.store.GetLatestRunByTask(ctx, run.TaskID)
+		if err != nil || latest == nil || latest.ID != run.RunID || latest.EmployeeID != run.EmployeeID || latest.FinishedAt != nil || (latest.Status != core.RunRunning && latest.Status != core.RunStarting) {
+			return false
+		}
+		project, err := s.runtimeProject(ctx, run.ProjectID)
+		if err != nil || !remoteProject(project) || permissions.RemoteRootKey(project.Workspace.AuthorityID, project.Workspace.RootIdentity) != run.Root || s.store.CheckRemoteAvailable(ctx, project.Workspace.AuthorityID) != nil {
+			return false
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return !b.closed && tools != nil && tools == b.tools && b.logs[args.Path] == logOwner(run, task)
+	}
+	if !live() {
+		deny()
+		return
+	}
+	page, err := tools.ShellLog(ctx, name, args.Path, args.Query)
+	if err != nil || !live() {
+		deny()
+		return
+	}
+	writeJSON(w, 200, page)
 }

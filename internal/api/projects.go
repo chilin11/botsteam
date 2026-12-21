@@ -56,6 +56,10 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err = s.checkProjectWorkspace(r.Context(), root); err != nil {
+		writeError(w, 409, err.Error())
+		return
+	}
 	// Opening an existing folder is idempotent, including aliases and symlinks.
 	// Serialize lookup + insert so rapid or concurrent clicks cannot duplicate it.
 	s.projectMu.Lock()

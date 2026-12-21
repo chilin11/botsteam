@@ -67,6 +67,7 @@ func TestDelegatePlanAppendsReviewGateOnlyWhenLeaderAsks(t *testing.T) {
 	}
 	reviewed := implementationOnlyPlan("impl-v1")
 	reviewed.Review = true
+	reviewed.ReviewScope = "changes"
 	receipt, err := e.DelegatePlan(ctx, parent.ID, reviewed)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +76,7 @@ func TestDelegatePlanAppendsReviewGateOnlyWhenLeaderAsks(t *testing.T) {
 		t.Fatalf("review gate not appended: %+v", receipt.Tasks)
 	}
 	gate := receipt.Tasks[2]
-	if !gate.ReadOnly || gate.Kind != core.TaskKindReview || gate.EmployeeID != "bot_reviewer" || strings.Join(gate.DependsOn, ",") != "api,page" {
+	if gate.ReviewScope != "changes" || !gate.ReadOnly || gate.Kind != core.TaskKindReview || gate.EmployeeID != "bot_reviewer" || strings.Join(gate.DependsOn, ",") != "api,page" {
 		t.Fatalf("bad gate node: %+v", gate)
 	}
 	stored, _ := s.GetTask(ctx, gate.TaskID)
@@ -86,6 +87,10 @@ func TestDelegatePlanAppendsReviewGateOnlyWhenLeaderAsks(t *testing.T) {
 	if err != nil || len(again.Tasks) != 3 || again.Tasks[2].TaskID != gate.TaskID {
 		t.Fatal("idempotent retry duplicated the gate", err)
 	}
+	reviewed.ReviewScope = "content"
+	if _, err := e.DelegatePlan(ctx, parent.ID, reviewed); err == nil {
+		t.Fatal("scope was not hashed")
+	}
 	explicit := samplePlan()
 	explicit.Review = true
 	if receipt, err = e.DelegatePlan(ctx, parent.ID, explicit); err != nil || len(receipt.Tasks) != 2 {
@@ -95,13 +100,15 @@ func TestDelegatePlanAppendsReviewGateOnlyWhenLeaderAsks(t *testing.T) {
 
 func TestIdleReviewGateSkipsWithoutStartingModel(t *testing.T) {
 	for name, evidence := range map[string]string{
-		"no changes": "Engine observed no successful write/edit tool calls. Test results are model-reported only.",
-		"files":      "Engine observed successful write/edit of the listed changed_files. Test results are model-reported only.",
-		"shell":      "Engine observed no successful write/edit tool calls. " + shellObservedNote,
-		"unobserved": "Model-reported execution settled; verify in workspace",
+		"no changes":      "Engine observed no successful write/edit tool calls. Test results are model-reported only.",
+		"missing version": "Engine observed no successful write/edit tool calls. Test results are model-reported only.",
+		"files":           "Engine observed successful write/edit of the listed changed_files. Test results are model-reported only.",
+		"shell":           "Engine observed no successful write/edit tool calls. " + shellObservedNote,
+		"unobserved":      "Model-reported execution settled; verify in workspace",
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, s, parent, _ := planFixture(t)
+			e, s, parent := reviewFixture(t)
+			p, _ := s.GetProject(t.Context(), parent.ProjectID)
 			ctx := context.Background()
 			dep := &core.Task{ID: "impl", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Impl"}
 			if err := s.CreateTask(ctx, dep); err != nil {
@@ -112,13 +119,20 @@ func TestIdleReviewGateSkipsWithoutStartingModel(t *testing.T) {
 				files = []string{"index.html"}
 			}
 			h := BuildHandoff(dep.ID, dep.AssignedEmployeeID, "", "done", "", files, evidence, "", 1)
-			if err := s.FinalizeTask(ctx, dep.ID, "", core.TaskCompleted, core.RunSettled, "done", "", h); err != nil {
-				t.Fatal(err)
+			var settleErr error
+			if name == "missing version" {
+				settleErr = s.FinalizeTask(ctx, dep.ID, "", core.TaskCompleted, core.RunSettled, "done", "", h)
+			} else {
+				settleErr = s.FinalizeDelivery(ctx, dep.ID, "", core.TaskCompleted, core.RunSettled, "done", "", h, "", nil, newObservedChanges(p.RootPath).version())
+			}
+			if settleErr != nil {
+				t.Fatal(settleErr)
 			}
 			review := &core.Task{ID: "gate", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_reviewer", Mode: core.ModeDirect, Title: "Review", Kind: core.TaskKindReview, DependencyTaskIDs: []string{dep.ID}}
 			if err := s.CreateTask(ctx, review); err != nil {
 				t.Fatal(err)
 			}
+			reviewTestScope(t, e, review, "changes")
 			skipped, err := e.skipIdleReview(ctx, review)
 			if err != nil || skipped != (name == "no changes") {
 				t.Fatalf("skipped=%t err=%v", skipped, err)
@@ -237,4 +251,40 @@ func TestDependencyMetadataBudgetNeverDropsFullReplies(t *testing.T) {
 		t.Fatal("small outcomes must be untouched")
 	}
 
+}
+
+func TestReviewGateRejectsUntrackedToolEffects(t *testing.T) {
+	for _, raw := range []string{`{"toolName":"computer_action"}`, `{"toolName":"preview_service","args":{"action":"start"}}`, `{"toolName":"GenerateImages","args":{"output_path":"private.png"}}`} {
+		t.Run(raw, func(t *testing.T) {
+			e, s, parent := reviewFixture(t)
+			p, _ := s.GetProject(t.Context(), parent.ProjectID)
+			ctx := t.Context()
+			o := newObservedChanges(p.RootPath)
+			payload := toolEventPayload([]byte(raw))
+			o.record("tool_execution_start", []byte(payload))
+			if o.version().PathsComplete || strings.Contains(payload, "private.png") {
+				t.Fatal(payload, o.version())
+			}
+			dep := &core.Task{ID: "member", ParentID: parent.ID, ProjectID: parent.ProjectID, AssignedEmployeeID: "bot_frontend", Title: "member", Mode: core.ModeDirect}
+			if err := s.CreateTask(ctx, dep); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.RecordEvent(ctx, dep.ID, "", "tool_execution_start", payload); err != nil {
+				t.Fatal(err)
+			}
+			clean := newObservedChanges(p.RootPath)
+			h := BuildHandoff(dep.ID, dep.AssignedEmployeeID, "", "done", "", nil, clean.evidence(), "", 1)
+			if err := s.FinalizeDelivery(ctx, dep.ID, "", core.TaskCompleted, core.RunSettled, "done", "", h, "", nil, clean.version()); err != nil {
+				t.Fatal(err)
+			}
+			gate := &core.Task{ID: "gate", ParentID: parent.ID, ProjectID: parent.ProjectID, AssignedEmployeeID: "bot_reviewer", Kind: core.TaskKindReview, ReadOnly: true, Title: "review", Mode: core.ModeDirect, DependencyTaskIDs: []string{dep.ID}}
+			if err := s.CreateTask(ctx, gate); err != nil {
+				t.Fatal(err)
+			}
+			reviewTestScope(t, e, gate, "changes")
+			if skipped, err := e.skipIdleReview(ctx, gate); err != nil || skipped {
+				t.Fatal("unsafe historical tool skipped", err)
+			}
+		})
+	}
 }

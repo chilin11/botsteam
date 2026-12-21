@@ -51,7 +51,7 @@ func TestReviewSSHBindings(t *testing.T) {
 				if err := json.Unmarshal([]byte(setup.Env["BOTSTEAM_SSH_TOOLS"]), &names); err != nil {
 					t.Fatal(err)
 				}
-				if !slices.Contains(names, "read") || !slices.Contains(names, "task_result") {
+				if !slices.Contains(names, "read") || !slices.Contains(names, "task_result") || !slices.Contains(names, "memory_list") {
 					t.Fatal(names)
 				}
 				for _, name := range names {
@@ -88,7 +88,7 @@ func TestReviewSSHBindings(t *testing.T) {
 					t.Fatal(err)
 				}
 				setup.RemoteReady()
-				for endpoint, want := range map[string]int{socket: 4, setup.ACPDeliverySocket: 5} {
+				for endpoint, want := range map[string]int{socket: 4, setup.ACPDeliverySocket: 6} {
 					conn, err := net.DialTimeout("unix", endpoint, time.Second)
 					if err != nil {
 						t.Fatal(err)
@@ -106,7 +106,7 @@ func TestReviewSSHBindings(t *testing.T) {
 						t.Fatal(reply, err)
 					}
 					for _, tool := range reply.Result.Tools {
-						if !slices.Contains([]string{"ssh_list", "ssh_read", "ssh_grep", "ssh_find", "memory_search", "skill_read", "skill_list", "task_result", "task_history"}, tool.Name) {
+						if !slices.Contains([]string{"ssh_list", "ssh_read", "ssh_grep", "ssh_find", "memory_list", "memory_search", "skill_read", "skill_list", "task_result", "task_history"}, tool.Name) {
 							t.Fatal(tool.Name)
 						}
 					}
@@ -116,5 +116,22 @@ func TestReviewSSHBindings(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestACPSharedMemoryHostOptions(t *testing.T) {
+	for _, member := range []bool{true, false} {
+		for _, name := range []string{"memory_list", "memory_search", "task_result", "memory_save"} {
+			raw, err := acpKnowledgeArgs(name, json.RawMessage(`{}`), member)
+			var fields map[string]bool
+			if err != nil || json.Unmarshal(raw, &fields) != nil || fields["allow_deferred"] != (name == "memory_search") || fields["reply_only"] != (member && name == "task_result") {
+				t.Fatal(member, name, string(raw), err)
+			}
+		}
+	}
+	task := &core.Task{ID: "read-only", ProjectID: "project", AssignedEmployeeID: "leader", Mode: core.ModeLeader, ReadOnly: true}
+	emp := &core.Employee{ID: "leader", Role: "leader", ProviderID: core.ACPProviderID, ToolCapabilities: []string{"planning"}}
+	if isACPCoordinator(task, &core.Project{ID: task.ProjectID, LeaderEmployeeID: emp.ID}, emp, "run") {
+		t.Fatal("read-only task admitted to writable coordinator catalog")
 	}
 }

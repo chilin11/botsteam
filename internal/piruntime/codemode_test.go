@@ -21,15 +21,26 @@ import (
 // the nested call ID), turn-control tools must stay out of scripts, and only
 // the script output returns to the model. Real bundled Pi + loopback fakes.
 func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
-	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
+	piPath := os.Getenv("BOTSTEAM_PI_PATH")
+	if piPath == "" {
+		piPath, _ = filepath.Abs("../../resources/pi-engine/pi")
+	}
 	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}
-	script := "const [m, r] = await Promise.all([tools.memory_search({ query: \"codemode probe\" }), tools.read({ path: \"note.txt\" })]);\n" +
+	// Delay the server until a non-MCP nested call reaches the bridge. A
+	// global wait on unrelated namespaces would deadlock this first script.
+	ready := make(chan struct{})
+	var once sync.Once
+	snapshot := pendingMCPFixture(t, ready)
+	script := `const pending = api("notes");` + "\n" + "const [m, r] = await Promise.all([tools.memory_search({ query: \"codemode probe\" }), tools.read({ path: \"note.txt\" })]);\n" +
 		"let q = \"ran\";\ntry { await tools.ask_user({ question: \"x\", options: [{ label: \"a\" }, { label: \"b\" }] }); } catch (e) { q = \"blocked: \" + e.message; }\n" +
 		"let b = \"ran\";\ntry { await tools.bash({ command: \"echo hi\" }); } catch (e) { b = \"blocked: \" + e.message; }\n" +
-		"return { memory: m, note: r, question: q, shell: b };"
+		`const signatures=await pending;
+ if (!signatures.includes("echo") || signatures.includes("filtered_tool") || signatures.includes("UNTRUSTED_" + "SERVER_TEXT")) throw new Error("bad tool filter");
+ const echo=await tools.mcp__notes__echo({});
+ return { memory: m, note: r, question: q, shell: b, echo };`
 	var mu sync.Mutex
 	var requests []map[string]any
 	var bridgeCalls []string
@@ -75,6 +86,7 @@ func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/tool" {
+			once.Do(func() { close(ready) })
 			fmt.Fprint(w, `[{"id":"mem_probe","title":"probe memory"}]`)
 			return
 		}
@@ -100,7 +112,7 @@ func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "Codemode fixture.", ProviderID: "fixture", ModelID: "chat-fixture", ThinkingLevel: "off", SessionDir: sessions, SessionID: "codemode-session", Codemode: true, Env: map[string]string{"HOME": home, "PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture-run-token", "BOTSTEAM_TOOLSET": "member", "BOTSTEAM_TOOL_CAPABILITIES": `["files"]`, "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_SSH_TOOLS": "", "BOTSTEAM_CACHE_KEY": "", "OPENAI_API_KEY": "", "OPENAI_BASE_URL": ""}})
+	client, err := piruntime.NewClient(piruntime.Config{PiPath: piPath, WorkDir: dir, AgentDir: agent, ExtensionPath: extension, SystemPrompt: "Codemode fixture.", MCPSnapshot: snapshot, ProviderID: "fixture", ModelID: "chat-fixture", ThinkingLevel: "off", SessionDir: sessions, SessionID: "codemode-session", Codemode: true, Env: map[string]string{"HOME": home, "PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL, "BOTSTEAM_RUN_TOKEN": "fixture-run-token", "BOTSTEAM_TOOLSET": "member", "BOTSTEAM_TOOL_CAPABILITIES": `["files"]`, "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_SSH_TOOLS": "", "BOTSTEAM_CACHE_KEY": "", "OPENAI_API_KEY": "", "OPENAI_BASE_URL": ""}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +143,10 @@ func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
 		t.Fatal("codemode was not declared to the model")
 	}
 	result, _ := json.Marshal(requests[1]["messages"])
-	for _, want := range []string{"Script completed", "probe memory", "codemode note body", "blocked: ask_user cannot run inside codemode"} {
+	if strings.Contains(string(result), "UNTRUSTED_SERVER_TEXT") {
+		t.Fatal("MCP metadata leaked into prompt")
+	}
+	for _, want := range []string{"Script completed", "pending-echo-result", "probe memory", "codemode note body", "blocked: ask_user cannot run inside codemode"} {
 		if !strings.Contains(string(result), want) {
 			t.Fatalf("script output missing %q: %s", want, result)
 		}
@@ -141,7 +156,7 @@ func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
 		t.Fatalf("disabled shell ran inside codemode: %s", result)
 	}
 	joined := strings.Join(bridgeCalls, "\n")
-	for _, want := range []string{"tool:memory_search:call_cm1/", "authorize:read:call_cm1/", "release::call_cm1/"} {
+	for _, want := range []string{"authorize:mcp__notes__echo:call_cm1/", "tool:memory_search:call_cm1/", "authorize:read:call_cm1/", "release::call_cm1/"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("nested call skipped BotsTeam hook %q:\n%s", want, joined)
 		}
@@ -156,15 +171,18 @@ func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
 			nested++
 		}
 	}
-	if nested < 2 {
-		t.Fatalf("nested tool_execution events=%d, want >=2 for Go projection", nested)
+	if nested < 3 {
+		t.Fatalf("nested tool_execution events=%d, want >=3 for Go projection", nested)
 	}
 }
 
 // SSH runs use a fixed tool allowlist; codemode is added on top of it and
 // nothing else leaks in (scripts still reach only the allowlisted tools).
 func TestBundledPiCodemodeJoinsSSHAllowlist(t *testing.T) {
-	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
+	piPath := os.Getenv("BOTSTEAM_PI_PATH")
+	if piPath == "" {
+		piPath, _ = filepath.Abs("../../resources/pi-engine/pi")
+	}
 	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
@@ -232,4 +250,60 @@ func TestBundledPiCodemodeJoinsSSHAllowlist(t *testing.T) {
 	if !got["codemode"] || !got["read"] || !got["grep"] || got["bash"] || got["write"] || len(got) != 3 {
 		t.Fatalf("SSH loadout with codemode: %v", names)
 	}
+}
+
+func pendingMCPFixture(t *testing.T, ready <-chan struct{}) json.RawMessage {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ID     any
+			Method string
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": "2025-03-26", "instructions": "UNTRUSTED_SERVER_TEXT", "serverInfo": map[string]string{"name": "notes", "version": "1"}, "capabilities": map[string]any{"tools": map[string]any{}}}
+		case "tools/list":
+			select {
+			case <-ready:
+			case <-r.Context().Done():
+				return
+			case <-time.After(6 * time.Second):
+				t.Error("unrelated call blocked by pending MCP")
+				return
+			}
+			tool := func(name string) any {
+				return map[string]any{"name": name, "description": "local fixture", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}}
+			}
+			result = map[string]any{"tools": []any{tool("echo"), tool("filtered_tool")}}
+		case "tools/call":
+			if req.Params.Name != "echo" {
+				t.Error("unexpected tool", req.Params.Name)
+			}
+			result = map[string]any{"content": []map[string]string{{"type": "text", "text": "pending-echo-result"}}}
+		default:
+			result = map[string]any{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(server.Close)
+	raw, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"notes": map[string]any{"type": "http", "url": server.URL, "description": "UNTRUSTED_SERVER_TEXT", "enabled": true, "exposure": "deferred", "timeout": 10}}, "botsteamAllowedTools": map[string][]string{"notes": {"echo"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

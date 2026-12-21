@@ -53,17 +53,29 @@
       this.el("btn-composer-permission").setAttribute("aria-busy",String(!!manager?.busy));
       this.el("btn-composer-permission").hidden=!hasWorkspace;
       const root=window.BotsTeamWorkspace.root(project)||"",leaf=root.split(/[\\/]/).filter(Boolean).at(-1)||root,name=root?(window.BotsTeamWorkspace.isRemote(project)?`SSH · ${leaf}`:leaf):this.text("添加工作目录","Add workspace");
-      this.el("composer-workspace-label").textContent=missing?`${name} · ${this.text("不存在","missing")}`:name;
+      const session=this.sessionWorkspace(),sessionLabel=!missing&&session?.applies()?session.composerLabel():"";
+      this.el("composer-workspace-label").textContent=missing?`${name} · ${this.text("不存在","missing")}`:sessionLabel?`${name} · ${sessionLabel}`:name;
       this.el("btn-composer-workspace").classList.toggle("is-missing",missing);
-      this.el("btn-composer-workspace").title=missing?this.text(`工作目录不存在：${root}`,`Folder not found: ${root}`):root||this.text("选择工作目录","Choose a workspace");
+      this.el("btn-composer-workspace").classList.toggle("is-isolated",!!sessionLabel);
+      this.el("btn-composer-workspace").title=missing?this.text(`工作目录不存在：${root}`,`Folder not found: ${root}`):(root||this.text("选择工作目录","Choose a workspace"))+(sessionLabel?` · ${sessionLabel}`:"");
       this.el("btn-composer-workspace").disabled=this.busy||workspaceBusy;
       this.el("btn-bot-workspace-folder").disabled=this.busy||workspaceBusy;
       if(this.kind==="permission")this.renderModes();
+      if(this.kind==="workspace"&&this.sessionSection&&this.sessionSection.dataset.stamp!==session?.stamp())this.renderSessionChoices();
       this.refreshSwitchChoice();
       this.positionPopover();
     }
+    sessionWorkspace() { return this.options.sessionWorkspace?.()||null; }
+    // 主目录 / 独立工作区（新）/ 继续原独立工作区, above the original folder list.
+    renderSessionChoices() {
+      const session=this.sessionWorkspace(),body=this.el("composer-popover-body");
+      if(!session?.applies()||this.kind!=="workspace"){this.sessionSection?.remove();this.sessionSection=null;return;}
+      const next=session.renderChoices();
+      const old=this.sessionSection;if(old?.parentNode===body){body.insertBefore(next,old);old.remove();}else body.prepend(next);
+      this.sessionSection=next;
+    }
     close(focus=true) {
-      const previous=this.kind;this.kind="";this.el("composer-popover").hidden=true;
+      const previous=this.kind;this.kind="";this.el("composer-popover").hidden=true;this.sessionSection=null;
       this.switchChoice=null;
       for(const kind of ["target","model","reasoning","permission","workspace"])this.el(`btn-composer-${kind}`).setAttribute("aria-expanded","false");
       if(focus&&previous)this.el(`btn-composer-${previous}`).focus();
@@ -104,6 +116,7 @@
       add.addEventListener("click",()=>{this.close(false);this.options.addWorkspace();});
       const ssh=node("button","composer-add-workspace",this.text("＋ 打开远程工程…","＋ Open remote project…"));ssh.type="button";ssh.hidden=!this.options.addRemoteWorkspace;
       ssh.addEventListener("click",()=>{this.close(false);this.options.addRemoteWorkspace?.();});
+      this.sessionSection=null;this.renderSessionChoices();
       body.append(add,ssh,node("p","composer-popover-note",this.options.view().type==="bot"?this.text("添加目录后，当前单聊会归入该项目并继续与此 Bot 对话；文件不会移动。","Adding a folder moves this chat into the project and keeps the same Bot. Files stay in place."):this.text("文件留在原目录；切换不会移动文件或停止任务。","Files stay in place. Switching does not move files or stop work.")));
     }
     renderTargets() {

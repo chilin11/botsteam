@@ -65,7 +65,7 @@ public final class SmokeTestRunner extends Instrumentation {
     private static volatile String sshMode = "ready", sshStage = "";
     private static volatile boolean directStopConflict;
     private static volatile boolean coordinatorEnabled = true;
-    private static volatile String frontendFallback = "";
+    private static volatile String frontendFallback = "", frontendFallbackThinking = "";
     private static volatile boolean botSettingsFixture, frontendAutoCompact = true, frontendFallbackFast, loseSettingReply;
     private static volatile String frontendModel = "fixture-model", frontendThinking = "medium";
     private static volatile boolean oversizedEvents;
@@ -95,6 +95,8 @@ public final class SmokeTestRunner extends Instrumentation {
     private static volatile CountDownLatch loginEntered, loginRelease, attachEntered, attachRelease;
     private static volatile CountDownLatch inboxGate;
     private static volatile boolean scopedFixture, failQuestions;
+    /** A newer computer: bounded task pages, plan-first drafts and sidebar status (boundedHistory scenario only). */
+    private static volatile boolean pagedFixture;
     private static int taskSequence;
     private Activity activity;
     private boolean connectionOnly;
@@ -106,7 +108,8 @@ public final class SmokeTestRunner extends Instrumentation {
     private static JSONObject fixtureFrontend() {
         JSONObject bot = obj("id", "bot_frontend", "name", "Frontend", "role", "Mobile engineer", "provider_id", "cpa", "model_id", frontendModel, "thinking_level", frontendThinking, "enabled", true,
                 "fallback_provider_id", frontendFallback.isEmpty() ? "" : "cpa", "fallback_model_id", frontendFallback);
-        if (botSettingsFixture) try { bot.put("auto_compact", frontendAutoCompact).put("fallback_fast_mode_supported", frontendFallback.equals("gpt-5.5")).put("fallback_fast_mode", frontendFallbackFast); }
+        if (botSettingsFixture) try { bot.put("auto_compact", frontendAutoCompact).put("fallback_fast_mode_supported", frontendFallback.equals("gpt-5.5")).put("fallback_fast_mode", frontendFallbackFast)
+                .put("fallback_thinking_level", frontendFallbackThinking); }
         catch (org.json.JSONException impossible) { throw new AssertionError(impossible); }
         return bot;
     }
@@ -153,6 +156,23 @@ public final class SmokeTestRunner extends Instrumentation {
         projectsTab();
         clickInDrawer("Native workspace"); await(() -> allText().contains("A native response") && !field("usageLines", java.util.Map.class).isEmpty());
         ApiClient connected = field("api", ApiClient.class);
+        await(() -> allText().contains("115 tok/s"));
+        waitForIdleSync();
+        onMain(() -> {
+            TextView line = (TextView) field("usageLines", java.util.Map.class).get("task_old");
+            check(line.getText().toString().contains("93%") && line.getLayout() != null, "Round usage missing");
+            for (int i = 0; i < line.getLineCount(); i++) check(line.getLayout().getEllipsisCount(i) == 0, "Round usage was truncated");
+            int width = Math.round(230 * line.getResources().getDisplayMetrics().density);
+            android.text.Layout narrow = android.text.StaticLayout.Builder.obtain(line.getText(), 0, line.length(), line.getPaint(), width)
+                    .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE).build();
+            check(narrow.getLineCount() > 1, "Narrow usage layout did not wrap");
+            for (int i = 0; i < narrow.getLineCount(); i++) check(narrow.getLineWidth(i) <= width + 1, "Usage overflow on a narrow screen");
+            for (String metric : new String[]{"2.72M tokens", zh ? "缓存 93%" : "cache 93%", "115 tok/s"}) {
+                int start = line.getText().toString().indexOf(metric);
+                check(start >= 0 && narrow.getLineForOffset(start) == narrow.getLineForOffset(start + metric.length() - 1), "Split metric: " + metric);
+            }
+        });
+        capture("settings-round-usage");
         onMain(() -> field("composer", EditText.class).setText(draft));
         openDrawer(); clickDescription(settings); await(() -> inPanel(models) != null); capture("settings-home");
         clickText(appearance); await(() -> inPanel(preview) != null);
@@ -194,15 +214,135 @@ public final class SmokeTestRunner extends Instrumentation {
         check(frontendFallbackFast && count(employeePath, "POST") == 3, "Lost setting reply was replayed or never applied");
         onMain(() -> field("availabilitySheet", Dialog.class).dismiss()); clickText(models);
         await(() -> inDialog("availabilitySheet", fast + on) != null);
+        fallbackReasoning(zh, models, employeePath);
         onMain(() -> field("availabilitySheet", Dialog.class).dismiss());
         invoke("goBack");
         onMain(() -> check(field("composer", EditText.class).getText().toString().equals(draft), "Bot settings erased the draft"));
+    }
+    /** The fallback model has its OWN reasoning level: sent with a new fallback model, alone from chips, never the primary's. */
+    private void fallbackReasoning(boolean zh, String models, String employeePath) throws Exception {
+        String title = zh ? "备用模型 · " : "Fallback model · ", reasoning = zh ? " · 推理 " : " · Reasoning ";
+        String medium = MobileFeatures.thinkingLabel("medium", zh), high = MobileFeatures.thinkingLabel("high", zh);
+        String chip = "Frontend · " + (zh ? "备用模型推理强度 " : "Fallback reasoning "), unlisted = title + "cpa / gpt-5.5" + reasoning + MobileFeatures.thinkingLabel("", zh);
+        String fixture = title + "cpa / fixture-model" + reasoning;
+        int writes = count(employeePath, "POST");
+        await(() -> inDialog("availabilitySheet", unlisted) != null);
+        onMain(() -> {
+            View toggle = inDialog("availabilitySheet", unlisted); tap(toggle);
+            LinearLayout rows = (LinearLayout) toggle.getParent(); View choices = rows.getChildAt(rows.indexOfChild(toggle) + 1);
+            tap(find(choices, "fixture-model · cpa", false));
+        });
+        await(() -> frontendFallback.equals("fixture-model") && inDialog("availabilitySheet", fixture + medium) != null);
+        check(frontendFallbackThinking.equals("medium"), "New fallback model did not get its own default level");
+        onMain(() -> {
+            View sheet = field("availabilitySheet", Dialog.class).getWindow().getDecorView();
+            check(find(sheet, chip + medium + " ✓", true) != null, "Fallback reasoning chips missing");
+            tap(find(sheet, chip + high, true));
+        });
+        await(() -> frontendFallbackThinking.equals("high") && inDialog("availabilitySheet", fixture + high) != null);
+        // A legacy empty level shows the fallback model's effective default, and any level is one tap away.
+        frontendFallbackThinking = "";
+        onMain(() -> field("availabilitySheet", Dialog.class).dismiss()); clickText(models);
+        await(() -> inDialog("availabilitySheet", fixture + (zh ? "默认(" + medium + ")" : "Default (" + medium + ")")) != null);
+        onMain(() -> {
+            View sheet = field("availabilitySheet", Dialog.class).getWindow().getDecorView();
+            check(find(sheet, chip + medium + " ✓", true) != null, "Legacy fallback level did not show the model default");
+            tap(find(sheet, chip + high, true));
+        });
+        await(() -> frontendFallbackThinking.equals("high") && inDialog("availabilitySheet", fixture + high) != null);
+        check(count(employeePath, "POST") == writes + 3, "Unexpected fallback reasoning writes");
     }
     private static void tap(View view) {
         while (view != null && !view.isClickable() && view.getParent() instanceof View) view = (View) view.getParent();
         check(view != null && view.isEnabled() && view.performClick(), "Setting unavailable");
     }
 
+    /**
+     * A newer computer: the chat opens on its latest 20 turns with "N earlier turns", one tap loads the
+     * rest in place; a plan waiting for approval is decided once from its card; Recent rows carry status.
+     */
+    private void boundedHistory() throws Exception {
+        pagedFixture = true;
+        synchronized (LOCK) {
+            for (int n = 2; n <= 27; n++) {
+                JSONObject turn = task(String.format("task_page_%02d", n), "proj_native", "conv_a", "project", "completed", String.format("Paged request %02d", n));
+                put(turn, "created_at", String.format("2026-11-02T10:%02d:00Z", n));
+                tasks.add(turn);
+            }
+            JSONObject plan = task("task_plan", "proj_native", "conv_a", "project", "running", "Plan the release");
+            put(plan, "created_at", "2026-11-02T11:00:00Z"); put(plan, "phase", "awaiting_confirmation"); put(plan, "plan_first", true); put(plan, "plan_state", "awaiting_confirmation");
+            tasks.add(plan);
+        }
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        projectsTab();
+        clickInDrawer("Native workspace");
+        String earlier = "8 earlier turns · Load earlier";
+        await(() -> findText("Paged request 27") != null && findText(earlier) != null);
+        String first = last("/api/tasks").optString("query");
+        check(param(first, "tail_roots").equals("20") && param(first, "conversation_id").equals("conv_a") && param(first, "before_root_id").isEmpty(), "First read was not bounded: " + first);
+        check(findText("Paged request 08") == null && findText("Paged request 09") != null, "Window is not the latest 20 turns");
+        // Plan-first: the waiting root is decided from its card, never steered.
+        await(() -> findText("Confirm and run") != null && findText("Confirm and run").isEnabled());
+        onMain(() -> check(field("chat", ChatState.class).steerRoot("conv_a", "", false) == null, "A plan waiting for approval is steerable"));
+        capture("bounded-plan");
+        onMain(() -> tap(findText("Confirm and run")));
+        await(() -> count("/api/tasks/task_plan/plan/decision", "POST") == 1 && findText("Confirm and run") == null);
+        // Load earlier keeps the reading position and fills in the remaining turns.
+        onMain(() -> field("messageScroll", android.widget.ScrollView.class).scrollTo(0, 0)); waitForIdleSync();
+        onMain(() -> tap(findText(earlier)));
+        await(() -> findText("Paged request 02") != null && findText(earlier) == null);
+        String more = last("/api/tasks").optString("query");
+        check(param(more, "before_root_id").equals("task_page_09") && param(more, "tail_roots").equals("20"), "Earlier page anchor: " + more);
+        onMain(() -> check(field("chat", ChatState.class).turnNumber("task_page_09") == 9, "Turn numbers are not absolute"));
+        capture("bounded-loaded");
+        // Sidebar status from include_status=1.
+        openDrawer(); clickTab("Recent");
+        await(() -> findInDrawer("Second conversation") != null);
+        onMain(() -> {
+            View row = DrawerViews.clickable(findInDrawer("Second conversation"));
+            check(String.valueOf(row.getContentDescription()).endsWith("Needs your approval"), "Recent status dot missing: " + row.getContentDescription());
+        });
+        check(param(last("/api/conversations/recent").optString("query"), "include_status").equals("1"), "Recent status was not requested");
+        await(() -> findInDrawer("Running · 1") != null);
+        capture("bounded-recent");
+        onMain(() -> tap(findInDrawer("Running · 1")));
+        await(() -> findInDrawer("Second conversation") == null && findInDrawer("Running") != null);
+        pagedFixture = false;
+    }
+    /** The bounded task page the newer computer answers for {@code tail_roots} queries (whole root turns). */
+    private static JSONObject pageOf(String query) {
+        String project = param(query, "project_id"), conv = param(query, "conversation_id");
+        java.util.List<JSONObject> roots = new java.util.ArrayList<>();
+        for (JSONObject task : tasks) if (task.optString("project_id").equals(project) && task.optString("conversation_id").equals(conv) && task.optString("parent_id").isEmpty()) roots.add(task);
+        roots.sort(java.util.Comparator.comparing((JSONObject t) -> t.optString("created_at")).thenComparing(t -> t.optString("id")));
+        java.util.List<String> ids = new java.util.ArrayList<>(); for (JSONObject root : roots) ids.add(root.optString("id"));
+        int n = Integer.parseInt(param(query, "tail_roots")), size = roots.size(), start, end;
+        String before = param(query, "before_root_id"), after = param(query, "after_root_id"), around = param(query, "around_task_id");
+        if (!before.isEmpty()) { end = ids.indexOf(before); start = Math.max(0, end - n); }
+        else if (!after.isEmpty()) { start = ids.indexOf(after) + 1; end = Math.min(size, start + n); }
+        else if (!around.isEmpty()) {
+            String root = around; for (JSONObject task : tasks) if (task.optString("id").equals(around) && !task.optString("parent_id").isEmpty()) root = task.optString("parent_id");
+            start = Math.max(0, ids.indexOf(root) - (n - 1) / 2); end = Math.min(size, start + n);
+        } else { end = size; start = Math.max(0, end - n); }
+        java.util.Set<String> chosen = new java.util.HashSet<>(ids.subList(start, end));
+        JSONArray out = new JSONArray(), active = new JSONArray();
+        for (JSONObject task : tasks) {
+            if (!task.optString("project_id").equals(project) || !task.optString("conversation_id").equals(conv)) continue;
+            String id = task.optString("id"), parent = task.optString("parent_id");
+            if (chosen.contains(parent.isEmpty() ? id : parent)) out.put(task);
+            if (!ChatState.terminal(task.optString("status"))) active.put(id);
+        }
+        return obj("tasks", out,
+                "page", obj("first_root_id", ids.get(start), "last_root_id", ids.get(end - 1), "anchor_root_id", "", "root_count", end - start, "first_ordinal", start + 1, "has_before", start > 0, "has_after", end < size),
+                "scope", obj("latest_root_id", ids.get(size - 1), "total_roots", size, "has_team_history", true, "active_task_ids", active, "cleanup_task_ids", new JSONArray()));
+    }
+    private static JSONObject planDraft(String state) {
+        JSONArray steps = new JSONArray().put(obj("key", "build", "title", "Build the release", "assigned_employee_id", "bot_frontend"))
+                .put(obj("key", "check", "title", "Check the release", "assigned_employee_id", "bot_leader", "read_only", true));
+        return obj("root_task_id", "task_plan", "project_id", "proj_native", "conversation_id", "conv_a", "draft_id", "draft_1", "revision", 1, "plan_digest", "digest_1",
+                "state", state, "plan", obj("summary", "Two steps for the release.", "tasks", steps), "history", new JSONArray(),
+                "allowed_actions", state.equals("awaiting_confirmation") ? new JSONArray().put("approve").put("revise").put("cancel") : new JSONArray());
+    }
     private void chatReadAcceptance(boolean scoped) throws Exception {
         scopedFixture = scoped;
         synchronized (LOCK) {
@@ -283,6 +423,11 @@ public final class SmokeTestRunner extends Instrumentation {
             AppNotifications.prefs(getTargetContext()).edit().putBoolean(AppNotifications.ASKED, true).commit();
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
+            if (arguments != null && "true".equals(arguments.getString("steerFollowup"))) {
+                steerFollowup("zh".equals(language)); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: Steer follow-up and foreground replay passed.\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
             if (arguments != null && "true".equals(arguments.getString("mobileParity"))) {
                 mobileParity(); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: Mobile recovery, local paste, accepted-but-lost receipt and later SSE passed.\n");
@@ -295,6 +440,10 @@ public final class SmokeTestRunner extends Instrumentation {
             if (arguments != null && arguments.getString("chatRead") != null) {
                 chatReadAcceptance("scoped".equals(arguments.getString("chatRead"))); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: chat read acceptance " + arguments.getString("chatRead") + "\n"); finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("boundedHistory"))) {
+                boundedHistory(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: bounded history, plan approval and sidebar status passed.\n"); finish(Activity.RESULT_OK, result); return;
             }
             if (arguments != null && "true".equals(arguments.getString("roleAvailability"))) {
                 roleAvailability(); onMain(activity::finish); activity = null;
@@ -1390,6 +1539,50 @@ public final class SmokeTestRunner extends Instrumentation {
         Thread.sleep(400); check(count("/api/projects/open-remote", "POST") == 1, "open-remote was sent again");
         sshConnected = wasConnected;
     }
+    private void steerFollowup(boolean zh) throws Exception {
+        JSONObject root = task("task_guide", "proj_native", "conv_a", "project", "running", zh ? "更新登录页面" : "Update the login screen");
+        JSONObject child = task("task_ui", "proj_native", "conv_a", "project", "running", "Login").put("parent_id", "task_guide")
+                .put("assigned_employee_id", "bot_frontend").put("mode", "direct").put("run_id", "run_ui");
+        synchronized (LOCK) {
+            tasks.clear(); events.clear(); tasks.add(root); tasks.add(child);
+            event("task_guide", "run_current", "run_starting", "bot_leader");
+            event("task_guide", "run_current", "text_delta", zh ? "正在调整登录页的配色。" : "Updating the login palette.");
+            event("task_guide", "run_current", "steer_queued", obj("id", "steer_change", "message", zh ? "只改登录页，其他页面保持不变" : "Only change the login screen").toString());
+            event("task_guide", "run_ui", "steer_recipient_delivered", obj("id", "steer_change", "recipient_task_id", "task_ui", "employee_id", "bot_frontend", "recipient_steer_id", "steer_copy").toString());
+        }
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        projectsTab(); clickInDrawer("Native workspace");
+        await(() -> allText().contains(zh ? "反馈 0/1" : "Reports 0/1") && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        check(!allText().contains(zh ? "离开后" : "While away"), "First replay was counted as new");
+        onMain(() -> callActivityOnPause(activity)); drainWork();
+        synchronized (LOCK) {
+            child.put("status", "completed"); root.put("status", "completed");
+            event("task_ui", "run_ui", "task_completed", obj("status", "completed", "reply", zh ? "仅调整了登录页。" : "Changed only the login screen.", "steer_reports", obj("steer_copy", "applied")).toString());
+            event("task_guide", "run_current", "steer_delivered", obj("id", "steer_change").toString());
+            event("task_guide", "run_current", "task_completed", obj("status", "completed", "reply", zh ? "登录页已更新，其他页面保持不变。" : "Login updated. Other screens remain unchanged.").toString());
+        }
+        onMain(() -> callActivityOnResume(activity));
+        String badge = zh ? "反馈 1/1" : "Reports 1/1", outcome = zh ? "成员自报已落实" : "Reported applied";
+        await(() -> allText().contains(badge) && allText().contains(zh ? "完成 2 项" : "2 completed") && allText().contains(zh ? "成员反馈 1 条" : "1 report"));
+        check(!allText().contains(outcome), "Details expanded by default"); capture("steer-compact");
+        onMain(() -> tap(receiptView(field("timeline", LinearLayout.class), badge)));
+        await(() -> allText().contains(outcome)); capture("steer-expanded");
+        onMain(() -> tap(receiptView(field("timeline", LinearLayout.class), badge)));
+        await(() -> !allText().contains(outcome));
+        clickDescription(zh ? "收起离开后的进展" : "Dismiss catch-up");
+        onMain(() -> check(field("catchupStrip", SteerViews.Strip.class).row.getVisibility() == View.GONE, "Catch-up not dismissed"));
+        onMain(() -> { callActivityOnPause(activity); callActivityOnResume(activity); });
+        await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        onMain(() -> check(field("catchupStrip", SteerViews.Strip.class).row.getVisibility() == View.GONE, "Repeated replay counted twice"));
+        onMain(MobileProjectionChecks::steerFollowup);
+    }
+    private static TextView receiptView(View v, String label) {
+        if (v instanceof TextView && ((TextView)v).getText().toString().contains(label)) return (TextView)v;
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup)v).getChildCount(); i++) {
+            TextView receipt = receiptView(((ViewGroup)v).getChildAt(i), label); if (receipt != null) return receipt;
+        }
+        return null;
+    }
     private void steeringAcceptance(String taskID) throws Exception {
         String endpoint = "/api/tasks/" + taskID + "/steer";
         int tasksBefore = count("/api/tasks", "POST"), posts = count(endpoint, "POST");
@@ -1864,6 +2057,7 @@ public final class SmokeTestRunner extends Instrumentation {
                 if (holdUsageSettlement && task.optString("id").equals("task_current1")) usage = obj("ready", false);
                 JSONObject turn = obj("task_id", task.optString("id"), "status", task.optString("status"), "ready", usage.optBoolean("ready"), "complete", usage.optBoolean("complete"));
                 if (usage.optBoolean("ready")) {
+                    if (botSettingsFixture) turn.put("speed", obj("output_tokens", 2300, "duration_ms", 20000, "measured_calls", 4));
                     JSONObject spent = usage.getJSONObject("tokens"); counted++; partial += usage.optInt("partial_runs");
                     for (int i = 0; i < keys.length; i++) sum[i] += spent.getLong(keys[i]);
                     turn.put("tokens", spent).put("bots", usage.getJSONArray("bots").length()).put("known_runs", usage.optInt("known_runs")).put("partial_runs", usage.optInt("partial_runs"));
@@ -1913,6 +2107,16 @@ public final class SmokeTestRunner extends Instrumentation {
                 if (path.equals("/api/events") && streamStatus != 0) { status = streamStatus; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
                 if (path.equals("/api/questions") && failQuestions) { status = 503; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
                 if (path.equals(failHomePath)) { failHomePath = ""; status = 503; response = "{}".getBytes(StandardCharsets.UTF_8); return; }
+                if (pagedFixture && path.equals("/api/tasks/task_plan/plan")) {
+                    JSONObject root = null; for (JSONObject task : tasks) if (task.optString("id").equals("task_plan")) root = task;
+                    response = planDraft(root == null ? "cancelled" : root.optString("plan_state")).toString().getBytes(StandardCharsets.UTF_8); return;
+                }
+                if (pagedFixture && path.equals("/api/tasks/task_plan/plan/decision")) {
+                    check(getRequestMethod().equals("POST") && body.optString("request_id").matches("[0-9a-f]{32}") && body.optString("draft_id").equals("draft_1") && body.optInt("revision") == 1
+                            && body.optString("plan_digest").equals("digest_1") && body.optString("action").equals("approve") && !body.has("comments"), "Plan decision contract: " + body);
+                    for (JSONObject task : tasks) if (task.optString("id").equals("task_plan")) { put(task, "phase", "running"); put(task, "plan_state", "approved"); }
+                    response = obj("request_id", body.optString("request_id"), "root_task_id", "task_plan", "revision", 1, "action", "approve", "state", "approved").toString().getBytes(StandardCharsets.UTF_8); return;
+                }
                 if (path.startsWith("/api/tasks/") && path.endsWith("/steer")) {
                     String owner = path.split("/")[3]; String id = "steer_fixture_" + (++steerSequence);
                     event(owner, "run_current", "steer_queued", obj("id", id, "message", body.optString("message")).toString());
@@ -2053,9 +2257,19 @@ public final class SmokeTestRunner extends Instrumentation {
                         } else if (botSettingsFixture && body.length() == 1 && body.opt("fallback_fast_mode") instanceof Boolean) {
                             frontendFallbackFast = body.optBoolean("fallback_fast_mode");
                             if (loseSettingReply) { loseSettingReply = false; throw new IOException("Simulated lost Bot setting receipt"); }
+                        } else if (botSettingsFixture && body.length() == 1 && body.opt("fallback_thinking_level") instanceof String) {
+                            String level = body.optString("fallback_thinking_level");
+                            check(frontendFallback.equals("fixture-model") && java.util.Arrays.asList("low", "medium", "high").contains(level), "Fallback level outside the fallback model's own levels: " + body);
+                            frontendFallbackThinking = level;
                         } else {
-                            check(body.length() == 2 && body.opt("fallback_provider_id") instanceof String && body.opt("fallback_model_id") instanceof String, "Fallback write included unrelated configuration");
+                            // The settings fixture reports fallback_thinking_level; the role fixture is an older computer without it.
+                            check(body.length() == (botSettingsFixture ? 3 : 2) && body.opt("fallback_provider_id") instanceof String && body.opt("fallback_model_id") instanceof String
+                                    && (!botSettingsFixture || body.opt("fallback_thinking_level") instanceof String), "Fallback write included unrelated configuration: " + body);
                             frontendFallback = body.optString("fallback_model_id");
+                            if (botSettingsFixture) {
+                                frontendFallbackThinking = body.optString("fallback_thinking_level"); frontendFallbackFast = false;
+                                check(frontendFallbackThinking.equals(frontendFallback.equals("fixture-model") ? "medium" : ""), "Fallback model change kept another model's level: " + body);
+                            }
                         }
                         value = fixtureFrontend(); break;
                     case "/api/employees/bot_gpt":
@@ -2069,7 +2283,13 @@ public final class SmokeTestRunner extends Instrumentation {
                         value = new JSONArray().put(obj("project_id", "proj_native", "project_name", "Native project", "conversation_id", "conv_b",
                                 "employee_id", "", "title", "Second conversation", "channel", "project", "activity_at", "2026-11-01T10:10:00Z"))
                                 .put(obj("project_id", "direct_fixture", "project_name", "Frontend", "conversation_id", "", "employee_id", "bot_frontend",
-                                        "title", "Fixture Bot", "channel", "direct", "activity_at", "2026-11-01T10:05:00Z")); break;
+                                        "title", "Fixture Bot", "channel", "direct", "activity_at", "2026-11-01T10:05:00Z"));
+                        if (pagedFixture) {
+                            put(((JSONArray) value).optJSONObject(0), "status", "needs_attention");
+                            put(((JSONArray) value).optJSONObject(0), "attention_type", "permission");
+                            put(((JSONArray) value).optJSONObject(1), "status", "running");
+                        }
+                        break;
                     case "/api/conversations":
                         if (url.getQuery() != null && url.getQuery().contains("proj_ssh")) { value = new JSONArray().put(obj("id", "conv_ssh", "project_id", "proj_ssh", "title", "Remote workspace", "turn_count", 0)); break; }
                         JSONArray native_ = new JSONArray().put(conversationA()).put(obj("id", "conv_b", "project_id", "proj_native", "title", "Second conversation", "turn_count", 0));
@@ -2094,7 +2314,7 @@ public final class SmokeTestRunner extends Instrumentation {
                             event(id, "run_current", "tool_execution_end", obj("toolName", "read", "toolCallId", "call_1", "args", obj("path", "README.md"), "summary", "Read complete").toString());
                             permission = taskSequence == 1; question = taskSequence == 1;
                             if (failWrite) { failWrite = false; throw new IOException("Simulated lost response after server acceptance"); }
-                        } else { JSONArray filtered = new JSONArray(); String conv = scopedFixture ? param(url.getQuery(), "conversation_id") : ""; for (JSONObject task : tasks) if (task.optString("project_id").equals(param(url.getQuery(), "project_id")) && (conv.isEmpty() || conv.equals(task.optString("conversation_id")))) filtered.put(task); value = filtered; }
+                        } else if (pagedFixture && !param(url.getQuery(), "tail_roots").isEmpty()) { value = pageOf(url.getQuery()); } else { JSONArray filtered = new JSONArray(); String conv = scopedFixture ? param(url.getQuery(), "conversation_id") : ""; for (JSONObject task : tasks) if (task.optString("project_id").equals(param(url.getQuery(), "project_id")) && (conv.isEmpty() || conv.equals(task.optString("conversation_id")))) filtered.put(task); value = filtered; }
                         break;
                     case "/api/events": response = new byte[0]; break;
                     case "/api/permissions": value = permission ? new JSONArray().put(obj("id", "permission_native", "task_id", "task_current1", "run_id", "run_current", "employee_id", "bot_leader", "project_id", "proj_native", "capability", "files", "resource", "/fixture/project", "reason", "Read project files", "status", "pending")) : new JSONArray(); break;

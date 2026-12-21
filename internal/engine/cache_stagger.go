@@ -84,132 +84,212 @@ func applyRunCacheEnv(env map[string]string, t *core.Task, emp *core.Employee, s
 	}
 }
 
+const (
+	prefixEvidenceLimit = 256
+	prefixEvidenceTTL   = 5 * time.Minute
+)
+
 type prefixFlight struct {
-	ready chan struct{}
-	once  sync.Once
+	ready       chan struct{}
+	streamed    bool
+	fingerprint string
 }
 
-func (f *prefixFlight) done() { f.once.Do(func() { close(f.ready) }) }
+type prefixRun struct {
+	key                        string
+	flight                     *prefixFlight
+	leader, eligible, observed bool
+}
 
-// prefixStagger coordinates concurrent delegated runs that share one cold
-// prompt prefix (same project, conversation, Bot, model, system, rules and tool
-// mode). The first arrival runs immediately; concurrent siblings wait briefly
-// until that leader begins streaming (populating the provider prompt cache),
-// exits, cancels or hits the bounded cap. No synthetic warmup call is ever sent.
+type prefixEvidence struct {
+	at          time.Time
+	fingerprint string
+	cold        int // zero denotes a confirmed warm sample
+}
+
+func (e prefixEvidence) waitCap(now time.Time, window, limit time.Duration) time.Duration {
+	age := now.Sub(e.at)
+	switch {
+	case e.at.IsZero(), age < 0:
+		return limit
+	case e.cold == 0 && age < window:
+		return 0
+	case age >= prefixEvidenceTTL:
+		return limit
+	case e.cold >= 3:
+		return 0
+	case e.cold == 2:
+		return min(limit, 2*time.Second)
+	default:
+		return limit
+	}
+}
+
+// Flights and runs live only until release. Evidence contains no request data.
 type prefixStagger struct {
 	mu       sync.Mutex
 	cap      time.Duration
 	now      func() time.Time
-	lastWarm map[string]time.Time
+	evidence map[string]prefixEvidence
 	inFlight map[string]*prefixFlight
-	runKeys  map[string]string
+	runs     map[string]*prefixRun
 }
 
 func newPrefixStagger() *prefixStagger {
 	return &prefixStagger{
 		cap:      defaultPrefixStaggerCap,
 		now:      time.Now,
-		lastWarm: map[string]time.Time{},
+		evidence: map[string]prefixEvidence{},
 		inFlight: map[string]*prefixFlight{},
-		runKeys:  map[string]string{},
+		runs:     map[string]*prefixRun{},
 	}
 }
 
 func prefixStaggerKey(t *core.Task, emp *core.Employee, system, rulesSHA string, remote bool) string {
-	if t == nil || t.ParentID == "" || emp == nil || emp.IsACPEmployee() {
+	if t == nil || t.ParentID == "" || t.ProjectID == "" || system == "" || rulesSHA == "" || emp == nil || emp.ID == "" || emp.IsACPEmployee() {
 		return ""
 	}
-	return t.ProjectID + "\x00" + memberConversationScope(t) + "\x00" + rulesSHA + "\x00" + runCacheKey(emp, system, t, remote)
+	return t.ParentID + "\x00" + t.ProjectID + "\x00" + memberConversationScope(t) + "\x00" + rulesSHA + "\x00" + runCacheKey(emp, system, t, remote)
 }
 
-func (p *prefixStagger) enter(ctx context.Context, runID, key string, window time.Duration) (staggered bool, release func(), err error) {
+func (p *prefixStagger) enter(ctx context.Context, runID, key string, window time.Duration, clock ...*phaseClock) (staggered bool, release func(), err error) {
 	noop := func() {}
-	if p == nil || key == "" || window <= 0 {
+	if p == nil || runID == "" || key == "" || window <= 0 {
 		return false, noop, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return false, noop, err
+	}
 	p.mu.Lock()
+	r := &prefixRun{key: key, flight: p.inFlight[key]}
+	p.runs[runID] = r
+	release = func() { p.forgetRun(runID) }
 	now := p.now()
-	if runID != "" {
-		p.runKeys[runID] = key
-	}
-	if at, ok := p.lastWarm[key]; ok && !at.After(now) && now.Sub(at) < window {
+	evidence := p.evidence[key]
+	waitCap := evidence.waitCap(now, window, p.cap)
+	if waitCap == 0 {
+		r.eligible = evidence.cold == 0
 		p.mu.Unlock()
-		return false, func() { p.forgetRun(runID) }, nil
+		return false, release, nil
 	}
-	if flight := p.inFlight[key]; flight != nil {
-		waitCap := p.cap
+	if r.flight == nil {
+		r.leader = true
+		r.flight = &prefixFlight{ready: make(chan struct{})}
+		p.inFlight[key] = r.flight
 		p.mu.Unlock()
-		timer := time.NewTimer(waitCap)
-		defer timer.Stop()
-		select {
-		case <-flight.ready:
-		case <-timer.C:
-		case <-ctx.Done():
-			p.forgetRun(runID)
-			return false, noop, ctx.Err()
-		}
-		return true, func() { p.forgetRun(runID) }, nil
+		return false, release, nil
 	}
-	flight := &prefixFlight{ready: make(chan struct{})}
-	p.inFlight[key] = flight
 	p.mu.Unlock()
-	return false, func() {
+	if len(clock) > 0 {
+		clock[0].begin("warm", "")
+		defer clock[0].end()
+	}
+	timer := time.NewTimer(waitCap)
+	defer timer.Stop()
+	select {
+	case <-r.flight.ready:
+		// A failed leader also closes ready. Only a streamed prefix could benefit us.
 		p.mu.Lock()
-		if runID != "" {
-			delete(p.runKeys, runID)
-		}
-		if p.inFlight[key] == flight {
-			delete(p.inFlight, key)
-			flight.done()
-		}
+		r.eligible = r.flight.streamed
 		p.mu.Unlock()
-	}, nil
+	case <-timer.C:
+	case <-ctx.Done():
+		release()
+		return false, noop, ctx.Err()
+	}
+	return true, release, nil
 }
 
-// observeRun marks a run's shared prefix warm as soon as the provider starts
-// streaming its assistant response or reports its first model observation.
+func (p *prefixStagger) finishLocked(r *prefixRun, streamed bool) {
+	if r.leader && p.inFlight[r.key] == r.flight {
+		delete(p.inFlight, r.key)
+		r.flight.streamed = streamed
+		close(r.flight.ready)
+	}
+}
+
+// First stream releases siblings but is not evidence of a cache hit.
 func (p *prefixStagger) observeRun(runID string) {
-	if p == nil || runID == "" {
+	if p == nil {
 		return
 	}
 	p.mu.Lock()
-	key := p.runKeys[runID]
-	if key != "" {
-		now := p.now()
-		p.lastWarm[key] = now
-		if len(p.lastWarm) > 256 {
-			for k, at := range p.lastWarm {
-				if now.Sub(at) > cacheWindowMax {
-					delete(p.lastWarm, k)
-				}
+	defer p.mu.Unlock()
+	if r := p.runs[runID]; r != nil {
+		p.finishLocked(r, true)
+	}
+}
+
+func (p *prefixStagger) observeFirst(runID string, o cacheObservation) {
+	if p == nil || o.Call != 1 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := p.runs[runID]
+	if r == nil || r.observed {
+		return
+	}
+	r.observed = true
+	fingerprint := o.System + "\x00" + o.Tools
+	if r.leader {
+		r.flight.fingerprint = fingerprint
+		p.finishLocked(r, o.Settled)
+	}
+	e, exists := p.evidence[r.key]
+	// Wire fingerprints only arrive at message end. Discard stale evidence on
+	// catalog changes instead of extending a streak across different tools.
+	if exists && e.fingerprint != fingerprint {
+		delete(p.evidence, r.key)
+		e, exists = prefixEvidence{}, false
+	}
+	warm, known := o.sample()
+	if !known {
+		return
+	}
+	now := p.now()
+	if warm {
+		e.cold = 0
+	} else {
+		if !r.eligible || (r.flight != nil && r.flight.fingerprint != "" && r.flight.fingerprint != fingerprint) {
+			return
+		}
+		if now.Before(e.at) || now.Sub(e.at) >= prefixEvidenceTTL {
+			e.cold = 0
+		}
+		e.cold = min(3, e.cold+1)
+	}
+	if !exists && len(p.evidence) >= prefixEvidenceLimit {
+		var oldest string
+		for key, v := range p.evidence {
+			if oldest == "" || v.at.Before(p.evidence[oldest].at) || (v.at.Equal(p.evidence[oldest].at) && key < oldest) {
+				oldest = key
 			}
 		}
-		if f := p.inFlight[key]; f != nil {
-			delete(p.inFlight, key)
-			f.done()
-		}
+		delete(p.evidence, oldest)
 	}
-	p.mu.Unlock()
+	e.at, e.fingerprint = now, fingerprint
+	p.evidence[r.key] = e
 }
 
 func (p *prefixStagger) forgetRun(runID string) {
-	if p == nil || runID == "" {
-		return
-	}
 	p.mu.Lock()
-	delete(p.runKeys, runID)
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if r := p.runs[runID]; r != nil {
+		delete(p.runs, runID)
+		p.finishLocked(r, false)
+	}
 }
 
-func (e *Engine) waitPrefixWarm(ctx context.Context, t *core.Task, emp *core.Employee, system, rulesSHA string, remote bool, runID string) (func(), error) {
+func (e *Engine) waitPrefixWarm(ctx context.Context, t *core.Task, emp *core.Employee, system, rulesSHA string, remote bool, runID string, clock ...*phaseClock) (func(), error) {
 	if e == nil || e.prefixStagger == nil {
 		return func() {}, nil
 	}
 	key := prefixStaggerKey(t, emp, system, rulesSHA, remote)
-	if key == "" {
+	if key == "" || e.scheduler().interactiveQueued() {
 		return func() {}, nil
 	}
 	window := e.cacheWindows.window(cacheModelKey(emp), time.Now())
-	_, release, err := e.prefixStagger.enter(ctx, runID, key, window)
+	_, release, err := e.prefixStagger.enter(ctx, runID, key, window, clock...)
 	return release, err
 }

@@ -129,6 +129,26 @@ test('evicting an audible background page publishes a newer non-audible state on
   const count = states.length; h.close(); assert.equal(states.length, count);
 });
 
+test('idle release keeps the tab mute: a playing tab is kept; a released tab reopens muted before it loads', async () => {
+  let now = 0;
+  const h = new BrowserHost({ window: new FakeWindow(), baseURL: 'http://127.0.0.1:8080', audioFile: tmpFile(), idleMs: 1000, now: () => now,
+    timers: { setInterval: () => ({ unref() {} }), clearInterval() {} } });
+  const wc = h.page(A).view.webContents; wc.url = 'http://localhost:3000/song';
+  const muted = await h.panel({ op: 'set_muted', scope: A, muted: true, expected_revision: 0 });
+  wc.emit('audio-state-changed', { audible: true }); now = 5000;
+  assert.deepEqual(h.releaseIdle(), [], 'a tab that is playing (even muted) is never released');
+  wc.emit('audio-state-changed', { audible: false });
+  assert.deepEqual(h.releaseIdle(), [A]); assert.equal(wc.destroyed, true);
+  const resting = await h.panel({ op: 'state', scope: A });
+  assert.deepEqual([resting.muted, resting.audible, resting.url], [true, false, 'http://localhost:3000/song']);
+  assert.ok(resting.revision > muted.revision, 'revision stays monotonic');
+  // Unmuting a released tab needs no page and is applied when it reopens.
+  const unmuted = await h.panel({ op: 'set_muted', scope: A, muted: false, expected_revision: resting.revision });
+  assert.equal(unmuted.url, 'http://localhost:3000/song'); assert.equal(h.pages.size, 0);
+  log.length = 0; await h.command({ scope: A, action: 'state' });
+  assert.deepEqual(log.slice(0, 2), [['mute', false], ['load', 'http://localhost:3000/song', false]]);
+});
+
 test('audio preferences ignore invalid entries and stay bounded', () => {
   const file = tmpFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });

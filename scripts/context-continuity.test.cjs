@@ -1,5 +1,12 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict'),{test}=require('node:test');
+test('Persistent accepts only exact leading command tokens and preserves multiline goals',()=>{
+  const c={window:{}};vm.createContext(c);vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/context.js'),'utf8'),c);
+  const parse=c.window.BotsTeamContext.persistentGoal;
+  for(const prefix of ['/persistent ', '/persist ', '/goal\n']) assert.equal(parse(prefix+'fix\nand verify'), 'fix\nand verify');
+  assert.equal(parse('/persistent'), '');
+  for(const draft of ['ordinary', '/goals', '/persist-file', 'explain /goal'])assert.equal(parse(draft),null);
+});
 function fixture(){
   const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,{style:{},value:'',textContent:'',classList:{toggle(){}},addEventListener(){},setAttribute(){},removeAttribute(){}});return elements.get(id);};
   let state={enabled:true,scope:'conversation',employee:{id:'leader',provider_id:'p',model_id:'model'},model:{contextWindow:100000},tasks:[{id:'first',assigned_employee_id:'leader',status:'completed',created_at:'1'}]};

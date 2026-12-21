@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"botsteam/internal/process"
+	"botsteam/internal/runlog"
 )
 
 // runHandlePattern bounds a tool session's Run handle.
@@ -36,30 +37,38 @@ type ToolRunRequest struct {
 	Workspace WorkspaceRef `json:"workspace"`
 }
 type ShellRequest struct {
-	Nonce   string `json:"nonce"`
-	CallID  string `json:"call_id"`
-	Command string `json:"command"`
-	Timeout int    `json:"timeout"`
-	Sudo    bool   `json:"sudo,omitempty"`
+	Capture       bool   `json:"shell_log_v1,omitempty"`
+	WaitMS        int    `json:"wait_ms,omitempty"`
+	Prompt        int    `json:"prompt,omitempty"`
+	Authenticated bool   `json:"authenticated,omitempty"`
+	Nonce         string `json:"nonce"`
+	CallID        string `json:"call_id"`
+	Command       string `json:"command"`
+	Timeout       int    `json:"timeout"`
+	Sudo          bool   `json:"sudo,omitempty"`
 }
 type ShellResult struct {
-	Done            bool   `json:"done"`
-	Output          string `json:"output"`
-	ExitCode        int    `json:"exit_code"`
-	Truncated       bool   `json:"truncated"`
-	OmittedBytes    int64  `json:"omitted_bytes,omitempty"` // absent for complete output and older helpers
-	Cleanup         string `json:"cleanup"`
-	PasswordPrompt  int    `json:"password_prompt,omitempty"`
-	Authenticated   bool   `json:"authenticated,omitempty"`
-	CredentialState string `json:"credential_state,omitempty"`
+	Summary         runlog.Report `json:"summary,omitzero"`
+	LogUnavailable  bool          `json:"log_unavailable,omitempty"`
+	Busy            bool          `json:"wait_busy,omitempty"`
+	Done            bool          `json:"done"`
+	Output          string        `json:"output"`
+	ExitCode        int           `json:"exit_code"`
+	Truncated       bool          `json:"truncated"`
+	OmittedBytes    int64         `json:"omitted_bytes,omitempty"` // absent for complete output and older helpers
+	Cleanup         string        `json:"cleanup"`
+	PasswordPrompt  int           `json:"password_prompt,omitempty"`
+	Authenticated   bool          `json:"authenticated,omitempty"`
+	CredentialState string        `json:"credential_state,omitempty"`
 }
 
 type shellJob struct {
-	sup    *process.Supervisor
-	output shellOutput
-	done   chan struct{}
-	result ShellResult
-	auth   *sudoAuth
+	deadline time.Time
+	sup      *process.Supervisor
+	output   shellOutput
+	done     chan struct{}
+	result   ShellResult
+	auth     *sudoAuth
 	// cancel stops this one command (shell_cancel) without closing the
 	// tool session, e.g. when codemode cancels calls still running after a
 	// sibling call failed.
@@ -67,6 +76,8 @@ type shellJob struct {
 	cancelOnce sync.Once
 }
 type helperToolRun struct {
+	logOwner  runlog.Owner
+	logs      *runlog.Run
 	mu        sync.Mutex
 	server    *helperServer
 	request   ToolRunRequest
@@ -113,6 +124,14 @@ func (s *helperServer) beginTools(req ToolRunRequest) (*helperToolRun, error) {
 	// This identity fences a tool-session, not a fabricated OS process identity.
 	// Every actual Shell has its own native supervisor; stop joins all of them.
 	r := &helperToolRun{server: s, request: req, workspace: w, dir: dir, ctx: life, cancel: cancel, jobs: map[string]*shellJob{}, ack: startAck{Supervisor: s.instance + ":tools:" + randomID(), Boot: "tool-session", Creation: randomID()}}
+	if s.logs == nil {
+		s.logs = runlog.NewManager(s.path)
+	}
+	if s.waits == nil {
+		s.waits = make(chan struct{}, 8)
+	}
+	r.logOwner = runlog.Owner{RunID: req.RunNonce, ProjectID: req.Workspace.RootIdentity, TaskID: req.RunHandle, EmployeeID: r.ack.Supervisor, ConversationID: req.Workspace.AuthorityID}
+	r.logs = s.logs.Register(life, r.logOwner)
 	s.toolRuns[req.RunHandle] = r
 	go func() {
 		<-life.Done()
@@ -139,16 +158,13 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 	}
 	// Re-open and compare the native root before starting a command. Shell is an
 	// approved OS-account operation, not a filesystem sandbox.
-	check, err := OpenFileWorkspace(r.workspace.ref.CanonicalRoot, r.server.private)
-	if err != nil {
+	if err := r.verifyRoot(); err != nil {
 		return err
 	}
-	identity := check.ref.RootIdentity
-	check.Close()
-	if identity != r.workspace.ref.RootIdentity {
-		return ErrEscape
-	}
 	job := &shellJob{done: make(chan struct{}), cancel: make(chan struct{})}
+	if req.Capture {
+		job.output.capture(req.Sudo)
+	}
 	cmd := exec.Command("/bin/bash", "-c", req.Command)
 	var input *os.File
 	if req.Sudo {
@@ -173,6 +189,7 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 		}
 		return err
 	}
+	job.deadline = time.Now().Add(time.Duration(req.Timeout) * time.Second)
 	job.sup = sup
 	r.jobs[req.CallID] = job
 	go func() {
@@ -220,8 +237,22 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 			job.result.PasswordPrompt, job.result.Authenticated = job.auth.state()
 			secrets = job.auth.finish()
 		}
+		var log runlog.Log
+		if req.Capture {
+			log = job.output.safeLog(secrets)
+		}
 		job.result.Output, job.result.OmittedBytes = job.output.finish(secrets)
 		job.result.Truncated = job.result.OmittedBytes != 0
+		if req.Capture {
+			if job.auth != nil && log.Redacted {
+				job.result.Output = log.Output
+			}
+			if log.Truncated {
+				job.result.Summary = r.logs.Save(req.CallID, log)
+				job.result.LogUnavailable = !job.result.Summary.Complete
+			}
+			job.output.safe, job.output.sudo = nil, nil
+		}
 		clear(secrets)
 		close(job.done)
 	}()
@@ -234,15 +265,18 @@ func (r *helperToolRun) shellResult(id string) (ShellResult, error) {
 	if job == nil {
 		return ShellResult{}, errors.New("unknown Shell call")
 	}
+	return job.snapshot(), nil
+}
+func (job *shellJob) snapshot() ShellResult {
 	select {
 	case <-job.done:
-		return job.result, nil
+		return job.result
 	default:
 		out := ShellResult{}
 		if job.auth != nil {
 			out.PasswordPrompt, out.Authenticated = job.auth.state()
 		}
-		return out, nil
+		return out
 	}
 }
 
@@ -316,6 +350,9 @@ func (r *helperToolRun) stop(ctx context.Context) (CleanupReceipt, error) {
 			err = errors.Join(err, ErrCleanupUnknown)
 		}
 	}
+	if r.logs != nil {
+		err = errors.Join(err, r.server.logs.RevokeRun(r.logOwner.RunID))
+	}
 	if err == nil {
 		err = os.RemoveAll(r.dir)
 	}
@@ -353,6 +390,7 @@ type ToolRun struct {
 	receipt  *CleanupReceipt
 	started  bool
 	beginErr error
+	stopping bool
 }
 
 func (m *Manager) BindTools(id string, req ToolRunRequest) (*ToolRun, error) {
@@ -378,7 +416,7 @@ func (m *Manager) BindTools(id string, req ToolRunRequest) (*ToolRun, error) {
 func (r *ToolRun) Begin(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.receipt != nil {
+	if r.receipt != nil || r.stopping {
 		return ErrToolSessionClosed
 	}
 	if r.started {
@@ -409,6 +447,9 @@ func (r *ToolRun) Workspace(ctx context.Context) (WorkspaceIO, error) {
 	if err := r.Begin(ctx); err != nil {
 		return nil, err
 	}
+	if r.conn.peer.capabilities.files && r.conn.peer.capabilities.lines {
+		return &remoteWorkspace{c: r.conn, ref: r.request.Workspace, run: r}, nil
+	}
 	var actual WorkspaceRef
 	if err := r.conn.peer.call(ctx, "", "resolve", struct {
 		Path string `json:"path"`
@@ -425,16 +466,16 @@ func (r *ToolRun) Shell(ctx context.Context, callID, command string, timeout int
 	return r.shell(ctx, callID, command, timeout, false, nil)
 }
 func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int, sudo bool, secret func(context.Context, bool) (string, error)) (ShellResult, error) {
-	if sudo {
+	if sudo || r.conn.peer.capabilities.wait {
 		bounded, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 		stop := context.AfterFunc(r.conn.peer.ctx, cancel)
 		defer cancel()
 		defer stop()
 		ctx = bounded
 	}
-	settled := false
+	settled, callStopped := false, false
 	defer func() {
-		if sudo && !settled {
+		if !settled && !callStopped {
 			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
 			defer done()
 			_, _ = r.Stop(stop)
@@ -447,24 +488,22 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 	// call in this Run still has a tool session (codemode cancels running
 	// calls when a sibling fails). Unknown cleanup, an uncertain start, sudo
 	// or an older helper without shell_cancel stop the whole session as before.
-	callStopped := false
-	defer func() {
-		if ctx.Err() != nil && !callStopped {
-			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
-			defer done()
-			_, _ = r.Stop(stop)
-		}
-	}()
-	req := ShellRequest{Nonce: r.request.RunNonce, CallID: callID, Command: command, Timeout: timeout, Sudo: sudo}
+	req := ShellRequest{Nonce: r.request.RunNonce, CallID: callID, Command: command, Timeout: timeout, Sudo: sudo, Capture: r.conn.peer.capabilities.logs}
 	if err := r.conn.peer.call(ctx, r.request.RunHandle, "shell_start", req, nil); err != nil {
 		return ShellResult{}, err
 	}
 	timer := time.NewTicker(100 * time.Millisecond)
 	defer timer.Stop()
 	sent := 0
+	poll := ShellRequest{Nonce: r.request.RunNonce, CallID: callID}
+	kind := "shell_poll"
+	if r.conn.peer.capabilities.wait {
+		kind = shellWait
+		poll.WaitMS = 1000
+	}
 	for {
 		var result ShellResult
-		if err := r.conn.peer.call(ctx, r.request.RunHandle, "shell_poll", ShellRequest{Nonce: r.request.RunNonce, CallID: callID}, &result); err != nil {
+		if err := r.conn.peer.call(ctx, r.request.RunHandle, kind, poll, &result); err != nil {
 			if ctx.Err() != nil && !sudo {
 				callStopped = r.cancelShell(callID)
 			}
@@ -492,7 +531,14 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 				return result, ErrCleanupUnknown
 			}
 			settled = true
+			if !req.Capture {
+				result.LogUnavailable = true
+			}
 			return result, nil
+		}
+		if kind == shellWait && !result.Busy {
+			poll.Prompt, poll.Authenticated = result.PasswordPrompt, result.Authenticated
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -500,10 +546,7 @@ func (r *ToolRun) shell(ctx context.Context, callID, command string, timeout int
 				callStopped = true
 				return ShellResult{}, ctx.Err()
 			}
-			stop, done := context.WithTimeout(context.Background(), 5*time.Second)
-			defer done()
-			_, err := r.Stop(stop)
-			return ShellResult{}, errors.Join(ctx.Err(), err)
+			return ShellResult{}, ctx.Err()
 		case <-timer.C:
 		}
 	}
@@ -530,6 +573,7 @@ func (r *ToolRun) confirmed() bool {
 func (r *ToolRun) Stop(ctx context.Context) (CleanupReceipt, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.stopping = true
 	if r.receipt != nil {
 		return *r.receipt, nil
 	}

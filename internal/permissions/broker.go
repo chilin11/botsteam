@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -46,6 +47,7 @@ type Run struct {
 	OwnedPaths       []string            `json:"-"` // optional declared relative write scopes from delegate_tasks
 	ReviewOnly       bool                `json:"-"` // engine-generated review, not ordinary read_only work
 	ReadOnly         bool                `json:"-"` // task-level read-only downgrade: forbids writes, shell, plugins/MCP, memory/skill saves
+	Unattended       bool                `json:"-"` // Loop-owned work: publish-class shell commands always ask once
 	WorkspaceMissing string              `json:"-"` // deleted/moved project folder: every workspace tool is refused
 }
 
@@ -64,6 +66,7 @@ type Request struct {
 	ProjectID       string    `json:"project_id"`
 	EmployeeID      string    `json:"employee_id"`
 	Capability      string    `json:"capability"`
+	RunAllowed      bool      `json:"run_allowed,omitempty"`
 	AllowedScopes   [1]string `json:"allowed_scopes,omitzero"`
 	CallID          string    `json:"tool_call_id,omitempty"`
 	Operation       string    `json:"operation,omitempty"`
@@ -76,7 +79,8 @@ type Request struct {
 }
 type entry struct {
 	request  Request
-	decision chan bool
+	ctx      context.Context
+	decision chan struct{}
 }
 type lease struct {
 	runID string
@@ -100,21 +104,21 @@ type claim struct {
 var ErrClaimed = errors.New("file is being changed by a teammate")
 
 type Broker struct {
-	mu            sync.Mutex
-	runs          map[string]Run
-	oneShots      map[onceKey]*onceApproval
-	desktopGrants map[string]map[string]bool // run ID → explicitly approved desktop capability
-	requests      map[string]*entry
-	gates         map[string]chan struct{}
-	leases        map[string]lease
-	claims        map[fileKey]*claim
-	ttl           time.Duration
-	audit         func(Request)
-	policies      map[string]Policy
-	policyPath    string
-	policyStore   ProjectPolicyStore
-	defaultMode   string
-	defaultPath   string
+	mu          sync.Mutex
+	runs        map[string]Run
+	oneShots    map[onceKey]*onceApproval
+	runGrants   map[string]map[string]bool // run ID → explicitly approved capability
+	requests    map[string]*entry
+	gates       map[string]chan struct{}
+	leases      map[string]lease
+	claims      map[fileKey]*claim
+	ttl         time.Duration
+	audit       func(Request)
+	policies    map[string]Policy
+	policyPath  string
+	policyStore ProjectPolicyStore
+	defaultMode string
+	defaultPath string
 }
 
 func New(ttl time.Duration, audit func(Request)) *Broker {
@@ -149,6 +153,9 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 	run.OwnedPaths = normalizeOwnedScopes(run.OwnedPaths)
 	token := randomID()
 	run.Context = ctx
+	if _, ok := ctx.Value(repoMapKey{}).(repoMapGrant); ok && !run.AllowsTool("repo_map") {
+		run.Context = context.WithValue(ctx, repoMapKey{}, repoMapGrant{})
+	}
 	b.mu.Lock()
 	if b.policyStore != nil && run.ProjectID != "" {
 		p, err := b.policyRecordLocked(run.ProjectID)
@@ -165,18 +172,16 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 		once.Do(func() {
 			b.mu.Lock()
 			delete(b.runs, token)
-			delete(b.desktopGrants, run.RunID)
+			delete(b.runGrants, run.RunID)
 			for key := range b.oneShots {
 				if key.runID == run.RunID {
 					delete(b.oneShots, key)
 				}
 			}
-			var changed []Request
+
 			for _, e := range b.requests {
 				if e.request.RunID == run.RunID && e.request.Status == "pending" {
-					e.request.Status = "cancelled"
-					e.decision <- false
-					changed = append(changed, e.request)
+					e.finishLocked("cancelled")
 				}
 			}
 			for id, l := range b.leases {
@@ -191,13 +196,10 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 				}
 			}
 			b.mu.Unlock()
-			for _, r := range changed {
-				b.record(r)
-			}
 		})
 	}
-	go func() { <-ctx.Done(); cleanup() }()
-	return token, cleanup
+	stop := context.AfterFunc(ctx, cleanup)
+	return token, func() { stop(); cleanup() }
 }
 func (b *Broker) Lookup(token string) (Run, error) {
 	b.mu.Lock()
@@ -211,12 +213,17 @@ func (b *Broker) Lookup(token string) (Run, error) {
 	return run, nil
 }
 func (b *Broker) activeLocked(run Run) bool {
+	_, ok := b.activeRunLocked(run)
+	return ok
+}
+
+func (b *Broker) activeRunLocked(run Run) (Run, bool) {
 	for _, r := range b.runs {
 		if r.RunID == run.RunID && r.ProjectID == run.ProjectID && r.Root == run.Root && (r.Context == nil || r.Context.Err() == nil) && b.bindingCurrentLocked(r) {
-			return true
+			return r, true
 		}
 	}
-	return false
+	return Run{}, false
 }
 
 // Begin serializes side-effecting plugin calls across all runs of the same project.
@@ -521,39 +528,122 @@ func (b *Broker) Ask(ctx context.Context, run Run, capability, resource, reason 
 }
 
 func (b *Broker) ask(ctx context.Context, run Run, capability, resource, reason, callID, operation string) error {
+	_, err := b.askStatus(ctx, run, capability, resource, reason, callID, operation)
+	return err
+}
+
+// AskStatus is Ask that also reports how the request was allowed: "allowed" for an
+// explicit user decision, "allowed_policy"/"allowed_run" for a standing grant.
+func (b *Broker) AskStatus(ctx context.Context, run Run, capability, resource, reason string) (string, error) {
+	return b.askStatus(ctx, run, capability, resource, reason, "", "")
+}
+
+// Only the waiter audits the terminal transition, after the pending audit.
+func (e *entry) finishLocked(status string) {
+	if e.request.Status != "pending" {
+		return
+	}
+	e.request.Status = status
+	e.ctx = nil
+	close(e.decision)
+}
+
+func (e *entry) availableLocked() bool {
+	if e.request.Status != "pending" {
+		return false
+	}
+	if e.ctx.Err() != nil {
+		e.finishLocked("cancelled")
+		return false
+	}
+	if !time.Now().Before(e.request.ExpiresAt) {
+		e.finishLocked("expired")
+		return false
+	}
+	return true
+}
+
+func (r Request) allowsRun() bool {
+	return r.AllowedScopes[0] == "" && (r.RunAllowed || r.Capability == "computer_observe" || r.Capability == "computer_control")
+}
+
+func fileResourcePolicy(root, resource string) PathPolicy {
+	if root != "" && !IsRemoteRootKey(root) {
+		if rel, err := filepath.Rel(root, resource); err == nil && filepath.IsLocal(rel) {
+			return ClassifyPath(rel)
+		}
+	}
+	// SSH already classified the confined relative path. Its display path may
+	// use either host's separators and include protected ancestors above root.
+	name := strings.ReplaceAll(resource, `\`, "/")
+	if path.IsAbs(name) || (len(name) >= 3 && name[1:3] == ":/") {
+		name = path.Base(name)
+	}
+	return ClassifyPath(name)
+}
+
+func (b *Broker) askStatus(ctx context.Context, run Run, capability, resource, reason, callID, operation string) (string, error) {
 	if !ValidCapability(capability) {
-		return fmt.Errorf("unknown capability %q", capability)
+		return "", fmt.Errorf("unknown capability %q", capability)
 	}
 	if !run.AllowsPermission(capability) {
-		return fmt.Errorf("%w: this tool category is disabled for the role", ErrDenied)
+		return "", fmt.Errorf("%w: this tool category is disabled for the role", ErrDenied)
 	}
-	if len(resource) > 8192 || len(reason) > 8192 {
-		return errors.New("permission description too long")
+	command := capability == "shell" || capability == "sudo"
+	publish := command && PublishCommand(resource)
+	highRisk := publish || capability == "sudo" || (command && sudoCommand.MatchString(resource))
+	if (!command && len(resource) > 8192) || len(reason) > 8192 {
+		return "", errors.New("permission description too long")
+	}
+	credential := false
+	if capability == "file_write" || capability == "file_read" {
+		credential = fileResourcePolicy(run.Root, resource) != PathNormal
+	}
+	if command {
+		resource = SafeText(resource, 4096)
+	} else {
+		resource = RedactAuditText(resource)
+	}
+	if len(resource) > 8192 {
+		return "", errors.New("permission description too long")
 	}
 	now := time.Now().UTC()
-	e := &entry{request: Request{ID: randomID(), RunID: run.RunID, TaskID: run.TaskID, ProjectID: run.ProjectID, EmployeeID: run.EmployeeID, Capability: capability, Resource: RedactAuditText(resource), Reason: RedactAuditText(reason), CallID: callID, Operation: operation, Status: "pending", CreatedAt: now, ExpiresAt: now.Add(b.ttl)}, decision: make(chan bool, 1)}
+	e := &entry{request: Request{ID: randomID(), RunID: run.RunID, TaskID: run.TaskID, ProjectID: run.ProjectID, EmployeeID: run.EmployeeID, Capability: capability, Resource: resource, Reason: RedactAuditText(reason), CallID: callID, Operation: operation, Status: "pending", CreatedAt: now, ExpiresAt: now.Add(b.ttl)}, ctx: ctx, decision: make(chan struct{})}
 	b.mu.Lock()
-	if !b.activeLocked(run) {
+	registered, ok := b.activeRunLocked(run)
+	if !ok {
 		b.mu.Unlock()
-		return ErrInactive
+		return "", ErrInactive
+	}
+	if !registered.AllowsPermission(capability) {
+		b.mu.Unlock()
+		return "", ErrDenied
 	}
 	if ctx.Err() != nil {
 		b.mu.Unlock()
-		return ctx.Err()
+		return "", ctx.Err()
 	}
-	e.request.BindingRevision = b.liveBindingLocked(run.RunID)
-	if callID != "" {
+	run.Unattended = run.Unattended || registered.Unattended
+	e.request.BindingRevision = registered.BindingRevision
+	requirePrompt := callID != "" || credential || (publish && run.Unattended)
+	if publish && run.Unattended {
+		e.request.Reason = unattendedPublishReason + e.request.Reason
+	}
+	if requirePrompt || highRisk {
 		e.request.AllowedScopes = [1]string{"once"}
+	} else if !run.Unattended && (capability == "shell" || capability == "file_write") {
+		e.request.RunAllowed = true
 	}
-	if callID == "" && (b.grantedLocked(run, capability) || b.desktopGrants[run.RunID][capability]) {
+	useRun := e.request.allowsRun() && b.runGrants[run.RunID][capability]
+	if !requirePrompt && (useRun || b.grantedLocked(run, capability)) {
 		e.request.Status = "allowed_policy"
-		if b.desktopGrants[run.RunID][capability] {
+		if useRun {
 			e.request.Status = "allowed_run"
 		}
 		granted := e.request
 		b.mu.Unlock()
 		b.record(granted)
-		return nil
+		return granted.Status, nil
 	}
 	// Keep the in-memory inbox bounded; durable decisions go to the event audit.
 	if len(b.requests) >= 512 {
@@ -564,51 +654,34 @@ func (b *Broker) ask(ctx context.Context, run Run, capability, resource, reason,
 		}
 		if len(b.requests) >= 512 {
 			b.mu.Unlock()
-			return errors.New("too many pending approvals")
+			return "", errors.New("too many pending approvals")
 		}
 	}
 	b.requests[e.request.ID] = e
 	pending := e.request
 	b.mu.Unlock()
 	b.record(pending)
-	timer := time.NewTimer(b.ttl)
+	timer := time.NewTimer(time.Until(pending.ExpiresAt))
 	defer timer.Stop()
-	status := "denied"
-	allow := false
-	var runDone <-chan struct{}
-	if run.Context != nil {
-		runDone = run.Context.Done()
-	}
 	select {
-	case allow = <-e.decision:
-		if allow {
-			status = "allowed"
-		}
+	case <-e.decision:
 	case <-ctx.Done():
-		status = "cancelled"
-	case <-runDone:
-		status = "cancelled"
 	case <-timer.C:
-		status = "expired"
 	}
 	b.mu.Lock()
-	// Cancellation/expiry wins over an approved but no-longer-live run.
-	if !b.activeLocked(run) || ctx.Err() != nil {
-		allow = false
-		status = "cancelled"
+	live := b.activeLocked(run) && ctx.Err() == nil
+	if !live {
+		e.finishLocked("cancelled")
+	} else {
+		e.finishLocked("expired")
 	}
-	if e.request.Status == "cancelled" {
-		allow = false
-		status = "cancelled"
-	}
-	e.request.Status = status
 	final := e.request
 	b.mu.Unlock()
 	b.record(final)
-	if !allow {
-		return fmt.Errorf("%w: %s (%s)", ErrDenied, capability, status)
+	if final.Status != "allowed" || !live {
+		return "", fmt.Errorf("%w: %s (%s)", ErrDenied, capability, final.Status)
 	}
-	return nil
+	return final.Status, nil
 }
 func (b *Broker) Resolve(id string, allow bool) error {
 	return b.ResolveScope(id, allow, "once")

@@ -57,7 +57,9 @@ func TestConversationModelsAreScopedFrozenAndPersistent(t *testing.T) {
 		t.Fatal(err)
 	}
 	create("second-root", a.ID, "", global.ID)
-	for id, want := range map[string]*core.ModelSelection{"first-root": &first, "second-root": &second, "member": nil, "other-chat": nil} {
+	firstSnapshot, secondSnapshot := first, second
+	firstSnapshot.FastMode, secondSnapshot.FastMode = new(bool), new(bool)
+	for id, want := range map[string]*core.ModelSelection{"first-root": &firstSnapshot, "second-root": &secondSnapshot, "member": nil, "other-chat": nil} {
 		got, err := s.TaskModelSelection(ctx, id)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: got %+v want %+v, %v", id, got, want, err)
@@ -80,7 +82,7 @@ func TestConversationModelsAreScopedFrozenAndPersistent(t *testing.T) {
 	if err != nil || persisted.ModelOverrides[global.ID] != second || persisted.ModelRevision != 2 {
 		t.Fatalf("restart: %+v %v", persisted, err)
 	}
-	if got, err := s.TaskModelSelection(ctx, root.ID); err != nil || got == nil || *got != first {
+	if got, err := s.TaskModelSelection(ctx, root.ID); err != nil || !reflect.DeepEqual(got, &firstSnapshot) {
 		t.Fatalf("snapshot after restart: %+v %v", got, err)
 	}
 	unchanged, err := s.GetEmployee(ctx, global.ID)

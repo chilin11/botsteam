@@ -83,7 +83,11 @@ func StrongMemoryLiteral(m core.MemoryEntry, query string) bool {
 	return false
 }
 
-func containsMemoryLiteral(field, q string) bool {
+func containsMemoryLiteral(field, q string) bool { return memoryLiteralIndex(field, q, false) >= 0 }
+func memoryLiteralIndex(field, q string, prose bool) int {
+	if q == "" {
+		return -1
+	}
 	first, _ := utf8.DecodeRuneInString(q)
 	last, _ := utf8.DecodeLastRuneInString(q)
 	isWord := func(r rune) bool {
@@ -98,16 +102,22 @@ func containsMemoryLiteral(field, q string) bool {
 		end := i + len(q)
 		before, _ := utf8.DecodeLastRuneInString(field[:i])
 		after, _ := utf8.DecodeRuneInString(field[end:])
+		if prose && after == '.' {
+			following, _ := utf8.DecodeRuneInString(field[end+1:])
+			if following == 0 || unicode.IsSpace(following) {
+				after = ' '
+			}
+		}
 		if (!isWord(first) || !isWord(before)) && (!isWord(last) || !isWord(after)) {
-			return true
+			return i
 		}
 		start = i + len(q)
 	}
-	return false
+	return -1
 }
 
 func runtimeMemoryTextSafe(m *core.MemoryEntry) bool {
-	if !utf8.ValidString(m.Title) || !utf8.ValidString(m.Content) || !utf8.ValidString(m.Evidence) || utf8.RuneCountInString(m.Content) > MaxMemoryChars || memorySecret.MatchString(m.Title+"\n"+m.Content+"\n"+m.Evidence) {
+	if !safeSummary(m.Summary) || !utf8.ValidString(m.Title) || !utf8.ValidString(m.Content) || !utf8.ValidString(m.Evidence) || utf8.RuneCountInString(m.Content) > MaxMemoryChars || memorySecret.MatchString(m.Title+"\n"+m.Content+"\n"+m.Evidence) {
 		return false
 	}
 	_, err := normalizeMemoryAliases(m.Aliases)

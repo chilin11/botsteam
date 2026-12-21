@@ -41,6 +41,34 @@ p.memory-skeleton, .memory-handbook-body > .memory-skeleton { color: var(--text-
 .memory-privacy-option input { margin-top: 3px; flex: 0 0 auto; }
 .memory-privacy-option > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .memory-privacy-option strong { font-size: 13px; font-weight: 500; color: var(--text-main); }
+/* Core notes (随身要点): purple tier marks; amber when the budget degraded an item, grey when privacy withholds it. */
+.memory-employee-core[hidden], .memory-handbook[hidden] { display: none; }
+.memory-meter.is-employee > span { background: var(--accent-purple); }
+.memory-badge.memory-tier { border-color: var(--accent-purple); color: var(--accent-purple); }
+.memory-core-tier { margin: 10px 0 0; font-size: 12px; font-weight: 500; color: var(--text-muted); }
+.memory-core-policy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 4px 0; }
+.memory-core-policy .text-btn { min-height: 28px; padding: 0 2px; }
+.memory-slot.is-degraded { border-color: var(--accent-amber); }
+.memory-slot.is-muted { color: var(--text-dim); }
+.memory-slot.is-muted strong { color: var(--text-muted); }
+.memory-delivery.is-degraded { color: var(--accent-amber); }
+.memory-delivery.is-muted { color: var(--text-dim); }
+.memory-slot-actions { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.memory-slot-actions .text-btn:disabled { opacity: .5; cursor: default; }
+.memory-slot-summary { margin: 0; color: var(--text-main); overflow-wrap: anywhere; }
+.memory-slot-summary.is-auto, .memory-bar-summary.is-auto, .knowledge-summary.is-auto { color: var(--text-dim); }
+.memory-summary-source { margin-left: 6px; padding: 0 5px; border: 1px solid var(--border-subtle); border-radius: 999px; font-size: 10px; line-height: 16px; color: var(--text-dim); white-space: nowrap; }
+.memory-bar-summary { display: flex; align-items: baseline; min-width: 0; color: var(--text-main); }
+.memory-bar-summary-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One-line conclusion in the manager: card line, form counter and drift prompt. */
+.knowledge-summary { margin: 2px 0 4px; font-size: 13px; color: var(--text-main); overflow-wrap: anywhere; }
+.knowledge-summary-add { align-self: flex-start; min-height: 28px; padding: 0 2px; font-size: 12px; }
+.knowledge-summary-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.knowledge-summary-count { align-self: flex-end; font-variant-numeric: tabular-nums; }
+.knowledge-summary-count.is-over, .knowledge-summary-note.is-warning { color: var(--accent-amber); }
+.knowledge-summary-note:empty { display: none; }
+.knowledge-summary-confirm[hidden], .knowledge-tier-reason[hidden] { display: none; }
+.knowledge-tier-reason { flex-basis: 100%; }
 .memory-conflict { padding: 10px 12px; border: 1px solid var(--accent-amber); border-radius: var(--radius-sm); font-size: 12px; color: var(--text-main); }
 .memory-conflict[hidden] { display: none; }
 .memory-conflict .knowledge-toolbar { margin: 8px 0 0; }

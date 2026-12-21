@@ -36,3 +36,13 @@ test('disconnected native host never falls back to privileged app iframe and can
   const f=fixture();f.setAPI(async()=>({ok:true,json:async()=>({available:false,scope:A})}));await assert.rejects(f.browser.action('navigate',{url:'http://localhost:3333'}),/not connected/);assert.equal(f.sent.length,0);
   f.setAPI(async()=>({ok:true,json:async()=>({available:true,scope:A})}));await f.browser.action('reload');assert.equal(f.sent.at(-1).scope,A);assert.equal(f.sent.at(-1).op,'reload');
 });
+test('quick-jump palette, chat search and any modal dialog hide the native guest; closing restores it',async()=>{
+  const f=fixture();await f.browser.sync();f.frames.shift()();const start=f.sent.length;
+  for(const selector of ['.jump-palette[open]','.history-search-dialog[open]','dialog[open]:modal']){
+    assert.ok(f.browser.constructor.OVERLAYS.split(', ').includes(selector),selector);
+    f.setOverlay({selector,getClientRects:()=>[{}]});f.browser.mutations.notify();f.frames.shift()();
+    f.setOverlay(null);f.browser.mutations.notify();f.frames.shift()();
+  }
+  assert.deepEqual(f.sent.slice(start).map(call=>[call.op,call.visible]),[['present',false],['present',true],['present',false],['present',true],['present',false],['present',true]]);
+  assert.equal(f.sent.some(call=>call.op==='pick_cancel'||call.op==='pick_start'),false,'no picking unless the user starts it');
+});

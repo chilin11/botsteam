@@ -19,7 +19,7 @@ func TestBundledExactPublisherAndRelay(t *testing.T) {
 	if d := m.View().Lookup("CPA", "", "not-a-model-latest"); d.Source != "" {
 		t.Fatal(d)
 	}
-	if m.Status().SHA256 != "ef0b84868031f00cfa0e4f9ac93599b79d07c932cc7587026c5a784e75a88c69" {
+	if m.Status().SHA256 != "a3b38d7ed21543c2bde42af835e8f38435fef5f45818241d6c79c193881997b9" {
 		t.Fatal(m.Status())
 	}
 }
@@ -121,9 +121,9 @@ func TestImageInputUsesExactPublisherAndAgreement(t *testing.T) {
 
 func TestHintsDescribeModelsForPreselectionOnly(t *testing.T) {
 	m := Default()
-	h, ok := m.View().Hints("openai", "https://api.openai.com/v1", "gpt-5")
-	if !ok || !h.ToolCall || !h.Reasoning || !h.TextOutput || h.Family != "gpt" || h.Released != "2025-08-07" || h.Deprecated {
-		t.Fatalf("gpt-5 hints: %+v %v", h, ok)
+	h, ok := m.View().Hints("openai", "https://api.openai.com/v1", "gpt-6.3-astra")
+	if !ok || !h.ToolCall || !h.Reasoning || !h.TextOutput || h.Family != "gpt-astra" || h.Released != "2026-12-11" || h.Deprecated {
+		t.Fatalf("gpt-6.3-astra hints: %+v %v", h, ok)
 	}
 	if _, ok := m.View().Hints("openai", "https://api.openai.com/v1", "no-such-model-xyz"); ok {
 		t.Fatal("unknown models have no hints")
@@ -132,10 +132,10 @@ func TestHintsDescribeModelsForPreselectionOnly(t *testing.T) {
 	if !v.NoReasoning("openai", "https://api.openai.com/v1", "gpt-4.1-mini") {
 		t.Fatal("gpt-4.1-mini is published as non-reasoning")
 	}
-	if v.NoReasoning("openai", "https://api.openai.com/v1", "gpt-5") || v.NoReasoning("openai", "https://api.openai.com/v1", "no-such-model-xyz") {
+	if v.NoReasoning("openai", "https://api.openai.com/v1", "gpt-6.3-astra") || v.NoReasoning("openai", "https://api.openai.com/v1", "no-such-model-xyz") {
 		t.Fatal("reasoning and unknown models must not be turned off")
 	}
-	if d := m.View().Lookup("openai", "https://api.openai.com/v1", "gpt-5"); d.ContextWindow != 400000 || d.MaxTokens != 128000 {
+	if d := m.View().Lookup("openai", "https://api.openai.com/v1", "gpt-6.3-astra"); d.ContextWindow != 1050000 || d.MaxTokens != 128000 {
 		t.Fatalf("capacity lookup unchanged by hints refactor: %+v", d)
 	}
 }

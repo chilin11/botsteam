@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
+	"unicode"
 
 	"botsteam/internal/core"
 )
@@ -41,6 +43,23 @@ func (s *Store) CoreProjectMemories(ctx context.Context, projectID string) ([]co
 		}
 	}
 	return out, rows.Err()
+}
+
+func summaryView(m core.MemoryEntry) core.MemorySummaryView {
+	text, source := EffectiveMemorySummary(m)
+	return core.MemorySummaryView{EffectiveSummary: text, SummarySource: source}
+}
+
+// A label-only endpoint must not echo a whole opaque identifier as if it
+// were prose. An authored summary or a configured conclusion tier is explicit.
+func labelSummaryView(m core.MemoryEntry) core.MemorySummaryView {
+	v := summaryView(m)
+	if m.PinTier != core.MemoryPinSummary && v.SummarySource == "content_excerpt" && v.EffectiveSummary == m.Content && strings.IndexFunc(m.Content, func(r rune) bool {
+		return r > unicode.MaxASCII || unicode.IsSpace(r) || strings.ContainsRune(".?!;", r)
+	}) < 0 {
+		return core.MemorySummaryView{}
+	}
+	return v
 }
 
 // MarkMemoryHelpful records the user's "useful" feedback on an active memory

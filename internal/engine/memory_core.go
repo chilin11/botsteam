@@ -114,7 +114,10 @@ func (e *Engine) recordAcceptedBoundary(taskID, runID string, round int, p memor
 		return
 	}
 	receipt := core.MemoryBoundaryReceipt{Round: round, PackedBytes: p.Core.packedBytes(), Core: p.Core.exposures(), References: p.References.exposures(), Overflow: append([]core.MemoryOverflow{}, p.overflow...)}
-	raw, _ := json.Marshal(receipt)
+	raw, _ := json.Marshal(struct {
+		core.MemoryBoundaryReceipt
+		store.EmployeeBoundaryReceipt
+	}{receipt, p.employeeReceipt})
 	ctx, cancel := e.cleanupContext()
 	defer cancel()
 	if err := e.emit(ctx, taskID, runID, "memory_boundary", string(raw)); err != nil {

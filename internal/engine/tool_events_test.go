@@ -171,3 +171,28 @@ func TestCodemodeToolEventKeepsScriptOutputPrivate(t *testing.T) {
 		t.Fatalf("codemode event leaked script or output: %s", got)
 	}
 }
+
+func TestShellEventUsesAvailableSpace(t *testing.T) {
+	command, output := strings.Repeat("x", 2300), "literal [bounded] "+strings.Repeat("中", 1200)
+	raw, _ := json.Marshal(map[string]any{"type": "tool_execution_end", "toolName": "bash", "args": map[string]string{"command": command}, "result": map[string]any{"content": []map[string]string{{"type": "text", "text": output}}}})
+	payload := toolEventPayload(raw)
+	if len(payload) > 8192 || !strings.Contains(payload, command) || !strings.Contains(payload, output) || strings.Contains(payload, `Truncated":true`) {
+		t.Fatalf("unexpected command preview: %d bytes", len(payload))
+	}
+}
+
+func TestRunLogToolEventNeverExportsHandleOrSearch(t *testing.T) {
+	for _, tool := range []string{"bash", "powershell", "task_wait", "task_stop", "read", "grep", "write", "find"} {
+		for _, kind := range []string{"tool_execution_start", "tool_execution_end"} {
+			event := map[string]any{"type": kind, "toolName": tool, "toolCallId": "call", "args": map[string]string{"file_path": "btlog://private-id", "pattern": "private-query"}, "result": map[string]any{"content": []map[string]string{{"type": "text", "text": "private-output"}}}}
+			raw, _ := json.Marshal(event)
+			if got := toolEventPayload(raw); strings.Contains(got, "btlog://") || strings.Contains(got, "private-") {
+				t.Fatal(got)
+			}
+		}
+	}
+	payload := toolEventPayload([]byte(`{"type":"tool_execution_end","toolName":"bash","args":{"command":"echo ok"},"result":{"content":[{"type":"text","text":"private-output"}],"structuredContent":{"job_id":"j","run_log":true,"exit_code":2,"truncated":true}}}`))
+	if strings.Contains(payload, "private-output") || !strings.Contains(payload, `"exitCode":2`) || !strings.Contains(payload, `"outputTruncated":true`) {
+		t.Fatal(payload)
+	}
+}

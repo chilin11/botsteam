@@ -1,5 +1,5 @@
 // Project memory settings shown in the memory manager:
-// - Handbook: core facts (8 slots, 2048-byte budget, last accepted delivery per item).
+// - Handbook: core facts (slots and byte budget from the server, last accepted delivery per item).
 // - Privacy: whether a Bot's experience from other projects enters this project.
 (function () {
   "use strict";
@@ -14,7 +14,7 @@
     mount(parent) {
       const en = this.o.english();
       this.root = node("section", "memory-handbook"); this.root.setAttribute("aria-label", pick(en, "项目手册", "Project handbook"));
-      this.root.append(node("h4", "", pick(en, "项目手册", "Project handbook")), node("p", "knowledge-hint", pick(en, "每次对话都会提供给本项目所有 Bot。只放你确认过的硬约定，例如构建命令、代码目录；最多 8 条。", "Provided to every Bot of this project in every conversation. Keep only conventions you have confirmed, such as build commands or source folders; up to 8 items.")));
+      this.root.append(node("h4", "", pick(en, "项目手册", "Project handbook")), node("p", "knowledge-hint", pick(en, "每次对话都会提供给本项目所有 Bot。只放你确认过的硬约定，例如构建命令、代码目录；格位和字节预算见下方。", "Provided to every Bot of this project in every conversation. Keep only conventions you have confirmed, such as build commands or source folders; slots and byte budget are shown below.")));
       this.body = node("div", "memory-handbook-body"); this.status = node("p", "knowledge-feedback"); this.status.setAttribute("role", "status");
       this.root.append(this.body, this.status); parent.appendChild(this.root); return this.root;
     }
@@ -53,9 +53,13 @@
         const item = items[i], slot = node("li", item ? "memory-slot" : "memory-slot is-empty");
         if (!item) { slot.textContent = pick(en, "空位", "Empty slot"); list.appendChild(slot); continue; }
         slot.classList.toggle("is-overflow", item.delivery === "overflow");
-        const delivery = L()?.delivery(item.delivery, en, item.reason) || item.delivery;
+        const delivery = L()?.delivery(item.delivery, en, item.reason, { budget, max }) || item.delivery;
         const previous = item.delivery === "pending" && Number.isInteger(item.provided_revision) && item.provided_revision > 0 ? pick(en, `（上次提供 r${item.provided_revision}）`, ` (last provided r${item.provided_revision})`) : "";
-        slot.append(node("strong", "", String(item.title || "")), node("span", `memory-delivery is-${item.delivery}`, `${delivery}${previous}`));
+        slot.appendChild(node("strong", "", String(item.title || "")));
+        // The server's effective conclusion; an automatic excerpt is marked as such.
+        const summary = L()?.effectiveSummary?.(item);
+        if (summary) { const line = node("p", `memory-slot-summary${summary.auto ? " is-auto" : ""}`, summary.text); if (summary.auto) line.appendChild(node("span", "memory-summary-source", L().text("autoSummary", en))); slot.appendChild(line); }
+        slot.appendChild(node("span", `memory-delivery is-${item.delivery}`, `${delivery}${previous}`));
         const remove = button("text-btn", pick(en, "移出手册", "Remove from handbook"));
         remove.disabled = this.busy;
         remove.addEventListener("click", () => this.unpin(item));
@@ -97,7 +101,7 @@
       return {
         off: [pick(en, "关闭", "Off"), pick(en, "不带入其他项目的经验：自动提供和 Bot 主动检索都拿不到。需要严格隔离时选这个。", "No experience from other projects: neither provided automatically nor readable by a Bot's own search. Choose this for strict isolation.")],
         ref_only: [pick(en, "仅提示存在", "Existence hint only"), pick(en, "自动只告诉 Bot『有相关经验』，不带内容。但 Bot 主动检索时仍能读取它自己在其他项目的经验原文——这只限制自动注入，不是严格隔离。", "Bots are only told that related experience exists, without content. A Bot can still read its own experience from other projects when it searches. This limits automatic injection only; it is not strict isolation.")],
-        summary: [pick(en, "允许摘要", "Allow summaries"), pick(en, "强相关时自动带入最多 120 字的摘要。", "When strongly related, a summary of up to 120 characters is provided automatically.")]
+        summary: [pick(en, "允许摘要", "Allow summaries"), pick(en, "强相关时自动带入它的一句话结论（最多 120 字）。随身要点里，带结论档只给结论、仅标题档只给标题。", "When strongly related, its one-line conclusion (up to 120 characters) is provided automatically. In core notes, the with-conclusion tier gives only the conclusion and the title-only tier only the title.")]
       }[mode];
     }
     mount(parent) {

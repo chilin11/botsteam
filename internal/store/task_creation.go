@@ -37,8 +37,10 @@ func (s *Store) CreateDispatchTasks(ctx context.Context, tasks []*core.Task, pay
 	return s.createTasks(ctx, tasks, payload, true)
 }
 
+const MaxTaskPlanBytes = 64 * 1024
+
 func validateTaskPlan(tasks []*core.Task, payload string) error {
-	if len(tasks) == 0 || len(tasks) > 9 || tasks[0] == nil || tasks[0].ParentID == "" || payload == "" || len(payload) > 64*1024 || !json.Valid([]byte(payload)) {
+	if len(tasks) == 0 || len(tasks) > 9 || tasks[0] == nil || tasks[0].ParentID == "" || payload == "" || len(payload) > MaxTaskPlanBytes || !json.Valid([]byte(payload)) {
 		return errors.New("bounded delegation plan required")
 	}
 	if len(tasks) == 9 && (tasks[8] == nil || tasks[8].Kind != core.TaskKindReview) {
@@ -52,6 +54,10 @@ func validateTaskPlan(tasks []*core.Task, payload string) error {
 	return nil
 }
 func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload string, dispatch bool) error {
+	return s.createTasksWithExecution(ctx, tasks, payload, dispatch, core.ExecutionRef{})
+}
+
+func (s *Store) createTasksWithExecution(ctx context.Context, tasks []*core.Task, payload string, dispatch bool, ref core.ExecutionRef) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -59,6 +65,16 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 		return err
 	}
 	defer tx.Rollback()
+	if err = insertTasksTx(ctx, tx, tasks, payload, dispatch, ref); err != nil {
+		return err
+	}
+	if payload == "" {
+		return tx.Commit()
+	}
+	return s.commitEvents(ctx, tx, tasks[0].ID, tasks[0].ParentID)
+}
+func insertTasksTx(ctx context.Context, tx *sql.Tx, tasks []*core.Task, payload string, dispatch bool, ref core.ExecutionRef) error {
+	var err error
 	if dispatch && tasks[0].ParentID != "" {
 		if err := checkDispatchOwner(ctx, tx, tasks[0].ParentID, tasks[0].ProjectID); err != nil {
 			return err
@@ -73,6 +89,12 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 		if err = insertPendingTask(ctx, tx, task, false); err != nil {
 			return err
 		}
+		if ref.BindingID != "" {
+			var actual core.ExecutionRef
+			if err = tx.QueryRowContext(ctx, `SELECT binding_id,generation,selection_revision,project_binding_revision FROM task_execution WHERE task_id=?`, task.ID).Scan(&actual.BindingID, &actual.Generation, &actual.SelectionRevision, &actual.ProjectBindingRevision); err != nil || actual != ref {
+				return ErrExecutionTask
+			}
+		}
 	}
 	if payload != "" {
 		now := time.Now().UTC()
@@ -85,7 +107,7 @@ func (s *Store) createTasks(ctx context.Context, tasks []*core.Task, payload str
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 var ErrModelNotConfigured = errors.New("configure and enable a model in Settings before starting this Bot")
@@ -189,8 +211,12 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	}
 	var project core.Project
 	project.ID = t.ProjectID
-	if err := tx.QueryRowContext(ctx, `SELECT root_path,mode,default_employee_id FROM projects WHERE id=?`, t.ProjectID).Scan(&project.RootPath, &project.Mode, &project.DefaultEmployeeID); err != nil {
+	var restoring bool
+	if err := tx.QueryRowContext(ctx, `SELECT root_path,mode,default_employee_id,EXISTS(SELECT 1 FROM restore_operations o WHERE o.project_id=projects.id AND o.state IN ('preparing','prepared','applying','needs_reconciliation')) FROM projects WHERE id=?`, t.ProjectID).Scan(&project.RootPath, &project.Mode, &project.DefaultEmployeeID, &restoring); err != nil {
 		return err
+	}
+	if restoring {
+		return errors.New("workspace restore in progress or requires reconciliation")
 	}
 	if core.IsDirectorylessProject(&project) && !directorylessTaskTx(ctx, tx, t, &project) {
 		return errors.New("directoryless chat requires its selected Bot in the direct channel and direct mode")
@@ -279,7 +305,7 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 	if t.ReadOnly {
 		readOnly = 1
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID, readOnly)
+	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.ID, t.ProjectID, t.ParentID, t.Title, t.Description, t.AssignedEmployeeID, t.Mode, t.Status, t.ResultSummary, t.ResultCommitSHA, t.CreatedAt, t.UpdatedAt, string(input), t.InputVersion, string(deps), t.Channel, t.Kind, t.ConversationID, readOnly, t.Persist)
 	if err != nil {
 		return err
 	}
@@ -287,6 +313,14 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 		return err
 	}
 	if err = freezeConversationModelTx(ctx, tx, t); err != nil {
+		return err
+	}
+	if t.PlanFirst {
+		if err = beginPlan(ctx, tx, t); err != nil {
+			return err
+		}
+	}
+	if err = freezeCurrentExecution(ctx, tx, t); err != nil {
 		return err
 	}
 	if t.Loop != nil {
@@ -324,7 +358,15 @@ func insertPendingTask(ctx context.Context, tx *sql.Tx, t *core.Task, scheduled 
 func (s *Store) TaskPlans(ctx context.Context, parentID string) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM events WHERE task_id=? AND type='team_plan' ORDER BY id`, parentID)
+	return taskPlans(ctx, s.db, parentID)
+}
+
+type rowsQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func taskPlans(ctx context.Context, q rowsQuerier, parentID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT payload FROM events WHERE task_id=? AND type='team_plan' ORDER BY id`, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -345,6 +387,9 @@ func (s *Store) TaskPlan(ctx context.Context, parentID, planID string) (string, 
 	if err != nil {
 		return "", err
 	}
+	return FindTaskPlan(plans, planID)
+}
+func FindTaskPlan(plans []string, planID string) (string, error) {
 	for _, raw := range plans {
 		var p struct {
 			ID string `json:"plan_id"`

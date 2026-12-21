@@ -57,6 +57,7 @@ type Config struct {
 	AgentDir        string
 	SystemPrompt    string // immutable per-client snapshot; no task/project/run metadata
 	ExtensionPath   string
+	PlanningReady   <-chan struct{} `json:"-"`
 	ProviderID      string
 	ModelID         string
 	ThinkingLevel   string

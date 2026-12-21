@@ -16,6 +16,17 @@ public class TaskCommandsTest {
         return new TaskCommands.TaskScope(project, conversation, "", mode, loop);
     }
 
+    @Test public void persistentCommandIsScopedToOneTask() {
+        for (String prefix : List.of("/persist ", "/persistent ", "/goal\n")) {
+            Map<String,Object> body = TaskCommands.create("p", "c", "bot", false, true, prefix + "verify changes").payload;
+            assertEquals(true, body.get("persist"));
+            assertEquals("verify changes", body.get("title"));
+            assertEquals("verify changes", body.get("description"));
+        }
+        assertNull(TaskCommands.persistentGoal("/goals example"));
+        assertFalse(TaskCommands.create("p", "c", "bot", false, true, "ordinary").payload.containsKey("persist"));
+    }
+
     @Test public void activeAcpQueuesOnlyToSameTargetAndWaitingTeamCanSteer() {
         assertEquals(TaskCommands.Followup.QUEUE, TaskCommands.followup(true, false, true, true, true));
         assertEquals(TaskCommands.Followup.KEEP_DRAFT, TaskCommands.followup(true, false, true, false, true));

@@ -12,12 +12,16 @@ import (
 	"sync"
 	"time"
 
+	"botsteam/internal/permissions"
+	"botsteam/internal/runlog"
 	"botsteam/internal/search"
 )
 
 // helperServer is tools-only: the agent, its model requests and Provider
 // credentials stay in the local App. It never launches a remote Pi.
 type helperServer struct {
+	waits         chan struct{}
+	logs          *runlog.Manager
 	mu            sync.Mutex
 	path, private string
 	instance      string
@@ -72,7 +76,7 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 	if first.Kind != "hello" || first.Reply || first.Epoch == 0 || body.Nonce != opts.Nonce {
 		return errors.New("helper hello nonce mismatch")
 	}
-	h := hello{Nonce: opts.Nonce, OS: runtime.GOOS, Arch: runtime.GOARCH, NativePath: canonical, UserID: fmt.Sprint(os.Geteuid()), Protocol: ProtocolMajor}
+	h := hello{Capabilities: []string{runFile, readLines, shellWait, shellLog}, Nonce: opts.Nonce, OS: runtime.GOOS, Arch: runtime.GOARCH, NativePath: canonical, UserID: fmt.Sprint(os.Geteuid()), Protocol: ProtocolMajor}
 	raw, _ := marshal(h)
 	if e = writeFrame(opts.Stdout, frame{V: ProtocolMajor, Epoch: first.Epoch, ID: first.ID, Kind: "hello", Reply: true, Body: raw}); e != nil {
 		return e
@@ -113,6 +117,12 @@ cleanup:
 		_, e := r.stop(stop)
 		done()
 		result = errors.Join(result, e)
+	}
+	s.mu.Lock()
+	logs := s.logs
+	s.mu.Unlock()
+	if logs != nil {
+		result = errors.Join(result, logs.Close())
 	}
 	// Preview services are user-started, not task Runs: stop them with the
 	// connection. Their outcome does not gate task cleanup receipts.
@@ -200,7 +210,9 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			return nil, ErrOffline
 		}
 		return nil, r.shellSecret(req)
-	case "shell_start", "shell_poll", "shell_cancel", "tools_stop":
+	case shellLog:
+		return s.handleShellLog(ctx, f)
+	case "shell_start", "shell_poll", shellWait, "shell_cancel", "tools_stop":
 		var req ShellRequest
 		if err := decodeToolRequest(f.Body, &req); err != nil {
 			return nil, err
@@ -220,6 +232,19 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		if f.Kind == "shell_start" {
 			return nil, r.startShell(req)
+		}
+		if f.Kind == shellWait {
+			select {
+			case s.waits <- struct{}{}:
+				defer func() { <-s.waits }()
+			default:
+				return marshal(ShellResult{Busy: true})
+			}
+			out, err := r.waitShell(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return marshal(out)
 		}
 		if f.Kind == "shell_poll" {
 			out, err := r.shellResult(req.CallID)
@@ -294,10 +319,21 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		}
 		s.mu.Unlock()
 		return marshal(w.Ref())
-	case "list", "read", "read_chunk", "write_chunk", "apply", "diff", "rules", "git_head", grepNoFollow, findNoFollow, grepCredentialSafe, findCredentialSafe, listCredentialSafe, "credential_check_v1":
+	case runFile, readLines, "list", "read", "read_chunk", "write_chunk", "apply", "diff", "rules", "git_head", grepNoFollow, findNoFollow, grepCredentialSafe, findCredentialSafe, listCredentialSafe, "credential_check_v1":
 		var req fileRequest
-		if e := decode(f.Body, &req); e != nil {
+		if f.Kind == readLines {
+			req.Offset, req.Limit = 1, 2000
+		}
+		modern := f.Kind == runFile || f.Kind == readLines
+		decodeFile := decode
+		if modern {
+			decodeFile = decodeToolRequest
+		}
+		if e := decodeFile(f.Body, &req); e != nil {
 			return nil, e
+		}
+		if modern && (f.Run == "" || req.RunNonce == "") {
+			return nil, ErrOffline
 		}
 		if f.Run != "" {
 			s.mu.Lock()
@@ -311,20 +347,60 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 			if run.closed || run.ctx.Err() != nil || run.request.Workspace.RootIdentity != req.Workspace.RootIdentity || run.request.Workspace.CanonicalRoot != req.Workspace.CanonicalRoot {
 				return nil, ErrOffline
 			}
+			if modern {
+				if run.request.RunNonce != req.RunNonce || run.request.Workspace != req.Workspace || f.Epoch != s.epoch {
+					return nil, ErrOffline
+				}
+				if err := run.verifyRoot(); err != nil {
+					return nil, err
+				}
+				if f.Kind == runFile {
+					switch req.Operation {
+					case "read", "apply", "diff", "rules", "credential_check_v1", listCredentialSafe, grepCredentialSafe, findCredentialSafe, "read_chunk":
+						f.Kind = req.Operation
+					default:
+						return nil, ErrUnsupported
+					}
+				}
+			}
 			// Stop waits for all admitted file operations before writing its proof.
 		}
 		w, e := s.workspace(req.Workspace)
 		if e != nil {
 			return nil, e
 		}
+		if modern && f.Kind != "credential_check_v1" && permissions.ClassifyPath(req.Path) == permissions.PathApprovalOnce && req.Target == "" {
+			return nil, ErrPermission
+		}
+		if modern && req.Target != "" {
+			stamp, err := w.targetStamp(req.Path, true)
+			if err != nil || stamp != req.Target {
+				return nil, ErrConflict
+			}
+		}
 		var result any
 		switch f.Kind {
+		case readLines:
+			if !validRange(req.Offset, req.Limit) {
+				return nil, errLineRange
+			}
+			var file FileSnapshot
+			file, e = w.Read(ctx, req.Path)
+			if e == nil {
+				result = sliceLines(file, int(req.Offset), req.Limit)
+			}
 		case "list":
 			result, e = w.List(ctx, req.Path)
 		case listCredentialSafe:
 			result, e = w.list(ctx, req.Path, true)
 		case "credential_check_v1":
-			result, e = struct{}{}, w.CheckCredentialPath(ctx, req.Path, req.Expected == "create")
+			if modern {
+				var stamp string
+				stamp, e = w.targetStamp(req.Path, req.Expected == "create")
+				result = stamp
+			} else {
+				result, e = struct{}{}, w.CheckCredentialPath(ctx, req.Path, req.Expected == "create")
+			}
 		case "read":
 			result, e = w.Read(ctx, req.Path)
 		case "read_chunk":

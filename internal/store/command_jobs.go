@@ -267,7 +267,7 @@ RETURNING `+commandJobFields, taskID, jobID, revision))
 	if _, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,type,payload,created_at) VALUES(?,?,'command_job_cleanup_acknowledged',?,?)`, job.TaskID, job.RunID, string(payload), now); err != nil {
 		return CommandJob{}, err
 	}
-	return job, tx.Commit()
+	return job, s.commitEvents(ctx, tx, job.TaskID)
 }
 
 const commandJobNeedsCleanupAck = `j.state='unknown' AND NOT EXISTS(SELECT 1 FROM command_job_cleanup_acks WHERE job_id=j.id)`
@@ -306,4 +306,20 @@ func (s *Store) HasActiveCommandJobs(ctx context.Context, projectID string) (boo
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM command_jobs j WHERE j.project_id=? AND
 (j.state IN ('foreground','background') OR (`+commandJobNeedsCleanupAck+`)))`, projectID).Scan(&live)
 	return live, err
+}
+
+// CommandLogActive rechecks a transient log's durable origin without loading
+// the command tail, input prompt, or any log reference into SQLite.
+func (s *Store) CommandLogActive(ctx context.Context, jobID, taskID, runID, projectID, employeeID, conversationID string, revision int64) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM command_jobs j JOIN tasks t ON t.id=j.task_id JOIN runs r ON r.id=j.run_id AND r.task_id=t.id
+ WHERE j.id=? AND j.task_id=? AND j.run_id=? AND j.project_id=? AND j.employee_id=? AND t.conversation_id=? AND j.binding_revision=?
+ AND t.project_id=j.project_id AND r.employee_id=j.employee_id AND t.assigned_employee_id=j.employee_id
+ AND t.status='running' AND r.status IN ('starting','running') AND r.finished_at IS NULL
+ AND j.origin_revoked=0 AND j.tool_call_id<>'' AND j.ended_at IS NOT NULL AND j.state IN ('exited','failed','stopped')
+ AND j.binding_revision=COALESCE((SELECT binding_revision FROM project_permissions WHERE project_id=j.project_id),0)
+ AND r.id=(SELECT id FROM runs WHERE task_id=t.id ORDER BY started_at DESC,id DESC LIMIT 1)
+ AND NOT EXISTS (SELECT 1 FROM task_controls c WHERE c.task_id=t.id AND c.user_interrupted=1))`, jobID, taskID, runID, projectID, employeeID, conversationID, revision).Scan(&ok)
+	return ok, err
 }

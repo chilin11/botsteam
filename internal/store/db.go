@@ -18,8 +18,9 @@ import (
 
 // Store encapsulates SQLite database operations for botsteam.
 type Store struct {
-	db *sql.DB
-	mu sync.RWMutex
+	db   *sql.DB
+	mu   sync.RWMutex
+	wake eventWake
 }
 
 // Open initializes SQLite, runs migrations, and seeds default records if empty.
@@ -219,7 +220,7 @@ func (s *Store) migrate() error {
 		return err
 	}
 	ctx := context.Background()
-	for _, migrate := range []func(context.Context) error{s.MigrateProjectRelink, s.MigrateCommandJobs} {
+	for _, migrate := range []func(context.Context) error{s.MigrateProjectRelink, s.MigrateCommandJobs, s.migrateRestore, s.migrateExecutionBindings, s.migratePlans} {
 		if err := migrate(ctx); err != nil {
 			return err
 		}
@@ -331,7 +332,7 @@ func (s *Store) seedDefaults() error {
 			ProjectID:    "proj_botsteam",
 			Scope:        core.ScopeEmployee,
 			Kind:         "role_guideline",
-			Title:        "敏捷前端开发核心知识库",
+			Title:        "前端开发核心知识库",
 			Content:      "严格基于后端HandoffContract中的APISpec进行数据绑定；保持黑曜石深色现代科技感，错误与加载状态具备显式UI反馈；避免硬编码虚假字段。",
 			Verification: core.VerificationValidated,
 			CreatedAt:    now,
@@ -364,7 +365,7 @@ func (s *Store) seedDefaults() error {
 
 // --- Employee Operations ---
 
-const employeeColumns = `id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled, dispatch_focus, service_tier, fallback_provider_id, fallback_model_id, fallback_fast_mode`
+const employeeColumns = `id, name, role, avatar, task_level, provider_id, model_id, thinking_level, instructions, auto_compact, compact_threshold, created_at, updated_at, tool_capabilities, disabled, dispatch_focus, service_tier, fallback_provider_id, fallback_model_id, fallback_thinking_level, fallback_fast_mode`
 
 var ErrInvalidDispatchFocus = fmt.Errorf("dispatch_focus must be a valid UTF-8 string of at most %d bytes", core.MaxDispatchFocusBytes)
 
@@ -408,7 +409,7 @@ func (s *Store) ListEmployees(ctx context.Context) ([]core.Employee, error) {
 func scanEmployee(row scanner) (*core.Employee, error) {
 	var emp core.Employee
 	var caps, serviceTier string
-	if err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled, &emp.DispatchFocus, &serviceTier, &emp.FallbackProviderID, &emp.FallbackModelID, &emp.FallbackFastMode); err != nil {
+	if err := row.Scan(&emp.ID, &emp.Name, &emp.Role, &emp.Avatar, &emp.TaskLevel, &emp.ProviderID, &emp.ModelID, &emp.ThinkingLevel, &emp.Instructions, &emp.AutoCompact, &emp.CompactThreshold, &emp.CreatedAt, &emp.UpdatedAt, &caps, &emp.Disabled, &emp.DispatchFocus, &serviceTier, &emp.FallbackProviderID, &emp.FallbackModelID, &emp.FallbackThinkingLevel, &emp.FallbackFastMode); err != nil {
 		return nil, err
 	}
 	emp.FastMode = serviceTier == "fast"
@@ -462,7 +463,7 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO employees (`+employeeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			role = excluded.role,
@@ -480,9 +481,10 @@ func (s *Store) UpsertEmployee(ctx context.Context, emp *core.Employee) error {
 			service_tier = excluded.service_tier,
 			fallback_provider_id = excluded.fallback_provider_id,
 			fallback_model_id = excluded.fallback_model_id,
+			fallback_thinking_level = excluded.fallback_thinking_level,
 			fallback_fast_mode = excluded.fallback_fast_mode,
 			updated_at = excluded.updated_at
-	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.Disabled, emp.DispatchFocus, serviceTier, emp.FallbackProviderID, emp.FallbackModelID, emp.FallbackFastMode)
+	`, emp.ID, emp.Name, emp.Role, emp.Avatar, emp.TaskLevel, emp.ProviderID, emp.ModelID, emp.ThinkingLevel, emp.Instructions, emp.AutoCompact, emp.CompactThreshold, emp.CreatedAt, emp.UpdatedAt, string(caps), emp.Disabled, emp.DispatchFocus, serviceTier, emp.FallbackProviderID, emp.FallbackModelID, emp.FallbackThinkingLevel, emp.FallbackFastMode)
 	if err != nil {
 		return err
 	}
@@ -521,7 +523,7 @@ func (s *Store) UpdateDefaultBotProviders(ctx context.Context, providerID, model
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE employees SET provider_id = ?, model_id = ? WHERE provider_id = 'default'
+		UPDATE employees SET provider_id = ?, model_id = ?, thinking_level = '' WHERE provider_id = 'default'
 	`, providerID, modelID)
 	return err
 }
@@ -663,11 +665,17 @@ func (s *Store) CreateRun(ctx context.Context, run *core.Run) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return insertRun(ctx, s.db, run)
+}
+
+func insertRun(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, run *core.Run) error {
 	if run.StartedAt.IsZero() {
 		run.StartedAt = time.Now().UTC()
 	}
 
-	_, err := s.db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO runs (id, task_id, employee_id, model_id, thinking_level, effective_model, effective_thinking, status, input_prompt, error_message, exit_code, started_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, run.ID, run.TaskID, run.EmployeeID, run.ModelID, run.ThinkingLevel, run.EffectiveModel, run.EffectiveThinking, run.Status, run.InputPrompt, run.ErrorMessage, run.ExitCode, run.StartedAt)
@@ -722,22 +730,52 @@ func (s *Store) GetLatestRunByTask(ctx context.Context, taskID string) (*core.Ru
 
 // --- Event Operations ---
 
-func (s *Store) RecordEvent(ctx context.Context, taskID, runID, eventType, payload string) (*core.Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+const insertEventSQL = `INSERT INTO events (task_id, run_id, type, payload, created_at) VALUES (?, ?, ?, ?, ?)`
 
-	now := time.Now().UTC()
-	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO events (task_id, run_id, type, payload, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, taskID, runID, eventType, payload, now)
+func (s *Store) RecordEvent(ctx context.Context, taskID, runID, eventType, payload string) (*core.Event, error) {
+	return s.recordEvent(ctx, taskID, runID, eventType, payload, time.Time{})
+}
+
+// Acquire before the database operation, measure through commit/rollback,
+// then release before recording the sample or notifying SSE subscribers.
+func (s *Store) beginEventWrite(ctx context.Context, rows int) func(string, error) {
+	started := time.Now()
+	s.mu.Lock()
+	acquired := time.Now()
+	return func(project string, err error) {
+		transaction := time.Since(acquired)
+		s.mu.Unlock()
+		ObserveEventWrite(ctx, acquired.Sub(started), transaction, rows, err != nil)
+		if err == nil && project != "" {
+			s.wake.notify(project)
+		}
+	}
+}
+
+func (s *Store) recordEvent(ctx context.Context, taskID, runID, eventType, payload string, at time.Time) (event *core.Event, err error) {
+	var committedProject string
+	finish := s.beginEventWrite(ctx, 1)
+	defer func() { finish(committedProject, err) }()
+	project, err := eventProject(ctx, s.db, taskID)
 	if err != nil {
 		return nil, err
+	}
+	now := at.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx, insertEventSQL, taskID, runID, eventType, payload, now)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, errors.Join(errors.New("event not inserted"), err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
 		return nil, err
 	}
+	committedProject = project
 	return &core.Event{
 		ID:        id,
 		TaskID:    taskID,

@@ -13,7 +13,7 @@ func TestReviewOnlyClosedCatalog(t *testing.T) {
 	if err != nil || !r.ReadOnly || !r.ReviewOnly || len(r.MCPServers) != 0 {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"read", "ls", "find", "grep", "task_result", "task_history", "memory_search", "skill_list", "skill_read"} {
+	for _, name := range []string{"read", "ls", "find", "grep", "task_result", "task_history", "memory_list", "memory_search", "skill_list", "skill_read"} {
 		if !r.AllowsTool(name) {
 			t.Fatal(name)
 		}

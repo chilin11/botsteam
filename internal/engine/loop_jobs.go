@@ -16,6 +16,7 @@ import (
 // Loop plans own a conversation; each fire is an ordinary, separately settled
 // task. Waiting never holds a Pi process, execution slot or workspace lane.
 type CreateLoopJobRequest struct {
+	PlanFirst          bool   `json:"plan_first,omitempty"`
 	RequestID          string `json:"request_id"`
 	ProjectID          string `json:"project_id"`
 	Title              string `json:"title"`
@@ -49,6 +50,9 @@ func loopJobGoal(goal string, workflow *core.Workflow) string {
 }
 
 func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*core.LoopJob, error) {
+	if req.PlanFirst {
+		return nil, errPlanMode
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -362,7 +366,7 @@ func (e *Engine) DispatchLoops(ctx context.Context, now time.Time) error {
 			}
 		}
 		task := &core.Task{ID: core.NewID("task")}
-		if err = e.store.StartLoopIteration(ctx, job, task, now); err != nil {
+		if err = e.store.StartLoopIteration(store.WithExecutionAdmission(ctx, nil, !e.ManagedExecutionAvailable()), job, task, now); err != nil {
 			if admission != nil {
 				e.dropLoopAdmissionLocked(admission)
 			}

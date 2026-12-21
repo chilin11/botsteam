@@ -47,6 +47,7 @@ func (e *Engine) InterruptTask(ctx context.Context, id string, req InterruptRequ
 			return nil, err
 		}
 	}
+	e.notifyTaskLocked(id, task.ParentID)
 	j := e.jobs[id]
 	if j != nil {
 		j.cancel()
@@ -55,6 +56,10 @@ func (e *Engine) InterruptTask(ctx context.Context, id string, req InterruptRequ
 	if j == nil {
 		h := BuildHandoff(id, task.AssignedEmployeeID, "", "Stopped by user before execution", "", nil, "", "No verified final result", 1)
 		err = e.store.FinalizeTask(ctx, id, "", core.TaskCancelled, core.RunAborted, h.Summary, "user_interrupted", h)
+		e.mu.Lock()
+		e.notifyTaskLocked(id, task.ParentID)
+		e.signalLocked()
+		e.mu.Unlock()
 	} else {
 		select {
 		case <-ctx.Done():
@@ -129,6 +134,9 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 	if err != nil || source == nil {
 		return nil, errors.New("task not found")
 	}
+	if drafts, err := e.store.Drafts(ctx, id); err != nil || len(drafts) > 0 && drafts[0].State != "approved" {
+		return nil, errors.New("plan_first_resubmit_required")
+	}
 	if source.Loop != nil && source.Loop.JobID != "" {
 		return nil, errors.New("resume this plan from Loop tasks; individual scheduled iterations cannot be retried")
 	}
@@ -177,7 +185,7 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 		mode = core.ModeLeader
 	}
 	title := strings.TrimPrefix(source.Title, "Continue: ")
-	next := &core.Task{ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, ConversationID: source.ConversationID, ReadOnly: source.ReadOnly, Status: core.TaskPending}
+	next := &core.Task{Persist: source.Persist, ID: core.NewID("task"), ProjectID: source.ProjectID, AssignedEmployeeID: member, Title: "Continue: " + store.BoundText(title, 400), Description: description, Mode: mode, Channel: source.Channel, ConversationID: source.ConversationID, ReadOnly: source.ReadOnly, Status: core.TaskPending}
 	parentCtx := context.Background()
 	if leader != nil {
 		// The Leader is still waiting for members: run the continuation as its
@@ -207,11 +215,16 @@ func (e *Engine) RetryTask(ctx context.Context, id string, req RetryRequest) (*c
 			}
 		}
 	}
-	if err = e.store.RetryTask(ctx, id, req.Revision, next); err != nil {
+	if err = e.store.RetryTask(store.WithExecutionAdmission(ctx, nil, !e.ManagedExecutionAvailable()), id, req.Revision, next); err != nil {
 		return nil, fmt.Errorf("continue task: %w", err)
 	}
+	e.notifyTaskLocked(id, source.ParentID)
 	j := e.newJobLocked(parentCtx, next)
 	j.admitted = emp
+	if leader != nil && leader.approved && !emp.IsACPEmployee() {
+		j.timings = &phaseClock{}
+		j.barrier = leader.barrier
+	}
 	go e.run(j)
 	return next, nil
 }
@@ -257,16 +270,19 @@ func (e *Engine) continuationLeaderLocked(ctx context.Context, source *core.Task
 // Terminal persistence can precede final job removal. Takeover must wait for
 // Pi teardown, event draining and all file leases to settle.
 func (e *Engine) childrenSettledLocked(ctx context.Context, parentID string) (bool, error) {
-	children, err := e.store.ListSubtasks(ctx, parentID)
+	children, err := e.store.ChildStates(ctx, parentID)
 	if err != nil {
 		return false, err
 	}
+	return e.childrenRemovedLocked(children), nil
+}
+func (e *Engine) childrenRemovedLocked(children []store.ChildState) bool {
 	for _, child := range children {
 		if !store.Terminal(child.Status) || e.jobs[child.ID] != nil {
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 
 const continuationMarker = "\n\nExplicit user continuation of "

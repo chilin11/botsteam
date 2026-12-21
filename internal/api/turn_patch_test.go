@@ -94,6 +94,16 @@ func TestTurnPatchRealWritesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	both := get("turn", project, p, auth, 200)
+	review := httptest.NewRecorder()
+	srv.ServeHTTP(review, request("GET", "/api/tasks/turn/review/file?project_id="+project+"&path="+p, nil))
+	var detail struct {
+		Baseline   string            `json:"baseline"`
+		Drifted    *bool             `json:"drifted"`
+		Operations []json.RawMessage `json:"operations"`
+	}
+	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &detail) != nil || detail.Baseline != "write_patch" || detail.Drifted != nil || len(detail.Operations) != 2 || !strings.Contains(string(detail.Operations[1]), "retained-b") {
+		t.Fatalf("turn review did not preserve independent write receipts: %s", review.Body.String())
+	}
 	for _, s := range []string{"retained-a", "retained-b", "base-two", `"task_id":"first"`, `"task_id":"second"`, `"tool":"edit"`} {
 		if !strings.Contains(both, s) {
 			t.Fatal("missing", s, both)

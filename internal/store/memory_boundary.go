@@ -26,6 +26,8 @@ type BoundarySource struct {
 	PackedBytes int       `json:"packed_bytes"`
 }
 type CoreItem struct {
+	core.MemorySummaryView
+	Summary          string `json:"summary"`
 	ID               string `json:"id"`
 	Revision         int    `json:"revision"`
 	Title            string `json:"title"`
@@ -59,15 +61,19 @@ func (s *Store) ProjectCoreStatus(ctx context.Context, project, task string) (Me
 		source.Round, source.PackedBytes = receipt.Round, receipt.PackedBytes
 		out.LastBoundary = &source
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,revision,title FROM memories WHERE project_id=? AND scope='project' AND verification='validated' AND kind=? ORDER BY created_at,id`, project, CoreMemoryKind)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+memoryColumns+` FROM memories WHERE project_id=? AND scope='project' AND verification='validated' AND kind=? ORDER BY created_at,id`, project, CoreMemoryKind)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		item := CoreItem{Delivery: "unknown"}
-		if err := rows.Scan(&item.ID, &item.Revision, &item.Title); err != nil {
+		m, err := scanMemory(rows)
+		if err != nil {
 			return out, err
+		}
+		item := CoreItem{ID: m.ID, Revision: m.Revision, Title: m.Title, Delivery: "unknown", MemorySummaryView: labelSummaryView(*m)}
+		if item.SummarySource == "authored" {
+			item.Summary = m.Summary
 		}
 		if out.ActiveCount >= MaxCoreMemories {
 			item.Delivery, item.Reason = "overflow", "slot_limit"

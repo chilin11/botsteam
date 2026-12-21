@@ -17,7 +17,7 @@ func isACPCoordinator(t *core.Task, p *core.Project, emp *core.Employee, runID s
 	if runID == "" || t == nil || p == nil || !emp.IsACPEmployee() {
 		return false
 	}
-	return emp.Role == "leader" && t.Mode == core.ModeLeader && t.ParentID == "" && t.Kind == "" && t.Loop == nil &&
+	return emp.Role == "leader" && t.Mode == core.ModeLeader && !t.ReadOnly && t.ParentID == "" && t.Kind == "" && t.Loop == nil &&
 		t.ID != "" && emp.ID != "" && t.AssignedEmployeeID == emp.ID && p.LeaderEmployeeID == emp.ID && t.ProjectID == p.ID &&
 		core.AllowsToolCapability(emp.ToolCapabilities, "planning")
 }
@@ -43,13 +43,9 @@ func (b *coordinatorBinding) call(ctx context.Context, name string, args json.Ra
 	if b.delegated || ctx.Err() != nil || (b.ready != nil && !b.ready()) || !sshmcp.CoordinatorTool(name) || !b.run.AllowsTool(name) || !b.engine.ACPCoordinatorRunActive(b.run.TaskID, b.run.RunID) {
 		return nil, errors.New("inactive or unauthorized coordinator call")
 	}
-	if name == "memory_search" { // Same host-set paging capability as control.ts.
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(args, &fields); err != nil || fields == nil {
-			return nil, errors.New("invalid memory search")
-		}
-		fields["allow_deferred"] = json.RawMessage("true")
-		args, _ = json.Marshal(fields)
+	args, err := acpKnowledgeArgs(name, args, false)
+	if err != nil {
+		return nil, err
 	}
 	value, err := b.engine.RuntimeTool(engine.WithRuntimeRun(ctx, b.run.RunID), b.run.TaskID, name, args)
 	// Seal BEFORE sending the response, across all clients/IDs and all three
@@ -58,6 +54,27 @@ func (b *coordinatorBinding) call(ctx context.Context, name string, args json.Ra
 		b.delegated = true
 	}
 	return value, err
+}
+
+// The catalog has already rejected model-supplied identity and capability
+// fields. L1 has no host options; only L2/L3 gets Pi's paging capability.
+func acpKnowledgeArgs(name string, raw json.RawMessage, member bool) (json.RawMessage, error) {
+	var option string
+	switch {
+	case name == "memory_search":
+		option = "allow_deferred"
+	case member && name == sshmcp.DeliveryTool:
+		// Members may never request the broader coordinator view.
+		option = "reply_only"
+	default:
+		return raw, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, errors.New("invalid BotsTeam tool arguments")
+	}
+	fields[option] = json.RawMessage("true")
+	return json.Marshal(fields)
 }
 
 func (s *Server) prepareCoordinator(ctx context.Context, t *core.Task, p *core.Project, emp *core.Employee, runID string, ready func() bool) (engine.RunSetup, error) {

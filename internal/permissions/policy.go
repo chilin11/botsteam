@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"time"
 )
 
 // Policy is an explicit user grant tied to one project AND its workspace root.
@@ -185,13 +184,12 @@ func (b *Broker) SetPolicyAt(p Policy, expected *int64) error {
 	}
 	// Applying a grant also releases matching currently pending requests.
 	for _, e := range b.requests {
-		if e.request.Status != "pending" || e.request.AllowedScopes[0] != "" || !time.Now().Before(e.request.ExpiresAt) {
+		if e.request.ProjectID != p.ProjectID || e.request.AllowedScopes[0] != "" || !e.availableLocked() {
 			continue
 		}
 		for _, run := range b.runs {
-			if run.RunID == e.request.RunID && b.activeLocked(run) && b.grantedLocked(run, e.request.Capability) {
-				e.request.Status = "allowed"
-				e.decision <- true
+			if run.RunID == e.request.RunID && run.ProjectID == p.ProjectID && run.BindingRevision == e.request.BindingRevision && b.activeLocked(run) && b.grantedLocked(run, e.request.Capability) && e.availableLocked() {
+				e.finishLocked("allowed")
 				break
 			}
 		}
@@ -222,27 +220,27 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 	}
 	var live *Run
 	for _, run := range b.runs {
-		if run.RunID == e.request.RunID && b.activeLocked(run) {
+		if run.RunID == e.request.RunID && run.ProjectID == e.request.ProjectID && b.activeLocked(run) {
 			copy := run
 			live = &copy
 			break
 		}
 	}
-	if live == nil || live.BindingRevision != e.request.BindingRevision || !time.Now().Before(e.request.ExpiresAt) {
+	if live == nil || live.BindingRevision != e.request.BindingRevision || !e.availableLocked() {
 		return ErrInactive
 	}
 	if scope == "run" {
 		cap := e.request.Capability
-		if !allow || (cap != "computer_observe" && cap != "computer_control") {
-			return errors.New("run consent is only available for desktop observation or control")
+		if !allow || !e.request.allowsRun() {
+			return errors.New("run consent unavailable for this request")
 		}
-		if b.desktopGrants == nil {
-			b.desktopGrants = make(map[string]map[string]bool)
+		if b.runGrants == nil {
+			b.runGrants = make(map[string]map[string]bool)
 		}
-		if b.desktopGrants[live.RunID] == nil {
-			b.desktopGrants[live.RunID] = make(map[string]bool)
+		if b.runGrants[live.RunID] == nil {
+			b.runGrants[live.RunID] = make(map[string]bool)
 		}
-		b.desktopGrants[live.RunID][cap] = true
+		b.runGrants[live.RunID][cap] = true
 	}
 	if scope == "project" {
 		p := b.effectivePolicyLocked(live.ProjectID, live.Root)
@@ -255,10 +253,9 @@ func (b *Broker) ResolveScope(id string, allow bool, scope string) error {
 		}
 	}
 	if allow {
-		e.request.Status = "allowed"
+		e.finishLocked("allowed")
 	} else {
-		e.request.Status = "denied"
+		e.finishLocked("denied")
 	}
-	e.decision <- allow
 	return nil
 }

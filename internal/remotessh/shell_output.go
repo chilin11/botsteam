@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"botsteam/internal/runlog"
 )
 
 const shellOutputLimit = 128 << 10
@@ -13,13 +15,41 @@ const shellHalf = shellOutputLimit / 2
 // Keep a prefix followed by a ring for the suffix. A large Write never
 // allocates in proportion to the input; small writes never shift a full tail.
 type shellOutput struct {
+	safe       *runlog.Capture
+	sudo       *runlog.SudoCapture
 	mu         sync.Mutex
 	head, tail []byte
 	next       int // oldest byte once the ring is full
 	total      int64
 }
 
+func (b *shellOutput) capture(sudo bool) {
+	if sudo {
+		b.sudo = &runlog.SudoCapture{}
+		return
+	}
+	b.safe = runlog.NewCapture(func(text string, _ int, _ bool) {
+		if text != "" {
+			b.retain([]byte(text))
+		}
+	})
+}
+func (b *shellOutput) safeLog(secrets []string) runlog.Log {
+	if b.sudo != nil {
+		return b.sudo.Finish(secrets, true)
+	}
+	return b.safe.Finish()
+}
 func (b *shellOutput) Write(p []byte) (int, error) {
+	if b.safe != nil {
+		return b.safe.Write(p)
+	}
+	if b.sudo != nil {
+		b.sudo.Write(p)
+	}
+	return b.retain(p)
+}
+func (b *shellOutput) retain(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(p)

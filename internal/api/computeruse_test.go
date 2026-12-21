@@ -22,9 +22,10 @@ import (
 
 // Fake desktop: records helper ops, never touches the real machine.
 type fakeDesktop struct {
-	mu  sync.Mutex
-	ops []string
-	pid int
+	mu      sync.Mutex
+	ops     []string
+	guarded []bool // whether each input carried the live-user guard
+	pid     int
 }
 
 func (d *fakeDesktop) run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -46,6 +47,8 @@ func (d *fakeDesktop) run(_ context.Context, name string, args ...string) ([]byt
 		return []byte(`{"error":"focus"}`), nil
 	}
 	d.ops = append(d.ops, payload["op"].(string))
+	_, guarded := payload["user_idle_ms"]
+	d.guarded = append(d.guarded, guarded)
 	return []byte(`{"ok":true}`), nil
 }
 
@@ -123,5 +126,8 @@ func TestComputerUseRequiresApprovalAndReturnsScreenshotImage(t *testing.T) {
 
 	if got := desktop.actions(); len(got) != 1 || got[0] != "click" {
 		t.Fatalf("desktop ops = %v", got)
+	}
+	if len(desktop.guarded) != 1 || !desktop.guarded[0] {
+		t.Fatal("input under a standing project grant must yield to live user input")
 	}
 }

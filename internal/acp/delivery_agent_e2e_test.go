@@ -49,7 +49,7 @@ func fixtureReadReviewDelivery(socket, prompt, receipt string) error {
 	}
 	list, err := call("tools/list", "", nil)
 	var catalog struct{ Tools []struct{ Name string } }
-	if err != nil || json.Unmarshal(list, &catalog) != nil || len(catalog.Tools) != 5 || catalog.Tools[0].Name != sshmcp.DeliveryTool {
+	if err != nil || json.Unmarshal(list, &catalog) != nil || len(catalog.Tools) != 6 || catalog.Tools[0].Name != sshmcp.DeliveryTool {
 		return fmt.Errorf("read-only endpoint must advertise only inspection tools: %v", err)
 	}
 	for _, denied := range []struct {
@@ -65,7 +65,7 @@ func fixtureReadReviewDelivery(socket, prompt, receipt string) error {
 	for _, allowed := range []struct {
 		name string
 		args obj
-	}{{"memory_search", obj{"query": "review checklist"}}, {"skill_list", obj{"query": "review"}}, {"task_history", obj{"query": "manifest"}}} {
+	}{{"memory_list", obj{"limit": 1}}, {"memory_search", obj{"query": "review checklist"}}, {"skill_list", obj{"query": "review"}}, {"task_history", obj{"query": "manifest"}}} {
 		res, err := call("tools/call", allowed.name, allowed.args)
 		if err != nil || bytes.Contains(res, []byte(`"isError":true`)) {
 			return fmt.Errorf("member tool %s failed: %v %s", allowed.name, err, res)

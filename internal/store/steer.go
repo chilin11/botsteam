@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"botsteam/internal/core"
@@ -13,6 +14,7 @@ import (
 // SteerMessage is a user instruction owned by exactly one root task.
 type SteerMessage struct {
 	ID, TaskID, Message, Status, RunID string
+	Recipient                          bool // set by ClaimSteer for a fanout copy, not the root
 }
 
 // SteerRecipient identifies a distinct child queue entry and its assigned task.
@@ -110,6 +112,15 @@ func steerStatusEventTx(ctx context.Context, tx *sql.Tx, taskID, runID, id, stat
 
 // QueueSteerFanout queues the root instruction and all recipient copies atomically.
 func (s *Store) QueueSteerFanout(ctx context.Context, rootSteerID, rootTaskID, rootRunID, message string, recipients []SteerRecipient) ([]core.Event, error) {
+	return s.queueFanout(ctx, rootSteerID, rootTaskID, rootRunID, message, recipients, "")
+}
+func (s *Store) QueueTargetedSteer(ctx context.Context, id, root, run, message string, target SteerRecipient, targetRun string) ([]core.Event, error) {
+	if targetRun == "" {
+		return nil, errors.New("target run required")
+	}
+	return s.queueFanout(ctx, id, root, run, message, []SteerRecipient{target}, targetRun)
+}
+func (s *Store) queueFanout(ctx context.Context, rootSteerID, rootTaskID, rootRunID, message string, recipients []SteerRecipient, targetRun string) ([]core.Event, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -162,22 +173,45 @@ func (s *Store) QueueSteerFanout(ctx context.Context, rootSteerID, rootTaskID, r
 			return nil, err
 		}
 	}
+	rootMessage := message
+	if targetRun != "" {
+		target := recipients[0]
+		var live bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks p ON p.id=t.parent_id AND p.project_id=t.project_id AND p.conversation_id=t.conversation_id JOIN runs r ON r.task_id=t.id AND r.employee_id=t.assigned_employee_id LEFT JOIN task_controls c ON c.task_id=t.id WHERE p.id=? AND t.id=? AND t.status='running' AND r.id=? AND r.status IN ('starting','running') AND r.finished_at IS NULL AND coalesce(c.user_interrupted,0)=0)`, rootTaskID, target.TaskID, targetRun).Scan(&live)
+		if err != nil {
+			return nil, err
+		}
+		if !live {
+			return nil, errors.New("target is not a running member of this turn")
+		}
+		rootMessage = "[Targeted user instruction for task " + target.TaskID + " only; coordinator copy, do not broadcast]\n" + message
+	}
 	now := time.Now().UTC()
-	insert := func(id, taskID string) error {
+	insert := func(id, taskID, message string) error {
 		_, e := tx.ExecContext(ctx, `INSERT INTO steer_messages(id,task_id,message,status,created_at,updated_at) VALUES(?,?,?,'queued',?,?)`, id, taskID, message, now, now)
 		return e
 	}
-	if err = insert(rootSteerID, rootTaskID); err != nil {
+	if err = insert(rootSteerID, rootTaskID, rootMessage); err != nil {
 		return nil, err
 	}
-	ev, err := steerEventTx(ctx, tx, rootTaskID, rootRunID, "steer_queued", rootSteerID, message)
+	payload := map[string]string{"id": rootSteerID, "message": message}
+	if targetRun != "" {
+		payload["target_task_id"] = recipients[0].TaskID
+		payload["target_run_id"] = targetRun
+	}
+	ev, err := insertSteerEventTx(ctx, tx, rootTaskID, rootRunID, "steer_queued", payload)
 	if err != nil {
 		return nil, err
 	}
 	events := []core.Event{*ev}
 	for _, r := range recipients {
-		if err = insert(r.ID, r.TaskID); err != nil {
+		if err = insert(r.ID, r.TaskID, message); err != nil {
 			return nil, err
+		}
+		if targetRun != "" {
+			if _, err = tx.ExecContext(ctx, `UPDATE steer_messages SET run_id=? WHERE id=?`, targetRun, r.ID); err != nil {
+				return nil, err
+			}
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO steer_recipients(root_steer_id,child_steer_id,task_id,employee_id) VALUES(?,?,?,?)`, rootSteerID, r.ID, r.TaskID, r.EmployeeID); err != nil {
 			return nil, err
@@ -195,7 +229,7 @@ func (s *Store) QueueSteerFanout(ctx context.Context, rootSteerID, rootTaskID, r
 		}
 		events = append(events, *ev)
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, rootTaskID); err != nil {
 		return nil, err
 	}
 	return events, nil
@@ -232,15 +266,27 @@ func (s *Store) QueueSteer(ctx context.Context, id, taskID, runID, message strin
 	if err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, ev.TaskID); err != nil {
 		return nil, err
 	}
 	return ev, nil
 }
 
+const queuedSteer = `task_id=? AND status='queued' AND (run_id='' OR run_id=?)`
+
+func (s *Store) HasQueuedSteer(ctx context.Context, taskID, runID string) (bool, error) {
+	var queued bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM steer_messages WHERE `+queuedSteer+`)`, taskID, runID).Scan(&queued)
+	return queued, err
+}
+
 // ClaimSteer marks one queued message as sent before the RPC. A lost response is
 // uncertain and must never be blindly retried within this process.
 func (s *Store) ClaimSteer(ctx context.Context, taskID, runID string) (*SteerMessage, error) {
+	const eligible = queuedSteer
+	if queued, err := s.HasQueuedSteer(ctx, taskID, runID); err != nil || !queued {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -249,25 +295,136 @@ func (s *Store) ClaimSteer(ctx context.Context, taskID, runID string) (*SteerMes
 	}
 	defer tx.Rollback()
 	m := &SteerMessage{TaskID: taskID, RunID: runID}
-	err = tx.QueryRowContext(ctx, `SELECT id,message FROM steer_messages WHERE task_id=? AND status='queued' ORDER BY created_at,id LIMIT 1`, taskID).Scan(&m.ID, &m.Message)
+	err = tx.QueryRowContext(ctx, `SELECT id,message,EXISTS(SELECT 1 FROM steer_recipients WHERE child_steer_id=m.id)
+		FROM steer_messages m WHERE `+eligible+` ORDER BY created_at,id LIMIT 1`, taskID, runID).Scan(&m.ID, &m.Message, &m.Recipient)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE steer_messages SET status='sent',run_id=?,updated_at=? WHERE id=? AND status='queued'`, runID, time.Now().UTC(), m.ID)
+	res, err := tx.ExecContext(ctx, `UPDATE steer_messages SET status='sent',run_id=?,updated_at=? WHERE id=? AND `+eligible, runID, time.Now().UTC(), m.ID, taskID, runID)
 	if err != nil {
 		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return nil, errors.New("steer claim conflict")
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return nil, errors.Join(errors.New("steer claim conflict"), err)
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	m.Status = "sent"
 	return m, nil
+}
+
+// SteerReceiptNote keeps the transport state separate from the model's claim.
+type SteerReceiptNote struct {
+	TaskID    string `json:"task_id"`
+	Transport string `json:"transport"`
+	Report    string `json:"member_report,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+func CollectSteerReports(reply TaskFinalReply, eligible map[string]string, notes map[string]SteerReceiptNote) {
+	seen := map[string]bool{}
+	var fence string
+	for rest := reply.Text; rest != ""; {
+		line, tail, _ := strings.Cut(rest, "\n")
+		rest, line = tail, strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(line, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fence = line[:3]
+			continue
+		}
+		line, ok := strings.CutPrefix(line, "[")
+		if !ok {
+			continue
+		}
+		id, body, ok := strings.Cut(line, " ")
+		if !ok || eligible[id] == "" || eligible[id] != reply.RunID {
+			continue
+		}
+		note := notes[id]
+		note.Report, note.Reason = "", ""
+		kind, detail, ok := strings.Cut(body, "]")
+		detail = strings.TrimSpace(detail)
+		if !seen[id] && ok && detail != "" {
+			switch kind {
+			case "applied", "pending", "unaffected", "superseded":
+				note.Report, note.Reason = strings.Clone(kind), strings.Clone(BoundText(detail, 180))
+			}
+		}
+		seen[id], notes[id] = true, note // any repeated claim stays ambiguous
+	}
+}
+
+// Attach only copy IDs and self-reported states to the existing terminal
+// event. No new event, notification, reply text or per-client lookup. A
+// missing projection must never turn a successful task into a failure.
+func steerReportStates(ctx context.Context, tx *sql.Tx, taskID, runID, reply string) map[string]string {
+	if runID == "" || !strings.Contains(reply, "[steer_") {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.id FROM steer_messages m JOIN steer_recipients r ON r.child_steer_id=m.id AND r.task_id=m.task_id WHERE m.task_id=? AND m.run_id=? AND m.status='delivered'`, taskID, runID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	eligible := map[string]string{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) != nil {
+			return nil
+		}
+		eligible[id] = runID
+	}
+	if rows.Err() != nil || len(eligible) == 0 {
+		return nil
+	}
+	notes := map[string]SteerReceiptNote{}
+	CollectSteerReports(TaskFinalReply{Text: reply, RunID: runID}, eligible, notes)
+	states := map[string]string{}
+	for id, n := range notes {
+		if n.Report != "" {
+			states[id] = n.Report
+		}
+	}
+	return states
+}
+
+// SteerCopy is a transport receipt, never proof that a requirement was implemented.
+type SteerCopy struct {
+	RootID, CopyID, TaskID, RunID, Status string
+}
+
+// ClaimedSteerCopies scopes the join to the current coordinator's claimed batch.
+// Never reconstruct delivery from a model's reply or from the recipient list alone.
+func (s *Store) ClaimedSteerCopies(ctx context.Context, taskID, runID string) ([]SteerCopy, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT root.id,child.id,r.task_id,child.run_id,child.status
+		FROM steer_messages root JOIN steer_recipients r ON r.root_steer_id=root.id
+		JOIN steer_messages child ON child.id=r.child_steer_id AND child.task_id=r.task_id
+		WHERE root.task_id=? AND root.run_id=? AND root.status='sent'
+		ORDER BY root.created_at,root.id,r.task_id`, taskID, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SteerCopy
+	for rows.Next() {
+		var c SteerCopy
+		if err := rows.Scan(&c.RootID, &c.CopyID, &c.TaskID, &c.RunID, &c.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // DeliverSteer accepts only a matching user-message boundary from the same Pi Run.
@@ -290,7 +447,7 @@ func (s *Store) DeliverSteer(ctx context.Context, taskID, runID, id, message str
 	if err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, ev.TaskID); err != nil {
 		return nil, err
 	}
 	return ev, nil
@@ -349,7 +506,11 @@ func (s *Store) FinishSteers(ctx context.Context, taskID, runID string, requeue,
 			events = append(events, *ev)
 		}
 	}
-	if err = tx.Commit(); err != nil {
+	affected := make([]string, 0, len(events))
+	for _, event := range events {
+		affected = append(affected, event.TaskID)
+	}
+	if err = s.commitEvents(ctx, tx, affected...); err != nil {
 		return nil, err
 	}
 	return events, nil

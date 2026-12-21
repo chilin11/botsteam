@@ -246,6 +246,9 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		s.handlePreviewAsset(w, r)
 		return
 	}
+	if strings.HasSuffix(clean, "/plan/decision") {
+		r = r.WithContext(context.WithValue(r.Context(), planRemoteKey{}, !identity.Bearer && identity.CSRF != "" && equal(r.Header.Get("X-Botsteam-CSRF"), identity.CSRF)))
+	}
 	if clean == notificationPresencePath {
 		var lanOff <-chan struct{}
 		if lan {

@@ -39,27 +39,9 @@ func (e *Engine) ResolveEmployeeModel(_ context.Context, _ *core.Project, emp *c
 		return nil, err
 	}
 	resolved := *emp
-	if resolved.ThinkingLevel == "" {
-		models, _ := piruntime.ListModels(e.opts.AgentDir)
-		for _, model := range models {
-			if model.ID != resolved.ModelID || model.Provider != resolved.ProviderID {
-				continue
-			}
-			resolved.ThinkingLevel = model.DefaultThinkingLevel
-			if resolved.ThinkingLevel == "" {
-				resolved.ThinkingLevel = "off"
-				for _, level := range model.SupportedThinkingLevels {
-					if level == "medium" {
-						resolved.ThinkingLevel = "medium"
-						break
-					}
-					if level != "off" {
-						resolved.ThinkingLevel = level
-					}
-				}
-			}
-			break
-		}
+	models, _ := piruntime.ListModels(e.opts.AgentDir)
+	if m, ok := piruntime.ThinkingModel(models, resolved.ProviderID, resolved.ModelID); ok {
+		resolved.ThinkingLevel = m.ResolveThinking(resolved.ThinkingLevel)
 	}
 	return &resolved, nil
 }

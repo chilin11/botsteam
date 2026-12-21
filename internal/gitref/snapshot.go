@@ -88,7 +88,7 @@ func runGitInput(ctx context.Context, dir string, extraEnv []string, stdin io.Re
 	}
 	tctx, cancel := context.WithTimeout(ctx, defaultTimeout)
 	defer cancel()
-	fullArgs := append([]string{"-c", "core.fsmonitor=false", "--no-pager"}, args...)
+	fullArgs := append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "--no-replace-objects", "--no-pager"}, args...)
 	cmd := exec.Command("git", fullArgs...)
 	cmd.Dir = dir
 	cmd.Stdin = stdin
@@ -99,6 +99,7 @@ func runGitInput(ctx context.Context, dir string, extraEnv []string, stdin io.Re
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_NO_LAZY_FETCH=1",
 		"LC_ALL=C",
 	}
 	cmd.Env = append(HostGitEnvironment(env), extraEnv...)
@@ -194,6 +195,12 @@ func CaptureTurnRef(ctx context.Context, dir, taskID, stage string) (string, err
 	if !IsGitWorkTree(ctx, dir) {
 		return "", ErrNotGit
 	}
+	ref := RefPrefix + taskID + "/" + stage
+	if stage == "before" {
+		if existing, ok := ResolveRef(ctx, dir, ref+"^{tree}"); ok {
+			return existing, nil
+		}
+	}
 	tmpDir, err := os.MkdirTemp("", "botsteam-gitref-*")
 	if err != nil {
 		return "", err
@@ -229,8 +236,17 @@ func CaptureTurnRef(ctx context.Context, dir, taskID, stage string) (string, err
 	if !safeCommit.MatchString(tagOID) {
 		return "", errors.New("unexpected git tag object id")
 	}
-	ref := RefPrefix + taskID + "/" + stage
-	if _, err := runGit(ctx, dir, nil, 1024, "update-ref", ref, tagOID); err != nil {
+	args := []string{"update-ref", ref, tagOID}
+	if stage == "before" {
+		// A concurrent capture may have published the turn's baseline during git add.
+		args = append(args, strings.Repeat("0", 40))
+	}
+	if _, err := runGit(ctx, dir, nil, 1024, args...); err != nil {
+		if stage == "before" {
+			if existing, ok := ResolveRef(ctx, dir, ref+"^{tree}"); ok {
+				return existing, nil
+			}
+		}
 		return "", err
 	}
 	pruneOldRefs(ctx, dir)

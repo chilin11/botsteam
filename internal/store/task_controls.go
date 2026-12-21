@@ -45,11 +45,12 @@ func (s *Store) InterruptControl(ctx context.Context, id, expectedRun, reason st
 		return nil, err
 	}
 	defer tx.Rollback()
-	c, err := interruptControlTx(ctx, tx, id, expectedRun, reason)
+	var affected []string
+	c, err := interruptControlTx(ctx, tx, id, expectedRun, reason, &affected)
 	if err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitEvents(ctx, tx, affected...); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -65,15 +66,16 @@ func (s *Store) InterruptControls(ctx context.Context, taskIDs []string, reason 
 		return err
 	}
 	defer tx.Rollback()
+	var affected []string
 	for _, id := range taskIDs {
-		if _, err = interruptControlTx(ctx, tx, id, "", reason); err != nil {
+		if _, err = interruptControlTx(ctx, tx, id, "", reason, &affected); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitEvents(ctx, tx, affected...)
 }
 
-func interruptControlTx(ctx context.Context, tx *sql.Tx, id, expectedRun, reason string) (*core.TaskControl, error) {
+func interruptControlTx(ctx context.Context, tx *sql.Tx, id, expectedRun, reason string, affected *[]string) (*core.TaskControl, error) {
 	var err error
 	var parent string
 	var status core.TaskStatus
@@ -98,7 +100,9 @@ func interruptControlTx(ctx context.Context, tx *sql.Tx, id, expectedRun, reason
 	if err != nil {
 		return nil, err
 	}
+	*affected = append(*affected, id)
 	if parent != "" {
+		*affected = append(*affected, parent)
 		_, err = tx.ExecContext(ctx, `INSERT INTO task_controls(task_id,dispatch_paused,reason) VALUES(?,1,'A child was interrupted by the user; no automatic redispatch') ON CONFLICT(task_id) DO UPDATE SET dispatch_paused=1,reason=excluded.reason,revision=revision+1`, parent)
 		if err != nil {
 			return nil, err
@@ -140,6 +144,9 @@ func (s *Store) RetryTask(ctx context.Context, source string, revision int, next
 	if c.Revision != revision || c.ReplacementID != "" {
 		return ErrControlConflict
 	}
+	if err = checkExecutionRetry(ctx, tx, source); err != nil {
+		return err
+	}
 	if err = checkTaskTarget(ctx, tx, next); err != nil {
 		return err
 	}
@@ -158,5 +165,5 @@ func (s *Store) RetryTask(ctx context.Context, source string, revision int, next
 	if err = controlEvent(ctx, tx, next.ID, "task_created", next.Title); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitEvents(ctx, tx, source, next.ID)
 }

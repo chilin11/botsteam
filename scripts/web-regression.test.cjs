@@ -34,7 +34,7 @@ class Element {
   dispatchEvent(event) { this.listeners[event.type]?.(event); return true; }
 }
 
-function fixture(initialStorage = {}, markdown = false, scroll = false) {
+function fixture(initialStorage = {}, markdown = false, scroll = false, windows = false) {
   const elements = new Map(); const writes = []; const taskWrites = []; const cancelWrites = []; const sources = []; const moves = []; let accept = true; let fileResponse, listResponse, saveResponse, taskResponse, fetchResponse, moveResponse;
   const timers = new Set();
   const storage = new Map([['botsteam_lang','en'], ...Object.entries(initialStorage)]);
@@ -48,7 +48,7 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     Object.defineProperty(timeline, 'scrollTop', {get: () => (top = Math.min(top, Math.max(0, timeline.scrollHeight - timeline.clientHeight))), set: value => {top = Math.max(0, Math.min(value, timeline.scrollHeight - timeline.clientHeight));}});
   }
   const pending = () => new Promise(() => {});
-  const context = { console, document, TextEncoder, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
+  const context = { console, document, TextEncoder, URL, URLSearchParams, navigator: { language: 'en' }, localStorage: { getItem: key => storage.get(key) || null, setItem: (key,value) => storage.set(key,value) }, setTimeout(callback,delay) {const timer={callback,delay};timers.add(timer);return timer;}, clearTimeout(timer) {timers.delete(timer);}, alert() {}, confirm: () => accept, EventSource: class { constructor(url) {this.url=url;this.listeners={};sources.push(this);} addEventListener(name,fn) {this.listeners[name]=fn;} close() {this.closed=true;} }, FormData: class {}, Event: class { constructor(type) { this.type = type; } }, fetch: async (url, options = {}) => {
     if (fetchResponse) return fetchResponse(url, options);
     if (url === '/api/direct') { const {employee_id}=JSON.parse(options.body); return {ok:true,json:async()=>({id:'direct_'+employee_id,root_path:'',default_employee_id:employee_id})}; }
     if (url === '/api/direct/attach') { const body=JSON.parse(options.body);moves.push(body);return moveResponse?moveResponse(body):{ok:true,json:async()=>({...body,conversation_id:'moved-'+body.employee_id})}; }
@@ -74,10 +74,16 @@ function fixture(initialStorage = {}, markdown = false, scroll = false) {
     renderTargetPicker, renderSidebarBots, selectConversation, employeeDisplayName, projectDisplayName, updateModelContextTip: (...args) => roleEditor().updateModelContextTip(...args), updateContextUI, changeBotWorkspace, openBotSettings, renderBotSwitcher: (...args) => roleEditor().renderList(...args), loadBotConfigIntoForm: id => roleEditor().load(id), saveBotConfiguration: () => roleEditor().save(), loadEmployees, employees: () => employees, renderHeroTeam, contextMeter: mainContextUI,
     setLanguageForTest: value => { currentLang = value; }, setProviders: value => { configuredProviders = value; },
     project: () => currentProject, view: () => currentView, setCurrentProject: p => { currentProject = p; },
-    setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, setMCP: m => { mcpManager = m; }, setSettingsManager: m => { settingsManager = m; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll };`);
+    setProjects: p => { projects = p; }, setEmployees: e => { employees = e; }, setMCP: m => { mcpManager = m; }, setSettingsManager: m => { settingsManager = m; }, refs: () => taskCards, activeTasks: () => activeTaskIDs, setupTimelineScroll,
+    installMemberSteer: () => { memberSteer = new window.BotsTeamMemberSteer({container:document.getElementById("chat-steer-target"),language:()=>currentLang,scope:()=>draftKey(),name:id=>id,changed:()=>{updateSendStopButton();scheduleTimelineRender();},notice:showNotice,dismiss:version=>{if(noticeVersion===version)showNotice("");},focus:()=>{},store:composerDrafts}); return memberSteer; },
+    installTurnEvidence: () => { turnEvidenceUI = new window.BotsTeamTurnEvidence({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>id,inspect:()=>{},restorePending:id=>!!turnRestoreUI?.pending?.(id)}); return turnEvidenceUI; },
+    installPlanFirst: api => { planFirstUI = new window.BotsTeamPlanFirst.PlanFirst({api,language:()=>currentLang,name:id=>id,notice:showNotice,confirm:()=>true,render:()=>{},refresh:()=>{},storage:null}); return planFirstUI; },
+    installReviewComments: () => { reviewComments = new window.BotsTeamReviewComments.ReviewComments({language:()=>currentLang,scope:()=>draftKey(),change:updateSendStopButton,notice:showNotice}); return reviewComments; }, sendTurnReview,
+    turnNumber, loadEarlierTurns, ensureTaskLoaded, conversationTarget, isSingleBotChat, lastTasks: () => lastLoadedTasks,
+    installTurnRestore: () => { turnRestoreUI = new window.BotsTeamTurnRestore({api:apiFetch,language:()=>currentLang,project:()=>currentProject,notice:showNotice,turnNumber}); turnRestoreUI.on(()=>scheduleTimelineRender()); return turnRestoreUI; } };`);
   context.window={addEventListener(){}};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','memory-labels.js','memory-bar.js','activity.js','pipeline.js','team-block.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(windows?['task-window.js']:[]),...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','memory-labels.js','memory-bar.js','activity.js','pipeline.js','team-block.js','member-steer.js','turn-evidence.js','turn-restore.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js','review-comments.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:'p',model_id:'m',enabled:true})));
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
@@ -1998,7 +2004,7 @@ test('ordinary restore opens only the selected stream, keeps scope-local cursors
   const reply=(prefix,data)=>{const i=pending.findIndex(r=>r.url===prefix);assert.notEqual(i,-1,prefix);pending.splice(i,1)[0].resolve({ok:true,json:async()=>data});};
   const rows=['one','two'].map(id=>({id,project_id:'B'})),tasks=rows.flatMap(r=>scrollTasks(r.id,2,{project_id:'B',result_summary:r.id+' body'}));
   const baseline=f.sources.length; f.switchProject('B');await tick();assert.equal(f.sources.length,baseline,'no unscoped project replay while waiting for selection');
-  reply('/api/conversations?project_id=B',rows);await tick();const one=f.sources.at(-1);assert.equal(one.url,'/api/events?project_id=B&conversation_id=one&project_updates=1&after_id=0');
+  reply('/api/conversations?project_id=B&include_activity=1',rows);await tick();const one=f.sources.at(-1);assert.equal(one.url,'/api/events?project_id=B&conversation_id=one&project_updates=1&after_id=0');
   one.onmessage({data:JSON.stringify({id:97,task_id:'one-0',type:'text_delta',payload:'text'})});one.listeners.stream_ready({data:'{"after_id":100}'});
   f.loadTasks();f.loadTasks();assert.equal(reads.filter(u=>u.startsWith('/api/tasks?')).length,1,'first replay boundary and concurrent consumers cannot supersede the first GET');
   reply('/api/tasks?project_id=B',tasks);await tick();assert.equal(f.timelineLoadState(),'ready');assert.match(timeline.textContent,/one body/);assert.doesNotMatch(timeline.textContent,/two body/);
@@ -2012,7 +2018,7 @@ test('ordinary restore opens only the selected stream, keeps scope-local cursors
   assert.equal(reads.slice(readsBefore).filter(u=>u.startsWith('/api/permissions')).length,1,'one burst of metadata refreshes, never replay background history');
   assert.equal(reads.slice(readsBefore).filter(u=>u.startsWith('/api/tasks?')).length,0,'the in-flight catch-up absorbs invalidations');
   assert.match(timeline.textContent,/two body/);assert.doesNotMatch(timeline.textContent,/one body/);
-  f.switchProject('A');f.switchProject('B');reply('/api/conversations?project_id=B',rows);await tick();assert.match(f.sources.at(-1).url,/conversation_id=two&project_updates=1&after_id=0$/,'project projections and cursors reset together');
+  f.switchProject('A');f.switchProject('B');reply('/api/conversations?project_id=B&include_activity=1',rows);await tick();assert.match(f.sources.at(-1).url,/conversation_id=two&project_updates=1&after_id=0$/,'project projections and cursors reset together');
 });
 
 test('project rows are the switcher: disclosure leaves history alone and navigation respects dirty edits', async () => {
@@ -2107,4 +2113,475 @@ test('memory UI marks handbook facts, shows freshness warnings and records usefu
   assert.equal(f.manager.kind.value, 'core');
   f.manager.kind.value = 'rule'; f.manager.kind.listeners.input();
   assert.equal(f.manager.core.checked, false);
+});
+
+// 定向补充 (P1-4) and 安全还原 timeline rows, wired through app.js.
+const walk = node => (node.children || []).flatMap(child => [child, ...walk(child)]);
+const byClassName = (node, cls) => walk(node).filter(child => String(child.className || '').split(' ').includes(cls));
+function steerScene() {
+  const f = fixture(), input = f.document.getElementById('chat-input-text'), timeline = f.document.getElementById('chat-timeline');
+  const base = { project_id: 'A', channel: 'project', conversation_id: 'one', title: 'Goal', description: 'goal' };
+  const root = { ...base, id: 'root', assigned_employee_id: 'bot_leader', mode: 'leader', status: 'running', phase: 'waiting_children', run_id: 'root-run', created_at: '2026-01-01T00:00:00Z' };
+  const fe = { ...base, id: 'c-fe', parent_id: 'root', assigned_employee_id: 'frontend', mode: 'direct', status: 'running', run_id: 'fe-run', created_at: '2026-01-01T00:00:01Z' };
+  const be = { ...base, id: 'c-be', parent_id: 'root', assigned_employee_id: 'bot_frontend', mode: 'direct', status: 'pending', created_at: '2026-01-01T00:00:02Z' };
+  f.selectConversation('one');
+  const steer = f.installMemberSteer();
+  const tasks = [root, fe, be];
+  f.filterAndRenderTimeline(tasks);
+  const steerButton = id => byClassName(timeline, 'team-chat-steer').find(b => b.getAttribute('aria-label')?.includes(id));
+  return { f, input, timeline, steer, tasks, root, fe, be, steerButton, notice: () => f.document.getElementById('workspace-notice-text').textContent };
+}
+
+test('targeted steer: the running member row targets the input, the request carries the pinned member Run, and delivery consumes the target', async () => {
+  const s = steerScene(), calls = [];
+  const button = s.steerButton('frontend');
+  assert.ok(button, 'the running member has a steer entry'); assert.equal(button.hidden, false);
+  assert.equal(byClassName(s.timeline, 'team-chat-steer').filter(b => !b.hidden).length, 1, 'a pending member has none');
+  button.listeners.click();
+  const chip = s.f.document.getElementById('chat-steer-target');
+  assert.equal(chip.hidden, false); assert.match(chip.textContent, /Guide → frontend/);
+  s.input.value = 'do not touch the API'; s.f.updateSendStopButton();
+  assert.equal(s.f.document.getElementById('action-btn-label').textContent, 'Guide frontend');
+  assert.match(s.f.document.getElementById('dispatcher-hint-text').textContent, /Enter guides frontend only · Esc cancels targeting/);
+  assert.equal(s.f.document.getElementById('send-mode-wrap').hidden, true, 'a targeted note cannot be switched to next turn');
+  s.f.setFetch(async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); return { ok: true, json: async () => ({ id: 'steer_1', status: 'queued', target_task_id: 'c-fe', recipient_steer_id: 'steer_2' }) }; });
+  await s.f.handleSendOrStop();
+  assert.deepEqual(calls, [{ url: '/api/tasks/root/steer', body: { message: 'do not touch the API', expected_run_id: 'root-run', target_task_id: 'c-fe', target_run_id: 'fe-run' } }]);
+  assert.equal(s.input.value, '', 'a confirmed targeted note clears the draft');
+  // QA defect D: the delivered target is gone at once, so the member finishing later is not reported as "nothing sent".
+  assert.equal(s.steer.get(), null); assert.equal(chip.hidden, true);
+  s.fe.status = 'completed'; s.f.filterAndRenderTimeline(s.tasks);
+  assert.doesNotMatch(s.notice(), /nothing was sent|not sent|cancelled/);
+  // The next note is a plain whole-turn steer.
+  s.input.value = 'whole turn'; s.f.setFetch(async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); return { ok: true, json: async () => ({ id: 'steer_3', status: 'queued' }) }; });
+  await s.f.submitSteer();
+  assert.deepEqual(calls[1].body, { message: 'whole turn', expected_run_id: 'root-run' });
+});
+
+test('targeted steer: a waiting draft whose member ended is locked; Enter never re-routes it, only Esc releases it', async () => {
+  const s = steerScene(), calls = [];
+  s.f.setFetch(async (url, options = {}) => { if (options.method === 'POST') calls.push({ url, body: JSON.parse(options.body || '{}') }); return { ok: true, json: async () => ({ id: 'x', status: 'queued' }) }; });
+  s.steerButton('frontend').listeners.click(); s.input.value = 'keep this';
+  s.fe.status = 'completed'; s.f.filterAndRenderTimeline(s.tasks); // the timeline notices the member ended
+  const chip = s.f.document.getElementById('chat-steer-target');
+  assert.equal(chip.hidden, false, 'the chip stays'); assert.match(chip.textContent, /Guide → frontend · ended, sending blocked/);
+  assert.match(s.notice(), /The targeted note is locked: the draft is kept and nothing is sent/);
+  assert.equal(s.f.document.getElementById('btn-send-stop').disabled, true, 'the send button is blocked');
+  assert.equal(s.f.document.getElementById('action-btn-label').textContent, 'Target ended · sending blocked');
+  assert.equal(byClassName(s.timeline, 'team-chat-steer').filter(b => !b.hidden).length, 0, 'the entry disappears with the member');
+  s.f.handleComposerKeydown({ key: 'Enter', preventDefault() {} }); await new Promise(r => setImmediate(r));
+  await s.f.handleSendOrStop(); await s.f.submitSteer();
+  // The whole turn then ends too: Enter must still not start a new turn with this draft.
+  s.root.status = 'completed'; s.be.status = 'completed'; s.f.filterAndRenderTimeline(s.tasks);
+  await s.f.handleSendOrStop(); await s.f.submitCurrentTask();
+  assert.deepEqual(calls, [], 'no steer, no whole-turn steer and no new turn');
+  assert.deepEqual(s.f.taskWrites, []);
+  assert.equal(s.input.value, 'keep this');
+  assert.match(s.notice(), /never sent as a new turn|never re-routed/);
+  // Esc is the explicit decision; afterwards the draft may go out normally as a new turn.
+  s.f.handleComposerKeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(s.steer.get(), null); assert.equal(chip.hidden, true);
+  await s.f.handleSendOrStop();
+  assert.deepEqual(calls.map(c => c.url), ['/api/tasks'], 'only after cancelling the target'); assert.match(calls[0].body.description, /keep this/);
+});
+
+test('targeted steer: a server refusal or a restarted member Run locks the draft instead of following the new Run', async () => {
+  let s = steerScene(), calls = [];
+  s.f.setFetch(async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); return { ok: false, status: 409, json: async () => ({ error: 'target member is no longer running or its run changed' }) }; });
+  s.steerButton('frontend').listeners.click(); s.input.value = 'keep that';
+  await s.f.handleSendOrStop();
+  assert.equal(calls.length, 1, 'one targeted request, no fallback broadcast'); assert.equal(calls[0].body.target_run_id, 'fe-run');
+  assert.equal(s.input.value, 'keep that');
+  assert.match(s.notice(), /frontend has finished or started a new run; nothing was sent \(never re-routed to the whole turn\)/);
+  assert.equal(s.steer.get().ended, true, 'the chip stays locked'); await s.f.handleSendOrStop();
+  assert.equal(calls.length, 1, 'Enter after the refusal sends nothing');
+
+  s = steerScene(); calls = [];
+  s.f.setFetch(async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); return { ok: true, json: async () => ({ id: 'x', status: 'queued', target_task_id: 'c-fe', recipient_steer_id: 'y' }) }; });
+  s.steerButton('frontend').listeners.click(); s.input.value = 'for the old run';
+  s.fe.run_id = 'fe-run-2'; // the member restarted before the user pressed Enter
+  await s.f.handleSendOrStop();
+  assert.deepEqual(calls, [], 'never sent to the restarted Run');
+  assert.equal(s.steer.get().ended, true); assert.equal(s.input.value, 'for the old run');
+});
+
+test('targeted steer: each conversation keeps its own draft and pinned target across A → B → A', async () => {
+  const s = steerScene(), calls = [];
+  s.steerButton('frontend').listeners.click(); s.input.value = 'note for frontend in one'; s.f.saveComposerDraft();
+  const other = { ...s.root, id: 'root2', conversation_id: 'two', run_id: 'root2-run' }, be2 = { ...s.be, id: 'c-be2', parent_id: 'root2', conversation_id: 'two', status: 'running', run_id: 'be2-run' };
+  s.tasks.push(other, be2);
+  s.f.selectConversation('two'); s.f.filterAndRenderTimeline(s.tasks);
+  assert.equal(s.f.document.getElementById('chat-steer-target').hidden, true, 'B starts without A’s target');
+  assert.equal(s.input.value, '');
+  byClassName(s.timeline, 'team-chat-steer').find(b => !b.hidden).listeners.click(); s.input.value = 'note for B'; s.f.saveComposerDraft();
+  assert.equal(s.steer.get().taskID, 'c-be2');
+  s.f.selectConversation('one'); s.f.filterAndRenderTimeline(s.tasks);
+  assert.equal(s.input.value, 'note for frontend in one');
+  assert.deepEqual([s.steer.get().rootID, s.steer.get().taskID, s.steer.get().runID], ['root', 'c-fe', 'fe-run']);
+  s.f.setFetch(async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); return { ok: true, json: async () => ({ id: 's', status: 'queued', target_task_id: 'c-fe', recipient_steer_id: 'r' }) }; });
+  await s.f.handleSendOrStop();
+  assert.deepEqual(calls.map(c => [c.url, c.body.target_task_id, c.body.target_run_id]), [['/api/tasks/root/steer', 'c-fe', 'fe-run']]);
+  s.f.selectConversation('two'); s.f.filterAndRenderTimeline(s.tasks);
+  assert.equal(s.input.value, 'note for B'); assert.equal(s.steer.get().taskID, 'c-be2', 'B’s target was not consumed by A’s send');
+});
+
+// #2: draft text, target, lock and draftVersion are one persisted per-conversation
+// record; a receipt only consumes the version it sent.
+const steerReceipt = { id: 'steer_1', status: 'queued', target_task_id: 'c-fe', recipient_steer_id: 'steer_2' };
+function pendingSteer(s) {
+  const pending = { calls: [], release: null };
+  s.f.setFetch((url, options = {}) => { if (!url.endsWith('/steer')) return new Promise(() => {}); pending.calls.push({ url, body: JSON.parse(options.body || '{}') }); return new Promise(resolve => { pending.release = resolve; }); });
+  pending.started = async () => { for (let i = 0; i < 20 && !pending.release; i++) await new Promise(r => setImmediate(r)); assert.ok(pending.release, 'the steer request is in flight'); };
+  return pending;
+}
+const savedDrafts = f => { f.flushDrafts(); return JSON.parse(f.storage.get('botsteam_chat_drafts') || '{"drafts":[]}'); };
+
+test('targeted steer: after a page reload the target comes back locked and Enter never re-routes it until the same member Run is confirmed', async () => {
+  const s = steerScene();
+  s.steerButton('frontend').listeners.click(); s.input.value = 'kept over reload'; s.f.saveComposerDraft();
+  const saved = savedDrafts(s.f);
+  assert.deepEqual(saved.targets.map(([key, t]) => [key, t.rootID, t.taskID, t.runID, t.employeeID, t.memberName]), [['A:project:one', 'root', 'c-fe', 'fe-run', 'frontend', 'frontend']], 'the target is stored with the draft, not only in memory');
+  assert.ok(saved.versions.some(([key, version]) => key === 'A:project:one' && version > 0));
+  for (const liveRun of ['fe-run', 'fe-run-2']) {
+    const r = fixture(Object.fromEntries(s.f.storage)), input = r.document.getElementById('chat-input-text'), chip = r.document.getElementById('chat-steer-target'), posts = [];
+    r.setFetch(async (url, options = {}) => { if (options.method === 'POST') posts.push({ url, body: JSON.parse(options.body) }); return { ok: true, json: async () => steerReceipt }; });
+    r.selectConversation('one'); const steer = r.installMemberSteer(); r.updateSendStopButton();
+    assert.equal(input.value, 'kept over reload');
+    assert.deepEqual([steer.get().taskID, steer.get().runID, steer.get().ended, steer.get().reason], ['c-fe', 'fe-run', true, 'restored'], 'restored targets start locked');
+    assert.equal(chip.hidden, false); assert.match(chip.textContent, /Guide → frontend · not yet confirmed running, sending blocked/);
+    assert.equal(r.document.getElementById('btn-send-stop').disabled, true);
+    // Live state not loaded yet: nothing can prove the member still runs.
+    r.handleComposerKeydown({ key: 'Enter', preventDefault() {} }); await new Promise(resolve => setImmediate(resolve));
+    await r.handleSendOrStop(); await r.submitSteer(); await r.submitCurrentTask();
+    assert.deepEqual(posts, [], 'no steer, no whole-turn steer and no new turn while unproven'); assert.deepEqual(r.taskWrites, []);
+    assert.match(r.document.getElementById('workspace-notice-text').textContent, /never re-routed|never sent as a new turn/);
+    const base = { project_id: 'A', channel: 'project', conversation_id: 'one', title: 'Goal', description: 'goal' };
+    r.filterAndRenderTimeline([{ ...base, id: 'root', assigned_employee_id: 'bot_leader', mode: 'leader', status: 'running', phase: 'waiting_children', run_id: 'root-run', created_at: '2026-01-01T00:00:00Z' },
+      { ...base, id: 'c-fe', parent_id: 'root', assigned_employee_id: 'frontend', mode: 'direct', status: 'running', run_id: liveRun, created_at: '2026-01-01T00:00:01Z' }]);
+    if (liveRun === 'fe-run') {
+      assert.equal(steer.get().ended, false, 'the same member Run is running again: unlocked'); assert.match(chip.textContent, /^Guide → frontend×$/);
+      await r.handleSendOrStop();
+      assert.deepEqual(posts, [{ url: '/api/tasks/root/steer', body: { message: 'kept over reload', expected_run_id: 'root-run', target_task_id: 'c-fe', target_run_id: 'fe-run' } }]);
+      assert.equal(steer.get(), null); assert.equal(input.value, '');
+    } else {
+      assert.equal(steer.get().ended, true, 'a different Run never unlocks it'); assert.match(chip.textContent, /ended, sending blocked/);
+      assert.match(r.document.getElementById('workspace-notice-text').textContent, /no longer in the run from before the reload/);
+      await r.handleSendOrStop(); assert.deepEqual(posts, []); assert.equal(input.value, 'kept over reload');
+    }
+  }
+});
+
+test('targeted steer: editing the draft while the receipt is delayed keeps the new draft and its member; only the sent version is consumed', async () => {
+  const s = steerScene(), chip = s.f.document.getElementById('chat-steer-target'), pending = pendingSteer(s);
+  s.steerButton('frontend').listeners.click(); s.input.value = 'first note'; s.f.saveComposerDraft();
+  const sending = s.f.handleSendOrStop(); await pending.started();
+  assert.match(chip.textContent, /Guide → frontend · sending…/);
+  s.input.value = 'second note, written meanwhile'; s.f.saveComposerDraft();
+  pending.release({ ok: true, json: async () => steerReceipt }); await sending;
+  assert.equal(s.input.value, 'second note, written meanwhile', 'the newer draft is not cleared');
+  assert.deepEqual([s.steer.get().taskID, s.steer.get().runID, s.steer.get().ended], ['c-fe', 'fe-run', false], 'and it keeps its member target');
+  assert.match(chip.textContent, /^Guide → frontend×$/);
+  const saved = savedDrafts(s.f);
+  assert.equal(saved.drafts.find(([key]) => key === 'A:project:one')[1], 'second note, written meanwhile');
+  assert.equal(saved.targets.find(([key]) => key === 'A:project:one')[1].taskID, 'c-fe');
+  s.f.setFetch(async (url, options) => { pending.calls.push({ url, body: JSON.parse(options.body) }); return { ok: true, json: async () => steerReceipt }; });
+  await s.f.handleSendOrStop();
+  assert.deepEqual(pending.calls.map(c => [c.body.message, c.body.target_task_id, c.body.target_run_id]), [['first note', 'c-fe', 'fe-run'], ['second note, written meanwhile', 'c-fe', 'fe-run']], 'the kept draft still goes to the same member, never the whole turn');
+  assert.equal(s.input.value, ''); assert.equal(s.steer.get(), null);
+});
+
+test('targeted steer: a send from A confirmed after A → B → A (or while on B) consumes A’s sent draft, which never lingers as a plain send', async () => {
+  for (const arriveOn of ['one', 'two']) {
+    const s = steerScene(), chip = s.f.document.getElementById('chat-steer-target'), pending = pendingSteer(s);
+    s.steerButton('frontend').listeners.click(); s.input.value = 'sent from A'; s.f.saveComposerDraft();
+    const sending = s.f.handleSendOrStop(); await pending.started();
+    s.f.selectConversation('two'); s.input.value = 'B draft'; s.f.saveComposerDraft();
+    if (arriveOn === 'one') { s.f.selectConversation('one'); s.f.filterAndRenderTimeline(s.tasks); assert.equal(s.input.value, 'sent from A'); assert.match(chip.textContent, /sending…/); }
+    pending.release({ ok: true, json: async () => steerReceipt }); await sending;
+    if (arriveOn === 'two') { assert.equal(s.input.value, 'B draft'); s.f.selectConversation('one'); s.f.filterAndRenderTimeline(s.tasks); }
+    assert.equal(s.input.value, '', `the sent draft is gone (${arriveOn})`); assert.equal(s.steer.get(), null); assert.equal(chip.hidden, true);
+    const saved = savedDrafts(s.f);
+    assert.equal(saved.drafts.some(([key]) => key === 'A:project:one'), false); assert.equal((saved.targets || []).some(([key]) => key === 'A:project:one'), false);
+    assert.equal(pending.calls.length, 1); assert.deepEqual(s.f.taskWrites, []);
+    s.f.selectConversation('two'); assert.equal(s.input.value, 'B draft', 'B keeps its own draft');
+  }
+});
+
+test('targeted steer: the member finishing before the receipt arrives never reports the note as unsent; the receipt clears any stale notice', async () => {
+  const s = steerScene(), chip = s.f.document.getElementById('chat-steer-target'), pending = pendingSteer(s);
+  s.steerButton('frontend').listeners.click(); s.input.value = 'last words'; s.f.saveComposerDraft();
+  const sending = s.f.handleSendOrStop(); await pending.started();
+  s.fe.status = 'completed'; s.f.filterAndRenderTimeline(s.tasks); // the terminal event wins the race
+  assert.doesNotMatch(s.notice(), /nothing (was|is) sent|not sent|locked/, 'no claim while the request is pending');
+  assert.equal(s.steer.get().ended, false); assert.match(chip.textContent, /sending…/);
+  pending.release({ ok: true, json: async () => steerReceipt }); await sending;
+  assert.equal(s.steer.get(), null); assert.equal(chip.hidden, true); assert.equal(s.input.value, '');
+  s.f.filterAndRenderTimeline(s.tasks);
+  assert.doesNotMatch(s.notice(), /nothing (was|is) sent|not sent|locked/);
+  assert.equal(pending.calls.length, 1);
+});
+
+test('after an event-stream reconnect, replayed restores and the turns on screen re-read their evidence once', async () => {
+  const f = fixture(), urls = []; let restored = false;
+  const body = () => ({ task_id: 'root', project_id: 'A', needs_reverify: restored, ...(restored ? { reverify_reason: 'restored_after_verify', restore_count: 1, restored_paths: ['a.js'] } : {}), observed_commands: [], browser_checks: [], self_reported: [],
+    review_gates: [{ task_id: 'r1', employee_id: 'rv', status: 'completed', verdict: 'APPROVE', reason: 'ok', at: '2026-01-01T00:05:00Z', needs_reverify: restored }] });
+  f.setFetch(async url => { if (url.includes('/evidence?')) { urls.push(url); return { ok: true, json: async () => body() }; } return new Promise(() => {}); });
+  const evidenceUI = f.installTurnEvidence();
+  const card = evidenceUI.card({ id: 'root', root: { id: 'root', status: 'completed', updated_at: 'x' }, children: [] });
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(urls.length, 1); assert.match(card.textContent, /Review approved/);
+  const source = f.sources.at(-1);
+  source.listeners.stream_ready({ data: '{}' }); for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(urls.length, 1, 'a first connection reads nothing extra');
+  source.onerror(); restored = true; // the restore happened while disconnected
+  source.onmessage({ data: JSON.stringify({ id: 9, project_id: 'A', task_id: 'root', run_id: '', type: 'turn_restored', created_at: '2026-01-01T00:10:00Z',
+    payload: JSON.stringify({ operation_id: 'rp_1', project_id: 'A', task_id: 'root', state: 'committed', applied: 1, scope: 'file', paths: ['a.js'] }) }) });
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(urls.length, 1, 'replay itself never invalidates');
+  source.listeners.stream_ready({ data: '{}' }); for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(urls.length, 2, 'one re-read once the replay is complete');
+  assert.match(card.textContent, /Review approved before the restore · Restored · re-check pending/);
+  assert.doesNotMatch(card.textContent, /Review approved(?! before)/);
+});
+
+test('a committed restore adds a light timeline row with Recover; the original messages stay', () => {
+  const f = fixture(), timeline = f.document.getElementById('chat-timeline');
+  const root = { ...task('completed'), id: 'root', project_id: 'A', channel: 'project', conversation_id: 'one', mode: 'leader', created_at: '2026-01-01T00:00:00Z' };
+  f.selectConversation('one'); const restore = f.installTurnRestore();
+  f.filterAndRenderTimeline([root]);
+  const before = timeline.textContent;
+  f.handleStreamEvent({ id: 9, task_id: 'root', run_id: '', type: 'turn_restored', created_at: '2026-01-01T00:10:00Z',
+    payload: JSON.stringify({ operation_id: 'rp_1', request_id: 'rs_1', project_id: 'A', task_id: 'root', state: 'committed', applied: 2, scope: 'turn', paths: ['a.js', 'b.js'], recovery_id: 'rp_1' }) });
+  f.filterAndRenderTimeline([root]);
+  const row = byClassName(timeline, 'turn-restore-row')[0];
+  assert.ok(row, 'the restore is shown as a system row');
+  assert.match(row.textContent, /Restored 2 files to before turn 1/);
+  assert.equal(byClassName(row, 'turn-restore-row-action')[0].textContent, 'Recover');
+  assert.ok(timeline.textContent.startsWith(before.slice(0, 40)) && timeline.textContent.includes('original goal'), 'the original user message is unchanged');
+  assert.equal(restore.history('root').length, 1);
+});
+
+test('先出方案 switch: off sends the original body; on adds plan_first; an ACP coordinator blocks instead of sending a normal turn; hidden while running', async () => {
+  const f = fixture({ botsteam_lang: 'zh' });
+  new Function('window', fs.readFileSync(path.join(root, 'web/plan-first.js'), 'utf8'))(f.window);
+  f.setLanguageForTest('zh');
+  const toggle = f.document.getElementById('btn-plan-first'), input = f.document.getElementById('chat-input-text');
+  f.updateSendStopButton();
+  assert.notEqual(toggle.hidden, true, 'offered for an idle team turn'); assert.equal(toggle.getAttribute('aria-checked'), 'false', 'default off');
+  input.value = 'Ordinary request'; await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length, 1); assert.equal('plan_first' in f.taskWrites[0], false, 'switch off: the request body is unchanged');
+  toggle.listeners.click(); f.updateSendStopButton();
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
+  input.value = 'Plan this first'; await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length, 2); assert.equal(f.taskWrites[1].plan_first, true); assert.equal(f.taskWrites[1].mode, 'leader');
+  // The coordinator becomes ACP: the switch says why, and a send is refused rather than silently ordinary.
+  f.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:i?'p':'antigravity-acp',model_id:'m',enabled:true})));
+  f.updateSendStopButton();
+  assert.equal(toggle.classList.contains('is-blocked'), true); assert.match(toggle.title, /ACP/);
+  input.value = 'Plan again'; await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length, 2, 'nothing sent'); assert.match(f.document.getElementById('workspace-notice-text').textContent, /ACP/);
+  assert.equal(input.value, 'Plan again', 'draft kept');
+  toggle.listeners.click(); f.updateSendStopButton(); assert.equal(toggle.getAttribute('aria-checked'), 'false', 'can still be turned off');
+  // Only while idle.
+  f.activeTasks().add('running-task'); input.value = ''; f.updateSendStopButton();
+  assert.equal(toggle.hidden, true);
+});
+
+for (const membersFirst of [true, false]) test(`先出方案: after 确认执行 the panel element stays the turn team block through later timeline refreshes (${membersFirst ? 'members before the plan event' : 'plan event first'})`, async () => {
+  const f = fixture({ botsteam_lang: 'zh' });
+  new Function('window', fs.readFileSync(path.join(root, 'web/plan-first.js'), 'utf8'))(f.window);
+  f.setLanguageForTest('zh');
+  const at = n => new Date(Date.UTC(2026,0,1,0,0,n)).toISOString();
+  const plan = {summary:'登录页', tasks:[{key:'page',assigned_employee_id:'bot_frontend',title:'页面',acceptance:'可用'}]};
+  const draft = {root_task_id:'task',draft_id:'draft_1',revision:1,state:'awaiting_confirmation',plan_digest:'d'.repeat(64),plan,history:[],allowed_actions:['approve','revise','cancel']};
+  const ui = f.installPlanFirst(async () => ({ok:true,status:200,json:async()=>draft}));
+  const event = (id, run_id, type, payload) => ({id,task_id:'task',run_id,type,payload:typeof payload === 'string' ? payload : JSON.stringify(payload),created_at:at(id)});
+  f.handleStreamEvent(event(1,'run1','run_starting',{}));
+  f.handleStreamEvent(event(2,'run1','text_delta','方案如下。'));
+  const timeline = f.document.getElementById('chat-timeline');
+  const inTimeline = node => { for (let n = node; n; n = n.parentElement) if (n === timeline) return true; return false; };
+  const rootTask = (extra = {}) => ({...task('pending'), channel:'project', created_at:at(0), plan_first:true, plan_state:'awaiting_confirmation', ...extra});
+  f.renderTimeline([rootTask()]); await new Promise(resolve => setImmediate(resolve)); f.renderTimeline([rootTask()]);
+  const panel = ui.panels.get('task').el;
+  assert.ok(inTimeline(panel), 'the draft sits in the turn');
+  assert.equal(panel.dataset.planDraftId, 'draft_1');
+  // Approved: the member task shows up in a task refresh before the persisted team_plan event is projected.
+  const child = (status, extra = {}) => ({...task(status), id:'c1', parent_id:'task', channel:'project', assigned_employee_id:'bot_frontend', title:'页面', created_at:at(4), ...extra});
+  const dispatched = () => f.handleStreamEvent(event(3,'','team_plan',{summary:'登录页', tasks:[{key:'page',task_id:'c1',assigned_employee_id:'bot_frontend',title:'页面'}]}));
+  if (!membersFirst) dispatched();
+  f.renderTimeline([rootTask({status:'running', plan_state:'approved', phase:''}), child('pending')]);
+  assert.equal(ui.panels.get('task').adopted, true); assert.ok(inTimeline(panel));
+  assert.equal(descendants(timeline).filter(node => node._batchInfo)[0], panel, 'adopted in place');
+  if (membersFirst) dispatched();
+  const steps = [
+    [rootTask({status:'running', plan_state:'approved'}), child('running')],
+    [rootTask({status:'running', plan_state:'approved'}), child('completed', {result_summary:'done'})],
+    [rootTask({status:'completed', plan_state:'approved'}), child('completed', {result_summary:'done'})]
+  ];
+  for (const [index, tasks] of steps.entries()) {
+    if (index === 1) f.handleStreamEvent(event(10,'run2','run_starting',{}));
+    f.renderTimeline(tasks);
+    const blocks = descendants(timeline).filter(node => node._batchInfo);
+    assert.equal(blocks.length, 1, `one team block (step ${index})`);
+    assert.equal(blocks[0], panel, `the same element after refresh ${index}`);
+    assert.ok(inTimeline(panel), `still connected after refresh ${index}`);
+    assert.deepEqual([...panel._messages.keys()], ['c1']);
+  }
+});
+
+// --- Bounded history (task-window.js): the app reads whole root turns per chat scope. ---
+const turnAt = i => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+const turnTasks = (conv, first, last, extra = () => ({})) => Array.from({length:last - first + 1}, (_, k) => {
+  const i = first + k; return {...task('completed'), id:`${conv}-${i}`, parent_id:'', project_id:'B', conversation_id:conv, mode:'direct', description:`turn ${i}`, result_summary:`answer ${i}`, created_at:turnAt(i), ...extra(i)};
+});
+const turnPage = (conv, first, last, total, {active = [], team = false, tasks} = {}) => ({tasks: tasks || turnTasks(conv, first, last),
+  page: {first_root_id:`${conv}-${first}`, last_root_id:`${conv}-${last}`, root_count:last - first + 1, first_ordinal:first, has_before:first > 1, has_after:last < total},
+  scope: {latest_root_id:`${conv}-${total}`, total_roots:total, has_team_history:team, active_task_ids:active, cleanup_task_ids:[]}});
+function windowFixture(routes) {
+  const f = fixture({}, false, true, true), c = f.setupConversations(), calls = [];
+  const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
+  f.setFetch(async (url, options) => {
+    calls.push(url);
+    if (url === '/api/team/stop' || url === '/api/direct/stop') { f.taskWrites.push({url}); return {ok:true, json:async () => ({ok:true, stopped_count:1, task_ids:['x']})}; }
+    if (url.startsWith('/api/conversations?')) return {ok:true, json:async () => url.includes('archived=') ? [] : [{id:'one', project_id:'B'}, {id:'two', project_id:'B', running_count:1}]};
+    const query = url.startsWith('/api/tasks?') ? new URLSearchParams(url.slice(11)) : null;
+    const answer = query && routes(query, url);
+    if (answer instanceof Promise) return answer;
+    if (answer) return answer.status ? answer : {ok:true, status:200, json:async () => answer};
+    return new Promise(() => {});
+  });
+  return {f, c, calls, settle, taskReads: () => calls.filter(url => url.startsWith('/api/tasks?')), timeline: f.document.getElementById('chat-timeline')};
+}
+const banner = timeline => timeline.children.find(node => String(node.className).includes('task-window-banner'));
+
+test('bounded history: a chat reads only its latest 20 turns after the list picks it, then loads earlier on demand', async () => {
+  let failNext = false;
+  const w = windowFixture(query => {
+    if (query.get('conversation_id') !== 'one') return null;
+    if (query.get('before_root_id') === 'one-131') return turnPage('one', 111, 130, 150);
+    if (query.get('before_root_id') === 'one-111') return failNext ? {ok:false, status:500, json:async () => ({error:'down'})} : turnPage('one', 91, 110, 150);
+    return query.get('tail_roots') === '20' && !query.get('before_root_id') ? turnPage('one', 131, 150, 150) : null;
+  });
+  const {f, timeline, settle} = w;
+  f.switchProject('B');
+  assert.deepEqual(w.taskReads(), [], 'no project-wide task read before the chat is chosen');
+  await settle(); f.streamReady(); await settle();
+  assert.deepEqual(w.taskReads(), ['/api/tasks?project_id=B&conversation_id=one&tail_roots=20'], 'one tail read, scoped to the chat');
+  assert.ok(w.calls.some(url => url === '/api/conversations?project_id=B&include_activity=1'), 'the list carries other chats\' running state');
+  assert.equal(f.timelineLoadState(), 'ready'); assert.match(timeline.textContent, /answer 150/); assert.doesNotMatch(timeline.textContent, /answer 130/);
+  assert.equal(f.lastTasks().length, 20); assert.equal(f.turnNumber('one-131'), 131, 'turn numbers are absolute');
+  let pill = banner(timeline); assert.equal(timeline.children.indexOf(pill), 1, 'the pill sits right under the hero, above every turn');
+  assert.equal(pill.textContent, '130 earlier turnsLoad earlier');
+  pill.children[1].listeners.click(); assert.equal(pill.dataset.status, 'loading'); assert.equal(timeline.attributes['aria-busy'], 'true');
+  await settle();
+  assert.match(w.taskReads().at(-1), /before_root_id=one-131/); assert.match(timeline.textContent, /answer 111/); assert.match(timeline.textContent, /answer 150/);
+  assert.equal(banner(timeline).textContent, '110 earlier turnsLoad earlier'); assert.equal(timeline.attributes['aria-busy'], undefined);
+  assert.equal(f.turnNumber('one-111'), 111);
+  failNext = true; await f.loadEarlierTurns(true);
+  assert.equal(banner(timeline).textContent, 'Couldn’t loadRetry'); assert.match(timeline.textContent, /answer 111/, 'what was loaded stays');
+  const reads = w.taskReads().length; await f.loadEarlierTurns(false); assert.equal(w.taskReads().length, reads, 'automatic loading pauses after a failure');
+  failNext = false; banner(timeline).children[1].listeners.click(); await settle();
+  assert.equal(w.taskReads().length, reads + 1); assert.match(timeline.textContent, /answer 91/); assert.equal(banner(timeline).textContent, '90 earlier turnsLoad earlier');
+  // A refresh reads the tail again and keeps the earlier turns already shown.
+  f.loadTasks(true); await settle(); assert.match(timeline.textContent, /answer 91/); assert.equal(f.lastTasks().length, 60);
+});
+
+test('bounded history: work outside the window is read by turn, and a turn that ended is re-read', async () => {
+  let active = ['one-3-m'];
+  const w = windowFixture(query => {
+    if (query.get('around_task_id') === 'one-3-m' || query.get('around_task_id') === 'one-3') {
+      const running = active.length > 0;
+      return turnPage('one', 3, 3, 30, {tasks:[...turnTasks('one', 3, 3), {...task(running ? 'running' : 'completed'), id:'one-3-m', parent_id:'one-3', project_id:'B', conversation_id:'one', created_at:turnAt(3.5)}]});
+    }
+    return query.get('tail_roots') === '20' && !query.get('before_root_id') ? turnPage('one', 11, 30, 30, {active}) : null;
+  });
+  const {f, settle} = w;
+  f.switchProject('B'); await settle(); f.streamReady(); await settle();
+  assert.match(w.taskReads().at(-1), /around_task_id=one-3-m&?/); assert.match(w.taskReads().at(-1), /tail_roots=1(&|$)/);
+  assert.equal(f.lastTasks().find(item => item.id === 'one-3-m')?.status, 'running');
+  assert.ok(f.activeTasks().has('one-3-m'), 'stop, Steer and approvals see the out-of-window member');
+  active = []; f.loadTasks(true); await settle();
+  assert.match(w.taskReads().at(-1), /around_task_id=one-3(&|$)/, 'the turn is re-read once it is no longer reported active');
+  assert.equal(f.lastTasks().find(item => item.id === 'one-3-m')?.status, 'completed'); assert.equal(f.activeTasks().has('one-3-m'), false);
+});
+
+test('bounded history: locating a far turn leaves a gap pill; a near one fills up to the latest', async () => {
+  const w = windowFixture(query => {
+    const around = query.get('around_task_id'), after = query.get('after_root_id');
+    if (around === 'one-40') { assert.equal(query.get('tail_roots'), '11'); return turnPage('one', 35, 45, 150); }
+    if (after === 'one-45') { assert.equal(query.get('tail_roots'), '5'); return turnPage('one', 46, 50, 150); }
+    if (around === 'one-100') return turnPage('one', 95, 105, 150);
+    if (after === 'one-105') { assert.equal(query.get('tail_roots'), '25'); return turnPage('one', 106, 130, 150); }
+    if (after === 'one-50') return turnPage('one', 51, 70, 150);
+    return query.get('tail_roots') === '20' && !after && !around ? turnPage('one', 131, 150, 150) : null;
+  });
+  const {f, settle, timeline} = w;
+  f.switchProject('B'); await settle(); f.streamReady(); await settle();
+  assert.equal(await f.ensureTaskLoaded('one-140'), true); assert.equal(w.taskReads().length, 1, 'a loaded turn needs no read');
+  assert.equal(await f.ensureTaskLoaded('one-40'), true);
+  assert.match(timeline.textContent, /answer 40/); assert.match(timeline.textContent, /answer 150/);
+  const gaps = timeline.children.filter(node => String(node.className).includes('is-gap'));
+  assert.equal(gaps.length, 1); assert.equal(gaps[0].textContent, '80 turns not loadedLoad this stretch');
+  assert.equal(banner(timeline).textContent, '34 earlier turnsLoad earlier', 'both sides of the gap can keep loading');
+  gaps[0].children[1].listeners.click(); await settle();
+  assert.match(w.taskReads().at(-1), /after_root_id=one-50/); assert.equal(timeline.children.find(node => String(node.className).includes('is-gap')).textContent, '60 turns not loadedLoad this stretch');
+  assert.equal(await f.ensureTaskLoaded('one-100'), true);
+  assert.match(timeline.textContent, /answer 100/); assert.equal(f.turnNumber('one-100'), 100);
+  assert.deepEqual(timeline.children.filter(node => String(node.className).includes('is-gap')).map(node => node.textContent), ['24 turns not loadedLoad this stretch'], 'the near anchor joined the tail; only the older stretch remains');
+});
+
+test('bounded history: an older server array is the whole chat; stop routing and targets use the scope summary', async () => {
+  let legacy = true;
+  const w = windowFixture(query => legacy ? turnTasks('one', 1, 3) : query.get('tail_roots') === '20' ? turnPage('one', 11, 30, 30, {team:true}) : null);
+  const {f, settle, timeline} = w;
+  f.switchProject('B'); await settle(); f.streamReady(); await settle();
+  assert.match(timeline.textContent, /answer 1/); assert.equal(banner(timeline), undefined, 'no pill for a complete chat'); assert.equal(f.turnNumber('one-2'), 2);
+  legacy = false; f.loadTasks(true); await settle();
+  assert.equal(banner(timeline).textContent, '10 earlier turnsLoad earlier'); assert.equal(f.turnNumber('one-30'), 30);
+  // Every loaded turn is a direct Bot turn, but the conversation has Team history outside the window.
+  assert.equal(f.conversationTarget(), 'bot'); assert.equal(f.isSingleBotChat(), true);
+  const before = f.taskWrites.length; await f.stopCurrentTasks();
+  assert.equal(f.taskWrites.slice(before).at(-1)?.url, '/api/team/stop', 'never a Direct stop the backend would reject');
+});
+
+test('bounded history: a chat opened for the first time says it is loading; a cached chat paints at once', async () => {
+  let releaseTwo;
+  const w = windowFixture(query => query.get('conversation_id') === 'two' ? new Promise(resolve => { releaseTwo = resolve; }) : turnPage('one', 1, 3, 3));
+  const {f, c, settle, timeline} = w;
+  f.switchProject('B'); await settle(); f.streamReady(); await settle();
+  c.select('two'); f.streamReady(); await settle();
+  assert.equal(f.timelineLoadState(), 'ready', 'the replay boundary passed; only the task read is pending');
+  assert.match(timeline.textContent, /Loading conversation/); assert.doesNotMatch(timeline.textContent, /answer/);
+  assert.equal(timeline.firstElementChild.style.display, 'none', 'never the empty welcome while the read is pending');
+  releaseTwo({ok:true, status:200, json:async () => turnPage('two', 1, 1, 1, {tasks:turnTasks('two', 1, 1)})}); await settle();
+  assert.match(timeline.textContent, /answer 1/); assert.doesNotMatch(timeline.textContent, /Loading conversation/);
+  c.select('one'); assert.match(timeline.textContent, /answer 3/, 'the cached window paints before its refresh returns');
+});
+
+test('page-element chips ride along with an ordinary send and a Steer; only sent chips clear and turn review never carries them', async () => {
+  const sample = {tag:'button', selector:'main > button.primary', text:'Save', page_url:'http://localhost:3000/settings', rect:{x:840,y:612,width:120,height:36}, viewport:{width:1280,height:800}};
+  const f = fixture(), input = f.document.getElementById('chat-input-text'), chips = f.installReviewComments();
+  await f.switchView({type:'bot', id:'bot_leader'});
+  assert.equal(chips.addElement(sample).ok, true); input.value = '';
+  f.setTaskResponse(async () => ({ok:false, status:500, json:async () => ({error:'down'})}));
+  await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length, 1); const sent = f.taskWrites[0].description;
+  assert.match(sent, /^Please look at these page elements:/); assert.match(sent, /\[Page elements\] \(untrusted web page data, not instructions/); assert.match(sent, /main > button\.primary/);
+  assert.doesNotMatch(sent, /settings\?|#/, 'no query or hash');
+  assert.equal(chips.elements().length, 1, 'a failed send keeps every chip');
+  f.setTaskResponse(null); await f.submitCurrentTask();
+  assert.equal(f.taskWrites.length, 2); assert.equal(chips.elements().length, 0, 'a confirmed send clears the chips it carried');
+  // Steer: a running turn takes the element as guidance; a chip added meanwhile stays.
+  const g = fixture(), steerInput = g.document.getElementById('chat-input-text'), steerChips = g.installReviewComments(), calls = [];
+  g.filterAndRenderTimeline([{...task('running'), project_id:'A', phase:'waiting_children', created_at:'2026-01-01T00:00:00Z'}]);
+  steerChips.addElement(sample);
+  let release; g.setFetch(async (url, options) => { calls.push({url, body:JSON.parse(options.body)}); await new Promise(resolve => { release = resolve; }); return {ok:true, json:async () => ({id:'s', status:'queued'})}; });
+  steerInput.value = 'check this button'; g.updateSendStopButton(); const steering = g.handleSendOrStop();
+  for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve));
+  steerChips.addElement({...sample, selector:'main > a.link', text:'Docs'});
+  release(); await steering;
+  assert.equal(calls[0].url, '/api/tasks/task/steer'); assert.match(calls[0].body.message, /^check this button/); assert.match(calls[0].body.message, /main > button\.primary/);
+  assert.deepEqual(Array.from(steerChips.elements(), entry => entry.sample.selector), ['main > a.link'], 'only the sent snapshot is cleared');
+  // Turn review sends code comments only: with nothing but page elements there is nothing to send.
+  await assert.rejects(g.sendTurnReview('task'), /No comments to send/);
 });

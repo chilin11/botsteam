@@ -724,7 +724,7 @@
         if (!item) { item = this.buildMessage(root, node.id); root._messages.set(node.id, item); }
         setText(item.diagnostic, diagnostic); item.diagnostic.hidden = !diagnostic;
         keep.add(node.id);
-        this.renderMessage(root, item, {node, task, run, ...content, spokenHere, english});
+        this.renderMessage(root, item, {node, task, run, runs, ...content, spokenHere, english});
         if (spokenHere) {
           if (!root._speechOrder.has(node.id)) root._speechOrder.set(node.id, {at: Date.parse(first?.time || run?.endedAt || run?.time || task?.created_at) || 0, seq: first?.eventID || run?.endEventID || run?.eventID || 0, index: root._speechOrder.size});
           spoken.push(item);
@@ -763,7 +763,7 @@
       setText(root._refs.label, `${root._refs.title.textContent} · ${tasksByID ? root._batchInfo.taskIDs.length : 0} ${pick(english, "项任务", "tasks")} · ${text}${history}`);
     }
     renderMessage(root, item, content) {
-      const {node, task, run, english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
+      const {node, task, run, runs = [], english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
       item.taskID = node.work.task_id; item.employeeID = employeeID;
       item.li.dataset.taskId = item.taskID || node.id; item.li.dataset.state = node.state; item.li.dataset.spoken = String(content.spokenHere);
       const avatarKey = `${employeeID}:${emp?.avatar || ""}:${emp?.role || ""}`;
@@ -771,15 +771,31 @@
       setText(item.name, name); item.name.title = pick(english, `查看 ${name} 的任务详情`, `Inspect ${name}'s task`);
       setText(item.task, task?.title || node.work.title || ""); item.task.title = item.task.textContent;
       let status = node.state === "running" ? actionText(run, english, {path: this.o.path}) : node.label;
-      if (node.state === "approval") { const capability = this.o.capability?.(item.taskID); if (capability) status += ` · ${capability}`; }
+      const capability = node.state === "approval" ? this.o.capability?.(item.taskID) : "";
+      if (capability) status += ` · ${capability}`;
+      // The approval card itself sits above the composer; this only brings it into view.
+      item.authorize.hidden = !capability || !this.o.locateApproval;
+      setText(item.authorize, pick(english, "去授权", "Review approval"));
+      const authorizeLabel = pick(english, `查看 ${name} 的授权请求`, `Show ${name}'s approval request`); if (item.authorize.title !== authorizeLabel) { item.authorize.title = authorizeLabel; item.authorize.setAttribute("aria-label", authorizeLabel); }
+      // Expired approvals stay on the row after settlement; history replay rebuilds them.
+      const expired = window.BotsTeamMessageProjection?.expired?.(runs) || [];
+      const expiredText = expired.length ? (() => { const labels = [...new Set(expired.map(record => this.o.capabilityLabel?.(record.capability) || record.capability))].join(pick(english, "、", ", ")); return pick(english, `授权已过期 · 本次请求未执行 · ${labels}`, `Approval expired · this request did not run · ${labels}`) + (expired.length > 1 ? pick(english, `（${expired.length} 次）`, ` (${expired.length}×)`) : ""); })() : "";
+      item.expired.hidden = !expiredText; setText(item.expired, expiredText);
       item.status.dataset.retrying = String(node.state === "running" && !!run?.retry);
       setText(item.status, status); item.status.title = status;
       const busy = node.state === "stopping" || !!this.o.interrupting?.(root._ctx.rootID, employeeID);
       item.stop.hidden = !item.taskID || root._stopOwners.get(employeeID) !== item.taskID; item.stop.disabled = busy;
       const stopLabel = pick(english, `${busy ? "正在停止" : "停止"}本轮 ${name}`, `${busy ? "Stopping" : "Stop"} ${name} in this turn`); item.stop.title = stopLabel; item.stop.setAttribute("aria-label", stopLabel);
       setText(item.stop, pick(english, busy ? "■ 停止中" : "■ 停止", busy ? "■ Stopping" : "■ Stop"));
-      const actionable = node.state === "failed" && !!task && !task.control?.replacement_task_id && !!(this.o.continue || this.o.retry);
-      item.actions.hidden = !actionable; setText(item.resume, pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
+      // 定向补充: only a member that is running right now can take a targeted note.
+      const steerable = !busy && !!item.taskID && node.state === "running" && !!this.o.steerable?.(root._ctx.rootID, item.taskID), targeted = steerable && !!this.o.steering?.(item.taskID);
+      item.steer.hidden = !steerable; item.steer.setAttribute("aria-pressed", String(targeted));
+      const steerLabel = targeted ? pick(english, `取消补充给 ${name}，恢复整轮补充`, `Stop targeting ${name}; guide the whole turn`) : pick(english, `补充给 ${name}（协调员同步收到副本）`, `Guide ${name} only (the coordinator gets a copy)`);
+      item.steer.title = steerLabel; item.steer.setAttribute("aria-label", steerLabel);
+      setText(item.steer, pick(english, "↳ 补充", "↳ Guide"));
+      const afterExpiry = !!expiredText && terminal(task?.status) && node.state !== "failed";
+      const actionable = (node.state === "failed" || afterExpiry) && !!task && !task.control?.replacement_task_id && !task.loop_id && !!(this.o.continue || this.o.retry);
+      item.actions.hidden = !actionable; setText(item.resume, afterExpiry ? pick(english, "让它继续", "Let it continue") : pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
       item.resume.disabled = window.BotsTeamTargets?.available(emp) === false;
       const key = JSON.stringify([content.earlier, content.delivery, content.compact, content.source, terminal(task?.status), english, this.o.version?.()]);
       if (key === item.replyKey) { clearTimeout(item.timer); item.timer = null; item.pending = null; return; }
@@ -816,8 +832,13 @@
     }
     buildMessage(root, id) {
       const li = el("li", "team-chat-message"), avatar = el("span", "team-chat-avatar"), content = el("div", "team-chat-content"), head = el("div", "team-chat-head"), name = el("button", "team-chat-name"), status = el("span", "team-chat-status"), task = el("div", "team-chat-task"), source = el("div", "team-chat-source"), reply = el("div", "team-chat-reply message-markdown"), expand = el("button", "team-chat-expand"), stop = el("button", "team-chat-stop", "■");
-      name.type = expand.type = stop.type = "button";
-      const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop};
+      const steer = el("button", "team-chat-steer", "↳"); steer.hidden = true;
+      const authorize = el("button", "team-chat-authorize"); authorize.hidden = true;
+      const expired = el("p", "team-chat-expired"); expired.hidden = true;
+      name.type = expand.type = stop.type = steer.type = authorize.type = "button";
+      const item = {id, li, avatar, head, name, status, task, source, reply, expand, stop, steer, authorize, expired};
+      authorize.addEventListener("click", () => { if (!authorize.hidden && item.taskID) this.o.locateApproval?.(item.taskID); });
+      steer.addEventListener("click", () => { if (!steer.hidden && item.taskID) this.o.steer?.(root._ctx.rootID, item.taskID, item.employeeID); });
       item.diagnostic = el("p", "team-provider-failure");
       name.addEventListener("click", () => { if (item.taskID) this.o.focus?.(item.taskID); });
       expand.addEventListener("click", () => { root._openReplies.set(id, root._openReplies.get(id) !== true); this.setExpanded(root, item); });
@@ -827,7 +848,7 @@
       });
       const actions = el("div", "team-chat-actions"), resume = el("button", "text-btn"), reassign = el("button", "text-btn"); resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
       resume.addEventListener("click", () => this.o.continue?.(item.taskID)); reassign.addEventListener("click", () => this.o.retry?.(item.taskID));
-      head.append(name, status, stop); content.append(head, task, item.diagnostic, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
+      head.append(name, status, steer, stop); content.append(head, task, authorize, expired, item.diagnostic, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }
   window.BotsTeamTeamBlock = Object.freeze({model, extras, batch, taskNodes, rowContent, summary, actionText, nodeProgress, firstSentence, memberHeadline, plainText, issueCount, duration, DelegationDiagram, UI});

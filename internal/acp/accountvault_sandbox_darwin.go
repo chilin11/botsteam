@@ -190,14 +190,21 @@ func isolateDarwinAccountCommand(cmd *exec.Cmd, home string, native bool) error 
 	args = append(args, cmd.Args[1:]...)
 	env := cmd.Environ()
 	cmd.Env = nil
+	gradleOpts := ""
 	for _, kv := range env {
-		k, _, _ := strings.Cut(kv, "=")
+		k, value, _ := strings.Cut(kv, "=")
+		if k == "GRADLE_OPTS" {
+			gradleOpts = value
+			continue
+		}
 		if k == "HOME" || k == "CFFIXED_USER_HOME" || k == "SSH_CONNECTION" || strings.HasPrefix(k, "XDG_") || strings.HasPrefix(k, "GOOGLE_") || strings.HasPrefix(k, "GEMINI_") || removedEnv[k] {
 			continue
 		}
 		cmd.Env = append(cmd.Env, kv)
 	}
 	cmd.Env = append(cmd.Env, "HOME="+home, "CFFIXED_USER_HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local/share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "XDG_STATE_HOME="+filepath.Join(home, ".local/state"), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
+	// A persistent Gradle daemon holds the vault's caches open after the run.
+	cmd.Env = append(cmd.Env, "GRADLE_OPTS="+strings.TrimSpace(gradleOpts+" -Dorg.gradle.daemon=false"))
 	if native {
 		cmd.Env = append(cmd.Env, quotaFileTokenEnv+"=1")
 	} else {

@@ -42,6 +42,7 @@ final class ChatState {
     /** team_plan receipts keyed by the dispatching (parent) task, in event order. */
     final LinkedHashMap<String, List<JSONObject>> plans = new LinkedHashMap<>();
     final SteerState steering = new SteerState();
+    ChatCatchup catchup;
     ChatState(String project) { this(project, "", new ProjectData()); }
     ChatState(String project, String conversation, ProjectData common) {
         this.project = project; this.conversation = conversation; this.common = common;
@@ -84,6 +85,24 @@ final class ChatState {
         }
         tasks.clear(); tasks.putAll(replacement); loaded = true;
     }
+    /** Bounded history of this chat (empty and unused when the computer answers with full arrays). */
+    final TaskPage window = new TaskPage();
+    /** True once a bounded page arrived; false for an older computer's full snapshot. */
+    boolean paged;
+    /** An older computer's full snapshot: used as is, any bounded window is dropped. */
+    void legacy(JSONArray values) { window.clear(); paged = false; tasks(values); }
+    /** Bounded pages merged into the window, in read order; the transcript shows everything loaded. */
+    void pages(List<JSONObject> values) {
+        for (JSONObject value : values) window.apply(value);
+        paged = true; tasks(window.list());
+    }
+    /** The Bot of a directoryless direct chat (its page scope); empty for project conversations. */
+    String pageBot = "";
+    boolean pageDirect;
+    /** This chat's page query, or null when it is read in full (Loop/legacy views, other direct chats). */
+    String pageQuery(String anchor, String id, int count) { return TaskPage.query(project, conversation, pageBot, pageDirect, anchor, id, count); }
+    /** Absolute turn number when bounded history knows it; 0 otherwise. */
+    int turnNumber(String task) { return paged ? window.ordinal(task) : 0; }
     /**
      * The conversation's default send target, as the desktop app picks it (web/app.js
      * conversationTarget): the newest root round's Bot when that round was a direct
@@ -167,6 +186,14 @@ final class ChatState {
             case "text_delta": run.append(Kind.SPEECH, payload, id, run.lastTime); break;
             case "thinking_delta": run.append(Kind.THOUGHT, payload, id, run.lastTime); break;
             case "run_starting": run.employee = payload; break;
+            case "persist_round": {
+                JSONObject progress = json(payload);
+                int round = progress.optInt("round"), limit = progress.optInt("max_rounds");
+                if (round > 0 && round <= limit) {
+                    run.persistRound = round + "/" + limit; run.textBreak = true; run.phase = "running";
+                }
+                break;
+            }
             case "task_phase":
                 run.phase = string(json(payload), "phase");
                 if (run.phase.equals("waiting_children")) run.textBreak = true;
@@ -204,6 +231,9 @@ final class ChatState {
                 run.settledOrder = id; run.settledTime = run.lastTime;
                 String reply = string(result, "reply");
                 if (!reply.isEmpty()) run.reply = reply;
+                // Only a successful terminal event can carry server-validated copy references.
+                run.steerReports = type.equals("task_completed") && !reply.isEmpty()
+                        && (!result.has("status") || string(result, "status").equals("completed")) ? result.optJSONObject("steer_reports") : null;
                 if (type.equals("task_failed")) {
                     JSONObject f = result.optJSONObject("pi_failure");
                     run.failure = f == null ? ProviderNotice.legacyFailure(string(result, "summary"))
@@ -232,7 +262,8 @@ final class ChatState {
         for (JSONObject task : tasks.values()) if (belongs(task, conversation, bot, direct) && string(task, "parent_id").isEmpty()
                 && (string(task, "status").equals("running") || string(task, "status").equals("pending"))
                 && task.optJSONObject("loop") == null && string(task, "loop_id").isEmpty()
-                && !string(task, "phase").equals("cleanup_unknown") && !string(task, "phase").equals("waiting_cleanup")) roots.add(task);
+                && !string(task, "phase").equals("cleanup_unknown") && !string(task, "phase").equals("waiting_cleanup")
+                && !PlanFirst.awaiting(task)) roots.add(task); // a plan waiting for approval is decided, never steered
         roots.sort(Comparator.comparing((JSONObject task) -> string(task, "created_at")).thenComparing(task -> string(task, "id")));
         for (JSONObject task : roots) if (string(task, "phase").equals("waiting_children") || string(task, "status").equals("running")) return task;
         return roots.isEmpty() ? null : roots.get(0);
@@ -357,9 +388,10 @@ final class ChatState {
         final String key, task, id;
         final long firstId;
         final RunProgress progress = new RunProgress();
-        String employee = "", phase = "", status = "", reply = "", summary = "";
+        String employee = "", phase = "", status = "", reply = "", summary = "", persistRound = "";
         final StringBuilder text = new StringBuilder();
         boolean unconfirmed;
+        JSONObject steerReports;
         String captured = "";
         int thinkingChars; // The actual thinking text is stored only in its chronological segments.
         final Map<String, JSONObject> tools = new LinkedHashMap<>();

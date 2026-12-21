@@ -83,6 +83,12 @@ func TestEmployeeFastModeAPI(t *testing.T) {
 		t.Fatalf("expected supported=true fast=false, got %+v", got)
 	}
 
+	if w = post("/api/employees/bot_architect", map[string]any{"thinking_level": "invalid", "fast_mode": true}); w.Code != 400 {
+		t.Fatalf("invalid thinking accepted with Fast: %s", w.Body)
+	}
+	if got, err := db.GetEmployee(t.Context(), "bot_architect"); err != nil || got.FastMode {
+		t.Fatalf("failed patch changed Fast: %v %v", got, err)
+	}
 	// Non-boolean fast_mode is rejected.
 	if w = post("/api/employees/bot_architect", map[string]any{"fast_mode": "yes"}); w.Code != 400 {
 		t.Fatalf("non-bool fast_mode accepted: %d %s", w.Code, w.Body.String())

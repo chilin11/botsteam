@@ -12,6 +12,10 @@ func (c *Client) ConfirmStartup(ctx context.Context) (*EffectiveSettings, error)
 	if err != nil {
 		return nil, err
 	}
+	// session_start handlers complete before Pi answers get_state.
+	if err = c.checkPlanningReady(); err != nil {
+		return nil, err
+	}
 	provider, model, requested := c.cfg.ProviderID, c.cfg.ModelID, c.cfg.ThinkingLevel
 	var effective *EffectiveSettings
 	if (model != "" && state.Model.ID != model) || (provider != "" && state.Model.Provider != provider) {
@@ -28,19 +32,7 @@ func (c *Client) ConfirmStartup(ctx context.Context) (*EffectiveSettings, error)
 		if err != nil {
 			return nil, err
 		}
-		level := requested
-		if level == "" {
-			level = "off"
-		}
-		found := false
-		for _, available := range levels {
-			if available == level {
-				found = true
-			}
-		}
-		if !found && len(levels) > 0 {
-			level = levels[0]
-		}
+		level := c.runtimeThinking(provider, model, requested, levels)
 		if state.ThinkingLevel != level {
 			if _, err := c.Call(ctx, "set_thinking_level", map[string]any{"level": level}); err != nil {
 				return nil, err
@@ -72,4 +64,26 @@ func (c *Client) ConfirmStartup(ctx context.Context) (*EffectiveSettings, error)
 	}
 	effective.SessionID, effective.ACPResumed = state.SessionID, state.ACPResumed
 	return effective, nil
+}
+
+func (c *Client) checkPlanningReady() error {
+	if c.cfg.PlanningReady == nil {
+		return nil
+	}
+	select {
+	case <-c.cfg.PlanningReady:
+		return nil
+	default:
+		return errors.New("plan_first_readonly_unavailable")
+	}
+}
+
+func (c *Client) runtimeThinking(provider, id, requested string, levels []string) string {
+	m := ModelInfo{SupportedThinkingLevels: levels}
+	if !m.SupportsThinking(requested) {
+		models, _ := ListModels(c.cfg.AgentDir)
+		model, _ := ThinkingModel(models, provider, id)
+		m.DefaultThinkingLevel = model.DefaultThinkingLevel
+	}
+	return m.ResolveThinking(requested)
 }

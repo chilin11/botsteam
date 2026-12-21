@@ -2,8 +2,11 @@ package api
 
 import (
 	"botsteam/internal/permissions"
+	"botsteam/internal/store"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,7 +15,7 @@ import (
 	"unicode/utf8"
 )
 
-// Only independent numeric metadata leaves the file executor's write result.
+// Only independent numeric metadata enters the durable file activity result.
 // Never return a file body/patch or accept model-supplied counts as observations.
 type lineChanges struct {
 	Added   int `json:"added"`
@@ -172,7 +175,9 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		writeError(w, 403, "allowed project file required")
 		return
 	}
+	var published publishedEdit
 	if req.Name != "read" {
+		defer published.respond(ctx, s, w, run, req.CallID)
 		if err = s.services.Permissions.BeginFile(ctx, run, req.CallID, resource); err != nil {
 			writeError(w, 403, err.Error())
 			return
@@ -203,11 +208,22 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		return
 	}
 	// Revalidate after any approval delay before opening content.
-	if ctx.Err() != nil || s.allowedFile(run.Root, name) != nil {
+	if ctx.Err() != nil || s.validateRunRoot(ctx, run) != nil || s.allowedFile(run.Root, name) != nil {
 		writeError(w, 403, "project file changed or operation cancelled")
 		return
 	}
 	if req.Name != "read" {
+		release, ok := s.publications.Begin()
+		if !ok {
+			writeError(w, 409, "workspace publication in progress")
+			return
+		}
+		defer release()
+		leave, ok := s.rootPublication(w, run.Root)
+		if !ok {
+			return
+		}
+		defer leave()
 		unlock := lockLocalFile(run.Root, name)
 		defer unlock()
 	}
@@ -217,6 +233,7 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		return
 	}
 	defer root.Close()
+	initial, statErr := root.Lstat(name)
 	before, err := readText(root, name)
 	existed := err == nil
 	if err != nil && !(os.IsNotExist(err) && req.Name == "write") {
@@ -236,6 +253,10 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 			resp["concurrent_edit_warning"] = warn
 		}
 		writeJSON(w, 200, resp)
+		return
+	}
+	if existed != (statErr == nil) || statErr != nil && !os.IsNotExist(statErr) {
+		writeError(w, 409, "file changed during operation; inspect before retrying")
 		return
 	}
 	if req.Name == "edit" && fileVersion(before) != args.ExpectedVersion {
@@ -261,7 +282,12 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		writeError(w, 500, "cannot create file checkpoint")
 		return
 	}
-	defer root.Remove(tmp)
+	keepDisplaced := false
+	defer func() {
+		if !keepDisplaced {
+			_ = root.Remove(tmp)
+		}
+	}()
 	_, err = f.WriteString(after)
 	if err == nil {
 		err = f.Sync()
@@ -271,22 +297,78 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		err = closeErr
 	}
 	mode := os.FileMode(0644)
-	if st, e := root.Stat(name); e == nil {
-		mode = st.Mode().Perm()
+	if existed {
+		mode = initial.Mode().Perm()
 	}
 	if err == nil {
 		err = root.Chmod(tmp, checkpointMode(mode))
 	}
-	// Catch non-cooperating editor/shell changes before publication. This is not
-	// an OS filesystem transaction; external writers still have a final race.
-	if err == nil {
+	unchanged := func() bool {
+		if s.allowedFile(run.Root, name) != nil {
+			return false
+		}
 		current, readErr := readText(root, name)
-		if s.allowedFile(run.Root, name) != nil || (readErr == nil) != existed || (readErr != nil && !os.IsNotExist(readErr)) || string(current) != string(before) {
+		st, e := root.Lstat(name)
+		if !existed {
+			return os.IsNotExist(readErr) && os.IsNotExist(e)
+		}
+		return readErr == nil && e == nil && os.SameFile(initial, st) && initial.Mode() == st.Mode() && string(current) == string(before)
+	}
+	var seq int64
+	if err == nil && class == permissions.PathNormal && s.store != nil {
+		if !unchanged() {
 			writeError(w, 409, "file changed during operation; inspect before retrying")
 			return
 		}
+		n := store.NativePublication{TaskID: run.TaskID, RunID: run.RunID, Path: filepath.ToSlash(name), BeforeRawSHA256: fileVersion(before), AfterRawSHA256: fileVersion([]byte(after)), BeforeExists: existed, AfterExists: true, Mode: uint32(mode.Perm())}
+		seq, err = s.store.BeginNativePublication(ctx, run.ProjectID, run.EmployeeID, n)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
+		} // legacy runtime without a durable Run is never restorable
 	}
-	if err == nil {
+	var confirmed bool
+	if err == nil && seq != 0 && restoreSupported {
+		var vault *os.File
+		object := "native-" + secret()
+		if existed {
+			vault, _ = s.recoveryVault(ctx, run.Root)
+			if vault != nil {
+				defer vault.Close()
+				if err = s.store.ReserveRetainedFile(ctx, object, "", filepath.ToSlash(name), seq); err != nil {
+					writeError(w, 409, "cannot register prior file")
+					return
+				}
+			}
+		}
+		if !existed || vault != nil {
+			err = s.validateRunRoot(ctx, run)
+			if err == nil {
+				confirmed, keepDisplaced, err = s.publishNativeTracked(run.Root, tmp, name, mode, fileVersion(before), fileVersion([]byte(after)), existed, vault, object)
+			}
+			if keepDisplaced {
+				writeError(w, 409, "concurrent edit or sync error; prior file protected; inspect before retrying")
+				return
+			}
+			if confirmed {
+				_ = s.store.ConfirmNativePublication(ctx, seq)
+			} else if vault != nil {
+				if releaseErr := s.store.ReleaseNativeReservation(context.WithoutCancel(ctx), object, seq); releaseErr != nil {
+					writeError(w, 409, "cannot release prior file reservation")
+					return
+				}
+			}
+			if err != nil {
+				writeError(w, 409, "file publication failed; inspect before retrying")
+				return
+			}
+		}
+	}
+	if err == nil && !confirmed {
+		// Check again after vault setup or a failed exchange, immediately before rename.
+		if ctx.Err() != nil || s.validateRunRoot(ctx, run) != nil || !unchanged() {
+			writeError(w, 409, "file changed during operation; inspect before retrying")
+			return
+		}
 		err = publishCheckpoint(root, tmp, name, mode)
 	}
 	if windowsReplaceDenied(err) {
@@ -304,5 +386,5 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 	if changes := s.observeWrite(run, req.Name, filepath.ToSlash(name), string(before), after, existed, true); changes != nil {
 		result["changes"] = changes
 	}
-	writeJSON(w, 200, result)
+	published = publishedEdit{path: filepath.ToSlash(name), before: string(before), after: after, existed: existed, exact: true, result: result}
 }

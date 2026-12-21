@@ -48,7 +48,8 @@ func (s *Server) projectRoot(r *http.Request, id string) (string, error) {
 	}
 	return filepath.Abs(root)
 }
-func (s *Server) allowedFile(root, name string) error {
+func (s *Server) allowedFile(root, name string) error { return s.checkFilePath(root, name, false) }
+func (s *Server) checkFilePath(root, name string, verified bool) error {
 	if !filepath.IsLocal(name) || blockedPath(name) {
 		return errors.New("protected or non-local path")
 	}
@@ -73,7 +74,9 @@ func (s *Server) allowedFile(root, name string) error {
 		target := filepath.Join(root, name)
 		rel, err := filepath.Rel(data, target)
 		if err == nil && (rel == "." || filepath.IsLocal(rel)) {
-			return errors.New("application data is protected")
+			if !verified && !s.registeredWorktree(root) {
+				return errors.New("application data is protected")
+			}
 		}
 	}
 	return nil
@@ -105,10 +108,10 @@ func readText(root *os.Root, name string) ([]byte, error) {
 	return raw, nil
 }
 func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
-	if s.serveRemoteFile(w, r, "list") {
+	if !hasSelector(r.URL.Query()) && s.serveRemoteFile(w, r, "list") {
 		return
 	}
-	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
+	rootPath, err := s.viewRoot(r, r.URL.Query().Get("project_id"))
 	if writeRootUnavailable(w, err) {
 		return
 	}
@@ -123,6 +126,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 	files := make([]string, 0)
+	verified := hasSelector(r.URL.Query()) && s.registeredWorktree(rootPath)
 	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -133,7 +137,7 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 		if len(files) >= 5000 {
 			return fs.SkipAll
 		}
-		if s.allowedFile(rootPath, filepath.FromSlash(name)) != nil {
+		if s.checkFilePath(rootPath, filepath.FromSlash(name), verified) != nil {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -153,10 +157,10 @@ func (s *Server) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, files)
 }
 func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
-	if s.serveRemoteFile(w, r, "read") {
+	if !hasSelector(r.URL.Query()) && s.serveRemoteFile(w, r, "read") {
 		return
 	}
-	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
+	rootPath, err := s.viewRoot(r, r.URL.Query().Get("project_id"))
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -185,6 +189,7 @@ func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		workspaceSelector
 		ProjectID       string `json:"project_id"`
 		Path            string `json:"path"`
 		Content         string `json:"content"`
@@ -202,10 +207,14 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	if req.Version == "" && req.ExpectedVersion != "" {
 		req.Version = req.ExpectedVersion
 	}
-	if s.serveRemoteSave(w, r, req.ProjectID, req.Path, req.Version, req.Content, req.Base) {
+	if err := req.attach(r); err != nil {
+		writeError(w, 409, err.Error())
 		return
 	}
-	rootPath, err := s.projectRoot(r, req.ProjectID)
+	if !hasSelector(r.URL.Query()) && s.serveRemoteSave(w, r, req.ProjectID, req.Path, req.Version, req.Content, req.Base) {
+		return
+	}
+	rootPath, err := s.viewRoot(r, req.ProjectID)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -218,6 +227,11 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 428, "version required; read the file first (use new for creation)")
 		return
 	}
+	leave, ok := s.rootPublication(w, rootPath)
+	if !ok {
+		return
+	}
+	defer leave()
 	unlock := lockLocalFile(rootPath, req.Path)
 	defer unlock()
 	root, err := os.OpenRoot(rootPath)
@@ -268,6 +282,12 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 		err = root.Chmod(tmp, checkpointMode(mode))
 	}
 	if err == nil {
+		if hasSelector(r.URL.Query()) || r.URL.Query().Has("task_id") {
+			if check, e := s.viewRoot(r, req.ProjectID); e != nil || check != rootPath {
+				writeError(w, 409, "workspace_binding_changed")
+				return
+			}
+		}
 		err = publishCheckpoint(root, tmp, req.Path, mode)
 	}
 	if windowsReplaceDenied(err) {
@@ -281,10 +301,21 @@ func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request) {
 	writeSaved(w, req.Path, fileVersion([]byte(req.Content)), req.Content, merged)
 }
 func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
-	if s.serveRemoteFile(w, r, "diff") {
+	if strings.TrimSpace(r.URL.Query().Get("source")) == "turn" {
+		sealed, err := s.sealedManagedTurn(r)
+		if err != nil {
+			writeError(w, 409, "turn snapshot unavailable")
+			return
+		}
+		if sealed != nil {
+			s.sealedFileDiff(w, r, sealed)
+			return
+		}
+	}
+	if !hasSelector(r.URL.Query()) && s.serveRemoteFile(w, r, "diff") {
 		return
 	}
-	rootPath, err := s.projectRoot(r, r.URL.Query().Get("project_id"))
+	rootPath, err := s.viewRoot(r, r.URL.Query().Get("project_id"))
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return

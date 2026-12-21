@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -45,6 +46,15 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 	root := filepath.Join(dir, "workspace")
 	agent := filepath.Join(dir, "private/agent")
 	os.MkdirAll(root, 0700)
+	if gate {
+		for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "commit", "-qm", "baseline", "--allow-empty"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = root
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatal(err, string(out))
+			}
+		}
+	}
 	os.MkdirAll(agent, 0700)
 	const page = `<!doctype html><html><body><h1>Hello World</h1><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg></body></html>`
 	const shortReply = "Created [hello.html](./hello.html). File read back; preview requested, not visually verified."
@@ -153,6 +163,9 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 				sawObserved.Store(true)
 			}
 			if reviewerCalls.Add(1) == 1 {
+				if gate && (!strings.Contains(user.String(), `"review_packet"`) || !strings.Contains(user.String(), `"attribution":"dependency_observed"`) || !strings.Contains(user.String(), `"diff":"@@`) || strings.Contains(system.String(), `"review_packet"`)) {
+					t.Errorf("review packet=%v attribution=%v diff=%v system changed=%v", strings.Contains(user.String(), `"review_packet"`), strings.Contains(user.String(), `"attribution":"dependency_observed"`), strings.Contains(user.String(), `"diff":"@@`), strings.Contains(system.String(), `"review_packet"`))
+				}
 				call("review-read", "read", map[string]any{"path": "hello.html"})
 			} else {
 				final("Reviewed actual hello.html file: Hello World exists. No visual test performed.")
@@ -181,7 +194,7 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 				for _, candidate := range roster {
 					owners[candidate.Focus] = candidate.ID
 				}
-				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-gate", "summary": "Create a page", "review": true, "reviewer_id": owners["Check static page artifacts"], "tasks": []any{
+				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-gate", "summary": "Create a page", "review": true, "review_scope": "changes", "reviewer_id": owners["Check static page artifacts"], "tasks": []any{
 					map[string]any{"key": "page", "assigned_employee_id": owners["Build static page artifacts"], "assessment": map[string]any{"work_class": "routine", "selection_reason": "Owns static page artifacts", "required_tools": []string{"files"}}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
 				}})
 			} else if batch {
@@ -243,12 +256,15 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 		t.Fatal(err)
 	}
 	bridgeURL := ""
-	eng := engine.NewEngine(db, engine.Options{PiPath: piPath, AgentDir: agent, MaxConcurrentRuns: 1, PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
+	var srv *api.Server
+	eng := engine.NewEngine(db, engine.Options{ReviewProbe: func(ctx context.Context, t *core.Task, root string, visit func() error) error {
+		return srv.ReviewProbe(ctx, t, root, visit)
+	}, PiPath: piPath, AgentDir: agent, MaxConcurrentRuns: 1, PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ReadOnly: task.ReadOnly, ReviewOnly: task.Kind == core.TaskKindReview})
 		return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
 	}})
 	defer eng.Close(context.Background())
-	srv := api.NewServer(db, eng, nil, root)
+	srv = api.NewServer(db, eng, nil, root)
 	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: filepath.Join(dir, "private")})
 	bridge := httptest.NewServer(srv)
 	defer bridge.Close()

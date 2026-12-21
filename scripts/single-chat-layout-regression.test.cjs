@@ -38,6 +38,42 @@ if (process.versions.electron) {
       if (Math.abs(team.tl-team.tr)>1 || Math.abs(team.cl-team.cr)>1 || team.composer>801 || Math.abs(team.timelineCenter-team.composerCenter)>2 || (!open && (team.tl<=28 || Math.abs(team.tl-team.cl)>1))) throw new Error(`team layout not centered: ${JSON.stringify({open,...team})}`);
     }
     await win.webContents.executeJavaScript(`document.querySelector('#files-drawer').classList.remove('open')`);
+    // Compare measured positions, not just the formatted text: changes and partial markers vary by turn.
+    await win.webContents.insertCSS(fs.readFileSync(path.join(root, 'web/team-block.css'), 'utf8'));
+    for (const file of ['dom.js','turn-usage.js','turn-changes.js']) await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'web',file),'utf8'));
+    await win.webContents.executeJavaScript(`(async () => {
+      const host = document.querySelector('#chat-timeline');
+      for (const lang of ['zh', 'en']) {
+        host.replaceChildren();
+        const usage = new BotsTeamTurnUsage({language:()=>lang,scope:()=>lang,project:()=>({id:'p'}),name:id=>id,api:async url=>{
+          const id = url.split('/')[3], i = Number(id.at(-1));
+          const tokens = {total:[237,35278001,299450,1336][i],input:[14,0,99,0][i],cache_read:[86,100,1,0][i],cache_write:0};
+          const speed = {output_tokens:[7,112,1220,80][i],duration_ms:1000,measured_calls:1,partial:i===2};
+          return {ok:true,json:async()=>({ready:true,task_id:id,project_id:'p',tokens,speed,complete:i!==2,status:i===2?'interrupted':'completed',bots:[{employee_id:'bot',known_runs:1,runs:1,tokens,speed}]})};
+        }});
+        for (const team of [false,true]) for (let i=0;i<4;i++) {
+          const id=lang+team+i, group={id,root:{id,status:'completed'},children:[]}, card=usage.card(group);
+          if (!team) { host.append(card); continue; }
+          const changes=document.createElement('details'), head=document.createElement('summary'), title=document.createElement('span');
+          changes.className='turn-changes'; title.textContent=i===1?'Changes · 12 files':'Changes'; head.append(title); changes.append(head);
+          host.append(BotsTeamTurnChanges.footer(group,[changes,card]));
+        }
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        for (const width of [680,460,310,265,180]) {
+          host.style.cssText='width:'+width+'px; padding:0; overflow:visible';
+          const metrics=[...host.querySelectorAll('.turn-usage-meta')];
+          if (metrics.length!==8) throw Error('missing turn summaries');
+          for (const kind of ['tokens','cache','speed']) {
+            const xs=metrics.map(row=>row.querySelector('.is-'+kind+' .usage-value')).filter(Boolean).map(el=>el.getBoundingClientRect().left);
+            if (xs.length!==(kind==='cache'?6:8) || Math.max(...xs)-Math.min(...xs)>1) throw Error('misaligned '+[lang,width,kind,xs]);
+          }
+          for (const metric of host.querySelectorAll('.usage-metric')) {
+            const rect=metric.getBoundingClientRect(), bounds=host.getBoundingClientRect();
+            if (rect.right>bounds.right+1 || rect.left<bounds.left-1 || metric.scrollWidth>metric.clientWidth+1) throw Error('overflow '+[lang,width,metric.textContent]);
+          }
+        }
+      }
+    })()`);
     // Exercise the real footer markup, styles and composer with fixture state, not a live host.
     const js = code => win.webContents.executeJavaScript(code);
     win.webContents.session.webRequest.onBeforeRequest((req, done) => done({cancel:

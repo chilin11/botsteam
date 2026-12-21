@@ -18,6 +18,8 @@ static void recordToPID(pid_t pid, CGEventRef e) { assert(pid == 74); recordEven
 #undef main
 
 static pid_t front = 74, hit = 74, keyOwner = 74;
+static double idleMS = 1e9;
+static double fakeIdle(void) { return idleMS; }
 static NSString *bundle = @"test.event-fixture";
 static pid_t fakeFront(void) { return front; }
 static pid_t fakeOwner(const CGPoint *p) { return p ? hit : keyOwner; }
@@ -25,7 +27,7 @@ static NSString *fakeBundle(pid_t pid) { assert(pid == front); return bundle; }
 static void reset(void) { while (count) CFRelease(recorded[--count]); }
 static void check(NSDictionary *payload) { assert([run(payload)[@"ok"] isEqual:@YES]); }
 int main(void) { @autoreleasepool {
-    foreground = fakeFront; bundleForPID = fakeBundle; inputOwner = fakeOwner;
+    foreground = fakeFront; bundleForPID = fakeBundle; inputOwner = fakeOwner; hidIdleMS = fakeIdle;
     NSDictionary *g = geometry(); // Only display metadata is real; no AX queries or screen pixels.
     assert([g[@"foreground_pid"] intValue] == 74);
     NSDictionary *k = @{@"op":@"key", @"code":@1, @"flags":@(kCGEventFlagMaskCommand | kCGEventFlagMaskShift), @"geometry":g};
@@ -66,8 +68,18 @@ int main(void) { @autoreleasepool {
         assert([run(k)[@"error"] isEqual:@"protected"] && [run(text)[@"error"] isEqual:@"protected"] && [run(a)[@"error"] isEqual:@"protected"] && !count);
     }
     assert([run(@{@"op":@"type", @"text":@"x"})[@"error"] isEqual:@"focus"] && !count);
+    // Live user input inside the window wins over a standing grant; this helper's own
+    // previous delivery (as old as the HID clock) does not count as the user.
+    bundle = @"test.event-fixture";
+    NSMutableDictionary *guarded = [k mutableCopy]; guarded[@"user_idle_ms"] = @1000;
+    idleMS = 200; assert([run(guarded)[@"error"] isEqual:@"user_active"] && !count);
+    guarded[@"own_input_ago_ms"] = @900; assert([run(guarded)[@"error"] isEqual:@"user_active"] && !count);
+    guarded[@"own_input_ago_ms"] = @250; check(guarded); assert(count == 2); reset();
+    idleMS = 1500; [guarded removeObjectForKey:@"own_input_ago_ms"]; check(guarded); reset();
+    idleMS = 200; check(k); reset(); // an individually approved action is not gated
+    idleMS = 1e9;
     a[@"op"] = @"move"; a[@"geometry"] = @{@"foreground_pid":@74};
     assert([run(a)[@"error"] isEqual:@"geometry"] && !count);
-    puts("Native events, PID binding, foreign hit and protected-target rejection passed; zero OS posts.");
+    puts("Native events, PID binding, foreign hit and protected-target rejection, user-activity yield passed; zero OS posts.");
     return 0;
 } }

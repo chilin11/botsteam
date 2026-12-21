@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"time"
 )
 
 // beforeWrite is optional and synchronous. Until it succeeds no bytes of this
@@ -44,7 +46,19 @@ func (c *Client) send(ctx context.Context, record any, beforeWrite func() error)
 	result := make(chan error, 1)
 	go func() {
 		defer func() { <-c.writeSem }()
-		_, err := stdin.Write(append(b, '\n'))
+		wire := append(b, '\n')
+		cmd, ok := record.(commandEnvelope)
+		first := ok && cmd.Type == "prompt" && c.observer != nil && c.firstPromptID.CompareAndSwap(nil, new(cmd.ID))
+		if first && c.observer.WriteStart != nil {
+			c.observer.WriteStart(time.Now())
+		}
+		n, err := stdin.Write(wire)
+		if err == nil && n != len(wire) {
+			err = io.ErrShortWrite
+		}
+		if first && err == nil && c.observer.WriteComplete != nil {
+			c.observer.WriteComplete(time.Now())
+		}
 		result <- err
 	}()
 	select {

@@ -1,7 +1,7 @@
-// Browser-panel controls for a project's ONE user-started preview service (a dev
-// server that outlives agent Runs) and, for SSH projects, the remote ports that
-// are listening. Every action is an explicit click; nothing starts or navigates
-// on its own. Server text is rendered with textContent only.
+// Browser-panel controls for a project's ONE preview service (a dev server that
+// outlives agent Runs; a local Bot may also start it after a one-time approval)
+// and, for SSH projects, the remote listening ports. The panel acts only on
+// explicit clicks; it never navigates on its own. Server text uses textContent.
 (function () {
   "use strict";
   const node = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== undefined) el.textContent = text; return el; };
@@ -57,11 +57,22 @@
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
       return data;
     }
+    // A separate workspace has its own service; a blocked selection never falls back to the main folder's.
+    async workspaceView(sequence) {
+      const ws = this.o.workspace?.();
+      if (!ws) return { selector: null };
+      const project = this.o.project()?.id, view = await ws.ready();
+      if (sequence !== this.sequence || view.stale || view.projectID !== project || project !== this.o.project()?.id) return null;
+      const unusable = ws.unusable(view);
+      if (unusable) throw new Error(ws.reason(unusable));
+      return view;
+    }
     async refresh() {
       const project = this.o.project(); if (!project?.id) return;
       const sequence = this.sequence;
       try {
-        const data = await this.request(`/api/preview-services?project_id=${encodeURIComponent(project.id)}`);
+        const view = this.o.workspace?.() ? await this.workspaceView(sequence) : { selector: null }; if (!view) return;
+        const data = await this.request(`/api/preview-services?project_id=${encodeURIComponent(project.id)}${window.BotsTeamSessionWorkspace?.query(view.selector) || ""}`);
         if (sequence !== this.sequence) return;
         this.status = data.service || {}; this.error = "";
       } catch (error) { if (sequence === this.sequence) this.error = error.message; }
@@ -91,6 +102,8 @@
       }
       this.busy = true; this.render();
       try {
+        const view = this.o.workspace?.() ? await this.workspaceView(sequence) : { selector: null }; if (!view) return;
+        if (view.selector) Object.assign(body, view.selector);
         const data = await this.request("/api/preview-services", { method: "POST", body });
         if (sequence !== this.sequence) return;
         this.status = data.service || {}; this.error = "";

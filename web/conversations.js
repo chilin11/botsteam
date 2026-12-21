@@ -7,9 +7,14 @@
   // Model overrides are versioned by the server. Compare visible/dispatch fields
   // separately so unchanged polls don't rebuild the conversation rail or composer;
   // the kept object still receives every other field (e.g. updated_at) in place.
-  const railFields = ["title", "title_source", "archived", "model_revision", "turn_count", "active_count"];
+  // running_count / cleanup_count (include_activity=1) carry each chat's live state, since
+  // bounded history only holds task windows for chats that were opened.
+  const railFields = ["title", "title_source", "archived", "model_revision", "turn_count", "active_count", "running_count", "cleanup_count"];
   const sameRailConversation = (current, incoming) => current &&
     railFields.every(key => current[key] === incoming[key]);
+  // Server status words from the shared Recent read (sidebar-recent.js). These states stay
+  // visible however far down the chat is; "unknown" is shown as such, never as idle.
+  const PINNED = new Set(["needs_attention", "failed"]);
   class Conversations {
     // options: api(url, init), project(), language(), icon(el, name, size), onSelect(id), notice(message, error)
     constructor(options) { this.o = options; this.loops = window.BotsTeamLoops?.Rail ? new window.BotsTeamLoops.Rail({api: options.api, project: options.project, language: options.language, onChange: () => options.rerender?.()}) : null; this.list = []; this.archived = []; this.loopConversations = new Map(); this.selected = ""; this.scope = ""; this.sequence = 0; this.navigation = 0; this.showArchived = false; this.editing = ""; this.editDrafts = new Map(); this.busy = false; this.deleted = new Set(); }
@@ -71,7 +76,7 @@
       this.remember(); this.o.onSelect(this.selected);
     }
     async fetchList(scope, archived) {
-      const response = await this.o.api(`/api/conversations?project_id=${encodeURIComponent(scope)}${archived ? "&archived=1" : ""}`);
+      const response = await this.o.api(`/api/conversations?project_id=${encodeURIComponent(scope)}${archived ? "&archived=1" : "&include_activity=1"}`);
       const data = await response.json();
       if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
       if (!Array.isArray(data)) throw new Error("Invalid conversation list");
@@ -211,8 +216,14 @@
     }
     // Everything render() reads. Task snapshots arrive often; an identical rail is not rebuilt
     // (keeps keyboard focus and avoids rebuilding every row and its icons).
+    status(item) { const value = this.o.status?.(item); return value?.state && value.label ? value : null; }
+    running(state, live, cleanup) {
+      return state?.state !== "needs_attention" && (live || (!cleanup && state?.state === "running"));
+    }
     railSignature(live, cleanup) {
-      const flags = id => [live.has(id), cleanup.has(id)], row = item => [item.id, this.title(item), item.title ?? "", item.archived, item.active_count, ...flags(item.id)];
+      const tag = item => { const value = this.o.workspaceTag?.(item); return value ? [value.kind, value.text, value.title] : null; };
+      const state = item => { const value = this.status(item); return value ? [value.state, value.label] : null; };
+      const flags = id => [live.has(id), cleanup.has(id)], row = item => [item.id, this.title(item), item.title ?? "", item.archived, item.active_count, item.running_count, item.cleanup_count, ...flags(item.id), tag(item), state(item)];
       const loops = (this.loops?.current(this.scope) || []).map(job => [job.id, job.conversation_id, job.title, job.goal, job.status, job.current_task_id, this.loops.waiting(job), this.loops.status(job), ...flags(job.conversation_id)]);
       return JSON.stringify([this.o.language(), this.scope, this.selected, this.editing, this.busy, !!this.showOlder, !!this.showArchived, !!this.archiveError, this.list.map(row), this.archived.map(row), loops]);
     }
@@ -228,9 +239,12 @@
       add.title = this.text("新对话", "New conversation"); add.setAttribute("aria-label", add.title); this.o.icon(add, "plus", 14);
       add.disabled=this.busy;
       add.addEventListener("click", event => { event.stopPropagation(); this.create(); });
-      head.append(label, add); container.appendChild(head);
+      const running = new Set(this.list.filter(item => this.running(this.status(item), live.has(item.id), cleanup.has(item.id))).map(item => item.id));
+      head.appendChild(label);
+      if (running.size) head.appendChild(node("span", "conversation-live-count", this.text(`${running.size} 个运行中`, `${running.size} running`)));
+      head.appendChild(add); container.appendChild(head);
       const list = node("div", "conversation-list"); list.id = "project-conversation-rows"; list.setAttribute("role", "list");
-      const recent = this.list.filter((item, index) => index < 5 || item.id === this.selected || item.id === this.editing);
+      const recent = this.list.filter((item, index) => index < 5 || item.id === this.selected || item.id === this.editing || running.has(item.id) || PINNED.has(this.status(item)?.state));
       const hiddenCount = this.list.length - recent.length;
       const paintRows = () => {
         list.replaceChildren();
@@ -290,8 +304,9 @@
       container.appendChild(list);
     }
     row(item, live, cleanup = false) {
-      const cleanupOnly = cleanup && !live, blocked = live || cleanup || item.active_count > 0;
-      const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (live ? " is-running" : cleanupOnly ? " is-cleanup" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
+      const state = this.status(item), running = this.running(state, live, cleanup);
+      const cleanupOnly = cleanup && !live, blocked = live || running || cleanup || item.active_count > 0;
+      const row = node("div", "conversation-row" + (item.id === this.selected ? " is-active" : "") + (running ? " is-running" : cleanupOnly ? " is-cleanup" : "")); row.setAttribute("role", "listitem"); row.dataset.conversationId = item.id;
       if (this.editing === item.id) {
         const input = node("input", "conversation-rename"); input.type = "text"; input.value = this.editDrafts.get(item.id) ?? item.title ?? ""; input.maxLength = 120; input.disabled = this.busy;
         input.setAttribute("aria-label", this.text("对话名称", "Conversation name"));
@@ -315,14 +330,34 @@
       main.setAttribute("aria-current", item.id === this.selected ? "true" : "false");
       const dot = node("span", "conversation-dot"); dot.setAttribute("aria-hidden", "true");
       const name = node("span", "conversation-title", this.title(item)); main.title = this.title(item) + (cleanupOnly ? this.text(" · 清理待核验", " · Cleanup unconfirmed") : "");
-      main.append(dot, name); main.addEventListener("click", () => this.select(item.id));
+      main.append(dot, name);
+      if (running) {
+        const text = this.text("运行中", "Running");
+        row.dataset.status = "running";
+        main.appendChild(node("span", "conversation-live", text));
+        main.title += ` · ${text}`;
+      } else if (state && (PINNED.has(state.state) || state.state === "unknown")) {
+        row.dataset.status = state.state; main.append(node("span", `conversation-status is-${state.state === "needs_attention" ? "attention" : state.state}`, state.label));
+        main.title += ` · ${state.label}`;
+      }
+      main.addEventListener("click", () => this.select(item.id));
+      // Session workspace tag (⑂ 独立 / 准备中 / 待核验 / 已移除). The selected row's tag opens the
+      // workspace menu (finish: merge / branch / discard); others only label the row.
+      const tag = this.o.workspaceTag?.(item);
+      let tagNode = null;
+      if (tag) {
+        const menu = item.id === this.selected && this.o.workspaceMenu;
+        tagNode = node(menu ? "button" : "span", `conversation-workspace-tag is-${tag.kind}`, tag.text); tagNode.title = tag.title || tag.text;
+        if (menu) { tagNode.type = "button"; tagNode.setAttribute("aria-label", `${tag.text} · ${this.text("工作区菜单", "Workspace menu")}`); tagNode.setAttribute("aria-haspopup", "dialog"); tagNode.addEventListener("click", event => { event.stopPropagation(); this.o.workspaceMenu(item.id); }); }
+        else main.title += ` · ${tag.text}`;
+      }
       main.addEventListener("dblclick", () => { this.editing = item.id; this.o.rerender(); });
       const rename = node("button", "conversation-action icon"); rename.type = "button"; rename.title = this.text("重命名", "Rename"); rename.setAttribute("aria-label", rename.title); this.o.icon(rename, "pencil", 13);
       rename.addEventListener("click", () => { this.editing = item.id; this.o.rerender(); });
       rename.disabled=this.busy;
       const archive = node("button", "conversation-action icon"); archive.type = "button"; archive.title = cleanupOnly ? this.text("清理待核验，暂不能归档", "Cleanup unconfirmed; cannot archive yet") : blocked ? this.text("任务未结算，暂不能归档", "Tasks unsettled; cannot archive yet") : this.text("归档", "Archive"); archive.setAttribute("aria-label", archive.title); archive.disabled = blocked || this.busy; this.o.icon(archive, "archive", 13);
       archive.addEventListener("click", () => this.archive(item.id, true));
-      row.append(main, rename, archive, this.deleteButton(item,blocked));
+      row.append(main, ...(tagNode ? [tagNode] : []), rename, archive, this.deleteButton(item,blocked));
       return row;
     }
   }

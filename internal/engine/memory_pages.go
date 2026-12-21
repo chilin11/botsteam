@@ -155,5 +155,14 @@ func (e *Engine) readMemoryPage(ctx context.Context, t *core.Task, ref memoryRef
 	if err != nil {
 		return nil, err
 	}
+	// Authored metadata is useful when correcting a saved conclusion. Never
+	// change field order, page boundaries or legacy cursor offsets to fit it.
+	if cursor == "" && m.Summary != "" {
+		withSummary := page
+		withSummary.Summary, withSummary.SummarySource = m.Summary, "authored"
+		if b, err := json.Marshal([1]memoryPage{withSummary}); err == nil && len(b) <= knowledgeBudget {
+			page = withSummary
+		}
+	}
 	return []memoryPage{page}, nil
 }

@@ -196,6 +196,26 @@ test('failure decisions and approval context remain available without extra repl
   render(block,root,[{...tasks[0],control:{replacement_task_id:'new'}},tasks[1],tasks[2]]);assert.equal(failed.actions.hidden,true);
 });
 
+test('a waiting member offers 去授权 (locate only); an expired approval stays on the row with the continue entry',()=>{
+  const located=[],{block,calls}=ui({projection:undefined}),root=block.create();
+  block.o.capability=id=>id==='c-be'?'Run a shell command':'';block.o.locateApproval=id=>{located.push(id);return true;};block.o.capabilityLabel=cap=>({shell:'Run a shell command',file_write:'Write project files'})[cap];
+  const expired=[{id:'r1',runID:'run1',capability:'shell',eventID:4},{id:'r2',runID:'run1',capability:'file_write',eventID:6}];
+  block.o.runs=id=>id==='c-fe'?[{text:'',expired:new Map(expired.map(item=>[item.id,item]))}]:[];
+  const tasks=[child('c-fe','fe',{status:'running'}),child('c-be','be',{status:'running',phase:'waiting_approval'}),child('c-rv','rv')];
+  render(block,root,tasks);
+  const waiting=root._messages.get('c-be'),member=root._messages.get('c-fe');
+  assert.equal(waiting.authorize.hidden,false);assert.equal(waiting.authorize.textContent,'Review approval');waiting.authorize.listeners.click();assert.deepEqual(located,['c-be']);
+  assert.equal(member.authorize.hidden,true,'no pending request, no button');assert.deepEqual(calls.cont,[],'locating never decides or continues');
+  assert.equal(member.expired.hidden,false);assert.equal(member.expired.textContent,'Approval expired · this request did not run · Run a shell command, Write project files (2×)');
+  assert.equal(member.actions.hidden,true,'a running member cannot be continued yet');
+  render(block,root,[{...tasks[0],status:'completed'},tasks[1],tasks[2]]);
+  assert.equal(member.expired.hidden,false,'settlement keeps the record');assert.equal(member.actions.hidden,false);assert.equal(member.resume.textContent,'Let it continue');
+  member.resume.listeners.click();assert.deepEqual(calls.cont,['c-fe']);
+  render(block,root,[{...tasks[0],status:'completed'},tasks[1],tasks[2]],{english:false});const zh=root._messages.get('c-fe');assert.equal(zh.resume.textContent,'让它继续');assert.match(zh.expired.textContent,/^授权已过期 · 本次请求未执行 · /);assert.equal(root._messages.get('c-be').authorize.textContent,'去授权');
+  render(block,root,[{...tasks[0],status:'completed',control:{replacement_task_id:'next'}},tasks[1],tasks[2]]);assert.equal(root._messages.get('c-fe').actions.hidden,true);
+  delete block.o.locateApproval;render(block,root,tasks);assert.equal(root._messages.get('c-be').authorize.hidden,true,'without a locator the row keeps only its status');
+});
+
 test('live deltas are throttled, but terminal speech is applied immediately without erasing earlier words',()=>{
   const runs={'c-fe':{text:'First words.',tools:new Map()}},replies={}, {block,timers}=ui({runs,replies}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'})];
   render(block,root,tasks);const item=root._messages.get('c-fe');assert.equal(item.expand.hidden,true);
@@ -698,6 +718,11 @@ test('pipeline command deck renders stage columns, header progress rail, in-card
   const css = fs.readFileSync(path.join(__dirname, '../web/team-block.css'), 'utf8');
   assert.doesNotMatch(css, /\bbackdrop-filter\s*:/, 'diagram must not use backdrop-filter (GPU readback)');
   assert.doesNotMatch(css, /(?:^|[;{\s])filter\s*:/, 'diagram must not use CSS filter (per-frame rasterization)');
+  // Telemetry strip must wrap to two rows when steps + speed + tokens are all shown, never clipping token usage.
+  assert.match(css, /\.team-structure-strip\s*\{[^}]*flex-wrap:\s*wrap/, 'strip allows two-row telemetry');
+  assert.match(css, /\.team-structure-cell\s*\{[^}]*flex:\s*0 0 auto/, 'telemetry cells never shrink or clip tokens');
+  assert.match(css, /\.team-structure-strip:not\(:has\(\.team-structure-cell\[hidden\]\)\)\s+\.team-structure-cell\[data-cell="progress"\]\s*\{[^}]*flex:\s*1 0 100%/, 'progress occupies row 1 when all three cells are shown');
+  assert.match(css, /\.team-structure-strip:not\(:has\(\.team-structure-cell\[hidden\]\)\)\s+\.team-structure-cell\[data-cell="speed"\]\s*\{[^}]*border-left:\s*0/, 'row 2 speed cell has no orphan left divider');
 });
 
 test('pipeline cards show observed run time, output speed and run-scoped tokens; unknown is never 0', () => {

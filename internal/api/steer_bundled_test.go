@@ -137,6 +137,10 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 			case childSteered <- text:
 			default:
 			}
+			if _, tail, ok := strings.Cut(text, "[BotsTeam steer "); ok {
+				id, _, _ := strings.Cut(tail, " ")
+				return scheduledReply{Text: "child finished\n[" + id + " applied] checked fixture scope"}
+			}
 		}
 		childOnce.Do(func() { close(childStarted) })
 		select {
@@ -216,7 +220,10 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 	}
 	releaseOnce.Do(func() { close(release) })
 	select {
-	case <-childSteered:
+	case request := <-childSteered:
+		if !strings.Contains(request, "["+recipientID+" applied]") {
+			t.Fatal("member missing scope-specific report instruction")
+		}
 	case <-f.ctx.Done():
 		t.Fatal("active child did not receive steering")
 	}
@@ -224,6 +231,26 @@ func TestBundledSteerWaitsForLeaderResumption(t *testing.T) {
 	case request := <-resumed:
 		if !strings.Contains(request, "Use the new direction") {
 			t.Fatalf("leader resumed without queued steer: %s", request)
+		}
+		if !strings.Contains(request, `\"member_report\":\"applied\"`) || !strings.Contains(request, `\"transport\":\"delivered\"`) || !strings.Contains(request, "checked fixture scope") {
+			t.Fatal("coordinator did not receive the separate transport and member evidence")
+		}
+		events, err := f.db.ListEvents(f.ctx, child.TaskID, 0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Reports map[string]string `json:"steer_reports"`
+		}
+		for _, event := range events {
+			if event.Type == "task_completed" && event.RunID == child.RunID {
+				if err := json.Unmarshal([]byte(event.Payload), &result); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if len(result.Reports) != 1 || result.Reports[recipientID] != "applied" {
+			t.Fatalf("missing mobile receipt: %v", result.Reports)
 		}
 	case <-f.ctx.Done():
 		t.Fatal("leader did not resume")

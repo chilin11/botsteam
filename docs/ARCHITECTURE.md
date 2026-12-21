@@ -90,7 +90,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 ## 接入检查
 
-- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）及大文件棘轮。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
+- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）及 `exec.CommandContext` 棘轮；不限制文件行数和工具目录字符数。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
 - `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
 - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
 - `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。

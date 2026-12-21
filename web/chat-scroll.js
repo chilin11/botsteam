@@ -182,6 +182,26 @@
       this.anchor = {node:title, offset:title.getBoundingClientRect().top - this.el.getBoundingClientRect().top, until:this.now() + ANCHOR_MS};
       this.updateJump();
     }
+    // Whether the reader is scrolling right now (pointer held or a recent wheel/touch/key).
+    userScrolling() { return this.active && (this.pointer || this.now() < this.gestureUntil); }
+    // Older history is about to be inserted above the reader. Returns a function to call
+    // after the insertion: the first visible message is put back where it was (within
+    // 1px), even mid-gesture, and kept as the reading anchor. Following the latest is
+    // left as it was; a follower's view is already held by the bottom.
+    pin() {
+      if (!this.active || this.state.bottom || !this.el.querySelectorAll) return () => {};
+      const viewport = this.el.getBoundingClientRect();
+      const visible = Array.from(this.el.querySelectorAll(`${CANDIDATES}, [data-message-id], [data-task-id]`)).map(node => ({node, rect:node.getBoundingClientRect()})).filter(item => item.rect.height > 0 && item.rect.bottom > viewport.top && item.rect.top < viewport.bottom);
+      const node = (visible.find(item => item.rect.top >= viewport.top) || visible[0])?.node;
+      if (!node) return () => {};
+      const offset = node.getBoundingClientRect().top - viewport.top;
+      return () => {
+        if (!this.active || node.isConnected === false || !this.el.contains?.(node)) return;
+        const drift = node.getBoundingClientRect().top - this.el.getBoundingClientRect().top - offset;
+        if (Math.abs(drift) > .5) { this.el.scrollTop = this.el.scrollTop + drift; this.expected = this.el.scrollTop; }
+        this.anchor = {node, offset:node.getBoundingClientRect().top - this.el.getBoundingClientRect().top};
+      };
+    }
     capture() {
       if (!this.active || this.state.bottom || !this.el.querySelectorAll) return;
       const viewport = this.el.getBoundingClientRect();

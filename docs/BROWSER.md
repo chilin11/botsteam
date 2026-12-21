@@ -28,11 +28,14 @@ PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主�
 
 按需通过 `skill_list` / `skill_read` 读取内置 `browser-use`（`builtin_browser_use`），不注入启动目录，不新增角色。
 
-- `Browser`：navigate、snapshot、screenshot、click、fill、console、evaluate、受限 cdp，以及 back/forward/reload。
+- `Browser`：navigate、snapshot、screenshot、click、fill、press、console、evaluate、受限 cdp，以及 back/forward/reload。
+- `fill` 走浏览器真实编辑管线（全选后 `Input.insertText`，空值发 Delete），React/Vue 等受控输入能收到变更；`<select>` 按选项值或显示文字选择，日期/颜色/滑块用原型 setter，checkbox/radio 等不可填写目标直接报错而不是覆写文本。`press` 发送一个可信按键或组合键（Enter、Tab、Escape、方向键、`Control+k` 等）到当前焦点，带 `uid`+`snapshot_id` 时先聚焦该元素。
+- snapshot 每行附当前值与交互状态（`value="…"`、checked、expanded/collapsed、selected、disabled、focused、required、invalid 等，值截断到 120 字），密码由 Chromium 掩码。
+- `preview_service({action})`：Bot 操作项目唯一的预览服务（即 Browser 面板「预览服务」，每项目一个、随 App 保持）。`status` 返回运行状态、端口、`url` 与最近 4 KiB 输出；`start` 需 `command`+`port`，在项目根以 `PORT` 环境变量前台运行，**每次启动都单独征求一次用户批准**（`AskOnce`：项目/默认 Shell 授权不生效，卡片只提供「允许一次 / 拒绝」），已有运行中的服务返回 409 而不替换；`stop` 走普通 Shell 授权并结束整个进程组。命令含 `&`/nohup/setsid/disown 直接拒绝。仅本地项目；SSH 项目与只读任务不可用。工具结束后网页刷新预览服务面板。
 - `BrowserPreview({path})`：把真实相对项目文件直接导航到当前任务所属的 Chromium guest，后台会话也有效。不是视觉验收。
 - 原 `preview_file` 保留 Web 调试入口的显示请求；原生 Browser 不从后台完成/预览事件自动导航当前页，自动控制只走真实 run 的 Browser/BrowserPreview 授权路径。事件不能代替导航或截图证据。
 - 本地文件先实际写入并读回，再 BrowserPreview，然后 snapshot/screenshot。已有 Dev URL 时优先导航运行服务，刷新不退回静态 index.html。
-- snapshot 返回真实 AX tree 与 `snapshot_id`；click/fill 必须使用该 scope 最新快照的 UID 和 snapshot_id。导航、点击、填写和脚本改变页面后重新观察。
+- snapshot 返回真实 AX tree 与 `snapshot_id`；click/fill（以及带 uid 的 press）必须使用该 scope 最新快照的 UID 和 snapshot_id。导航、点击、填写和脚本改变页面后重新观察。
 - 观察需要 `browser_observe`；导航/控制/脚本需要 `browser_control`。旧 `browser_read` 插件授权不自动升级。无目录单聊必须先添加工作目录，不能借临时 CWD 绕过。
 - AX 语义、导航成功或页面 HTML 不等于视觉检查；只有实际取得并检查截图才可报告视觉结论。
 - SSH 项目：浏览器仍在本机，但 `http://localhost:端口` / `127.0.0.1:端口` 在授权后经 SSH direct-tcpip 转发到**远端同一 loopback 端口**（`internal/api/remote_forward.go`），转发失败直接报错、不退回本机服务。远端工具说明、通用策略和 `browser-use` 技能都告诉 Bot：在 SSH 主机上只监听 127.0.0.1 起服务（静态页用临时 HTTP 服务），再导航到 localhost；不要为浏览器把服务暴露到局域网。远端没有 BrowserPreview，也不能用 `file://`。

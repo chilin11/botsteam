@@ -42,6 +42,9 @@ func TestContextPiHelper(t *testing.T) {
 		var header struct{ ID string }
 		_ = json.Unmarshal(bytes.SplitN(raw, []byte("\n"), 2)[0], &header)
 		id = header.ID
+		if os.Getenv("BOTSTEAM_CONTEXT_WRONG_RESUME_ID") == "1" {
+			id = "other-session"
+		}
 	}
 	trace := func(v any) {
 		f, _ := os.OpenFile(os.Getenv("BOTSTEAM_CONTEXT_TRACE"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
@@ -50,11 +53,15 @@ func TestContextPiHelper(t *testing.T) {
 			_ = f.Close()
 		}
 	}
-	trace(map[string]any{"launch": true, "file": file, "id": id, "cwd": mustCWD(), "system": os.Getenv("BOTSTEAM_SYSTEM_PROMPT"), "caps": os.Getenv("BOTSTEAM_TOOL_CAPABILITIES"), "toolset": os.Getenv("BOTSTEAM_TOOLSET"), "affinity": os.Getenv("BOTSTEAM_SESSION_AFFINITY"), "cache": os.Getenv("BOTSTEAM_CACHE_KEY")})
-	appendEntry := func(kind string) {
+	trace(map[string]any{"launch": true, "fast": os.Getenv("BOTSTEAM_FAST_MODE"), "file": file, "id": id, "cwd": mustCWD(), "system": os.Getenv("BOTSTEAM_SYSTEM_PROMPT"), "caps": os.Getenv("BOTSTEAM_TOOL_CAPABILITIES"), "toolset": os.Getenv("BOTSTEAM_TOOLSET"), "affinity": os.Getenv("BOTSTEAM_SESSION_AFFINITY"), "cache": os.Getenv("BOTSTEAM_CACHE_KEY")})
+	appendEntry := func(kind, content string) {
 		f, _ := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0600)
 		if f != nil {
-			fmt.Fprintf(f, "{\"type\":%q}\n", kind)
+			entry := map[string]any{"type": kind}
+			if kind == "message" {
+				entry["message"] = map[string]string{"role": "user", "content": content}
+			}
+			_ = json.NewEncoder(f).Encode(entry)
 			_ = f.Close()
 		}
 	}
@@ -106,7 +113,8 @@ func TestContextPiHelper(t *testing.T) {
 			waitBarrier("BOTSTEAM_CONTEXT_STATE_BARRIER")
 			data = map[string]any{"sessionId": id, "model": model, "thinkingLevel": thinking, "autoCompactionEnabled": auto}
 		case "prompt":
-			appendEntry("message")
+			message, _ := req["message"].(string)
+			appendEntry("message", message)
 			data = map[string]any{"disposition": "accepted"}
 		case "compact":
 			turnMu.Lock()
@@ -123,7 +131,7 @@ func TestContextPiHelper(t *testing.T) {
 				send(map[string]any{"id": req["id"], "type": "response", "command": "compact", "success": false, "error": "private-native-error-marker"})
 				continue
 			}
-			appendEntry("compaction")
+			appendEntry("compaction", "")
 			result := map[string]any{"summary": "retained history summary", "firstKeptEntryId": "entry-1", "tokensBefore": 8000, "estimatedTokensAfter": 800}
 			if mode == "dual-before" || mode == "dual-after" {
 				result["summary"] = "API_KEY=private-summary-value\nCookie: first=private-cookie-first; second=private-cookie-second\n-----BEGIN PRIVATE KEY-----\nprivate-key-head\nprivate-key-tail\n-----END PRIVATE KEY-----\n" + strings.Repeat("历史", 2000)
@@ -240,6 +248,22 @@ func TestContextIdleCompactionPreservesSessionAndAccounting(t *testing.T) {
 			ctx := context.Background()
 			e, s, trace := contextFixture(t, nil)
 			req := SubmitTaskRequest{ProjectID: "proj_botsteam", AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Original root question"}
+			if kind == "conversation" {
+				if err := os.MkdirAll(e.opts.AgentDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(e.opts.AgentDir, "models.json"), []byte(`{"providers":{"offline":{"api":"openai-responses","models":[{"id":"gpt-test"}]}}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				emp, err := s.GetEmployee(ctx, req.AssignedEmployeeID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				emp.ModelID, emp.FastMode = "gpt-test", true
+				if err = s.UpsertEmployee(ctx, emp); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if kind == "leader" {
 				req.AssignedEmployeeID, req.Mode = "bot_leader", core.ModeLeader
 			}
@@ -347,6 +371,9 @@ func TestContextIdleCompactionPreservesSessionAndAccounting(t *testing.T) {
 			if kind == "directoryless" {
 				delete(launches[1], "cwd") // each directoryless process uses a fresh private temp CWD
 				delete(launches[2], "cwd")
+			}
+			if kind == "conversation" && launches[2]["fast"] != "priority" {
+				t.Fatalf("manual compaction lost Fast mode: %+v", launches[2])
 			}
 			if !reflect.DeepEqual(launches[1], launches[2]) {
 				t.Fatalf("resumed runtime/cache semantics changed: %v / %v", launches[1], launches[2])

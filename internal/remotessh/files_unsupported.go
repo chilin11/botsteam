@@ -23,3 +23,4 @@ func fileIdentity(st os.FileInfo) string {
 func (*nativeRoot) openRead(string, bool) (*os.File, error) { return nil, ErrUnsupported }
 
 func (*nativeRoot) checkCredentialPath(string, bool) error { return ErrUnsupported }
+func (*nativeRoot) stamp(string, bool) (string, error)     { return "", ErrUnsupported }

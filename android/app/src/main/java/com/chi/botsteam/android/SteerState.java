@@ -12,8 +12,23 @@ import java.util.Map;
 /** Read-only projection of the same durable steer receipts as the desktop client. */
 final class SteerState {
     static final class Recipient {
-        String employee = "", status = "queued";
+        String employee = "", status = "queued", task = "", run = "", copy = "";
         long version;
+
+        // Never infer compliance from transport, a successful task, or text in a reply.
+        String report(ChatState state, String root) {
+            if (!status.equals("delivered") || copy.isEmpty() || run.isEmpty()) return "";
+            JSONObject owner = state.tasks.get(task);
+            if (!root.equals(state.root(task)) || !employee.equals(ChatState.string(owner, "assigned_employee_id"))
+                    || !"completed".equals(ChatState.string(owner, "status"))) return "";
+            ChatState.Run source = state.runs.get(task + ":" + run);
+            if (source == null || source.unconfirmed || !source.status.equals("completed") || source.settledOrder <= version) return "";
+            String result = ChatState.string(source.steerReports, copy);
+            switch (result) {
+                case "applied": case "pending": case "unaffected": case "superseded": return result;
+                default: return "";
+            }
+        }
     }
     static final class Entry {
         final String id;
@@ -43,7 +58,10 @@ final class SteerState {
             String recipientTask = ChatState.string(data, "recipient_task_id"); if (recipientTask.isEmpty()) return false;
             Recipient recipient = entry.recipients.get(recipientTask);
             if (recipient == null) { recipient = new Recipient(); entry.recipients.put(recipientTask, recipient); }
-            if (seq > recipient.version) { recipient.version = seq; recipient.status = status; recipient.employee = ChatState.string(data, "employee_id"); }
+            if (seq > recipient.version) {
+                recipient.version = seq; recipient.status = status; recipient.employee = ChatState.string(data, "employee_id");
+                recipient.task = recipientTask; recipient.copy = ChatState.string(data, "recipient_steer_id"); recipient.run = ChatState.string(event, "run_id");
+            }
             return false;
         }
         boolean fresh = type.equals("steer_queued") && entry.order == 0;

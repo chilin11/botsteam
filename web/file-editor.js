@@ -3,7 +3,7 @@
 (function () {
   "use strict";
 
-  const emptyFile = () => ({ path: "", projectID: "", version: "", content: "", missing: false });
+  const emptyFile = () => ({ path: "", projectID: "", version: "", content: "", missing: false, key: "", workspace: "" });
 
   class FileEditor {
     #file = emptyFile();
@@ -14,13 +14,41 @@
     #saveProject = "";
     #bound = false;
     #turnPane = null;
+    #turnClose = null;
+    // The turn whose snapshot "本轮快照" compares: the turn the user opened,
+    // never silently the latest one. Unbound (file tree) falls back to latest.
+    #diffTaskID = "";
+    #diffScope = "";
+    #diffBack = null;
     #diffSource = "uncommitted";
     #diffCommit = "";
     #diffSources = null;
     #diffSafety = null;
     #targetLine = 0;
+    #diffMetaKey = "";
 
     constructor(options) { this.options = options; }
+    // Session workspace (phase 2): reads carry the conversation's selector; a
+    // shared conversation has none and keeps the original requests.
+    workspace() { return this.options.workspace?.() || null; }
+    workspaceToken() { return this.workspace()?.token() || ""; }
+    workspaceQuery() { return this.workspace()?.query() || ""; }
+    fileKey(path) { return this.workspace()?.cacheKey(path) || JSON.stringify([this.options.project()?.id || "", "", "", 0, String(path)]); }
+    // The selection changed (switch, new generation, removal): drop the open file
+    // and diff metadata from the old workspace. A historical turn review stays.
+    workspaceChanged() {
+      this.#openSequence++;
+      this.#diffSequence++;
+      this.#diffSources = null; this.#diffSafety = null; this.#diffCommit = ""; this.#diffMetaKey = "";
+      if (!this.path) return;
+      this.#file = emptyFile();
+      this.#mode = "source";
+      this.el("code-content").value = "";
+      this.el("editor-current-path").textContent = "";
+      this.el("editor-pane").style.display = "none";
+      document.querySelectorAll("[data-file-path]").forEach(item => item.classList.remove("active"));
+      this.updateState();
+    }
     get path() { return this.#file.path; }
     get dirty() { return !!this.path && this.el("code-content").value !== this.#file.content; }
     get saving() { return this.#saving; }
@@ -35,6 +63,7 @@
 
     reset() {
       this.closeTurn();
+      this.unbindTurn();
       this.#openSequence++;
       this.#diffSequence++;
       this.#file = emptyFile();
@@ -110,12 +139,21 @@
     async loadDiff(path) {
       const viewer = this.el("diff-viewer"), project = this.options.project();
       if (!viewer || !project || !path) return;
-      const projectID = project.id, sequence = ++this.#diffSequence, english = this.english();
-      const stale = () => sequence !== this.#diffSequence || projectID !== this.options.project()?.id || path !== this.path || this.#mode !== "diff";
+      const projectID = project.id, sequence = ++this.#diffSequence, english = this.english(), fileKey = this.#file.key;
       diffNotice(viewer, english ? "Loading diff…" : "正在读取改动对比…");
-      const taskID = this.options.latestTaskID?.() || "";
+      const ws = this.workspace(), view = ws ? await ws.ready() : null;
+      if (sequence !== this.#diffSequence) return;
+      // Resolved for another project or conversation: the new one's own read replaces this one.
+      if (view && (view.stale || view.projectID !== projectID)) return;
+      const unusable = ws?.unusable(view) || "";
+      const token = this.workspaceToken(), selector = view?.selector || null, scoped = selector ? window.BotsTeamSessionWorkspace.query(selector) : "";
+      const stale = () => sequence !== this.#diffSequence || projectID !== this.options.project()?.id || path !== this.path || this.#mode !== "diff" || token !== this.workspaceToken() || fileKey !== this.#file.key;
+      if (this.#diffTaskID && this.#diffScope !== String(this.options.scope?.() || "")) this.unbindTurn();
+      const taskID = this.turnTaskID();
       const isRemote = !!window.BotsTeamWorkspace?.isRemote?.(project);
       const source = isRemote ? "uncommitted" : this.#diffSource;
+      // Without a usable current workspace only a bound turn snapshot (history) stays readable.
+      if (unusable && !(source === "turn" && this.#diffTaskID)) return diffNotice(viewer, ws.reason(unusable), true);
       if (source === "commit" && !this.#diffCommit && this.#diffSources?.commits?.length) {
         this.#diffCommit = this.#diffSources.commits[0].sha;
       }
@@ -125,10 +163,20 @@
         if (source === "turn" && taskID) diffURL += `&task_id=${encodeURIComponent(taskID)}`;
         if (source === "commit" && this.#diffCommit) diffURL += `&commit=${encodeURIComponent(this.#diffCommit)}`;
       }
+      // A turn snapshot is resolved by the server from the real root task's own
+      // frozen workspace (never the current selection). Every other source reads
+      // the conversation's current workspace.
+      if (source !== "turn") diffURL += scoped;
       const diffReq = this.options.api(diffURL);
+      const metaKey = ws ? ws.cacheKey("") : projectID;
+      if (metaKey !== this.#diffMetaKey) { this.#diffSources = null; this.#diffSafety = null; this.#diffMetaKey = metaKey; }
+      const json = url => Promise.resolve().then(() => this.options.api(url)).then(r => r?.ok ? r.json() : null).catch(() => null);
+      const taskSources = taskID ? `&task_id=${encodeURIComponent(taskID)}` : "";
       const metaReq = isRemote ? null : Promise.all([
-        Promise.resolve().then(() => this.options.api(`/api/diff/sources?project_id=${encodeURIComponent(projectID)}${taskID ? `&task_id=${encodeURIComponent(taskID)}` : ""}`)).then(r => r?.ok ? r.json() : null).catch(() => null),
-        Promise.resolve().then(() => this.options.api(`/api/projects/${encodeURIComponent(projectID)}/workspace-safety`)).then(r => r?.ok ? r.json() : null).catch(() => null)
+        selector
+          ? Promise.all([json(`/api/diff/sources?project_id=${encodeURIComponent(projectID)}${scoped}`), taskID ? json(`/api/diff/sources?project_id=${encodeURIComponent(projectID)}${taskSources}`) : null]).then(([current, turn]) => current && typeof current === "object" ? { ...current, has_turn_ref: !!turn?.has_turn_ref } : null)
+          : json(`/api/diff/sources?project_id=${encodeURIComponent(projectID)}${taskSources}`),
+        unusable ? null : json(`/api/projects/${encodeURIComponent(projectID)}/workspace-safety${selector ? `?${scoped.slice(1)}` : ""}`)
       ]);
       try {
         const res = await diffReq;
@@ -143,6 +191,9 @@
           safety: isRemote ? null : this.#diffSafety,
           reviewComments: this.options.reviewComments?.() || null,
           targetLine: this.#targetLine,
+          turnLabel: taskID ? (this.options.turnLabel?.(taskID) || "") : "",
+          bound: !!this.#diffTaskID,
+          back: this.#diffBack,
           onSourceChange: (nextSource, nextCommit) => {
             this.#diffSource = nextSource;
             if (nextCommit !== undefined) this.#diffCommit = nextCommit;
@@ -165,15 +216,41 @@
       }
     }
 
+    turnTaskID() { return this.#diffTaskID || this.options.latestTaskID?.() || ""; }
+    unbindTurn() { this.#diffTaskID = ""; this.#diffScope = ""; this.#diffBack = null; }
+    // "本轮快照" for one chosen turn (a review file without retained writes, or a
+    // historical turn). `back` returns to the review that sent the user here.
+    async openTurnSnapshot(path, taskID, back = null) {
+      if (!path || !taskID) return;
+      this.#diffTaskID = taskID; this.#diffScope = String(this.options.scope?.() || ""); this.#diffBack = back; this.#diffSource = "turn";
+      await this.open(path, "diff", 0, { taskID });
+    }
+
     // Historical evidence gets its own read-only pane, not an editor identity.
     // The source draft, CAS baseline and current-Git diff remain untouched.
     closeTurn() {
       if (!this.#turnPane) return;
-      this.#turnPane.remove(); this.#turnPane = null;
+      const close = this.#turnClose;
+      this.#turnPane.remove(); this.#turnPane = null; this.#turnClose = null;
       this.el("editor-pane").style.display = this.path ? "flex" : "none";
+      close?.();
+    }
+    // Hosts a read-only pane (the turn review) in the Files tab without touching
+    // the editor's file identity, draft or save state.
+    mountTurnPane(pane, onClose = null) {
+      if (this.#saving) { this.options.notice(this.english() ? "Wait for the file save to finish." : "请等待文件保存完成。", true); return false; }
+      this.closeTurn(); this.#openSequence++;
+      const workbench = this.options.workbench(), editor = this.el("editor-pane");
+      workbench?.open?.(); workbench?.select("files");
+      editor.after(pane); editor.style.display = "none";
+      this.#turnPane = pane; this.#turnClose = onClose;
+      return true;
     }
     async openTurn(path, taskID, projectID, owners = []) {
       if (!taskID || !projectID || this.options.project()?.id !== projectID) return;
+      // Files from "本轮改动", deliveries and member details open in the turn
+      // review, where every line can be commented on.
+      if (this.options.reviewTurn?.(taskID, projectID, { focus: path, owners })) return;
       if (this.#saving) return this.options.notice(this.english() ? "Wait for the file save to finish." : "请等待文件保存完成。", true);
       this.closeTurn(); this.#openSequence++;
       const workbench = this.options.workbench(), english = this.english(); workbench?.open?.(); workbench?.select("files");
@@ -192,27 +269,39 @@
         window.BotsTeamTurnChanges.renderPatch(viewer, data, english, this.options.employeeName, owners);
       } catch (err) { if (!stale()) diffNotice(viewer, (english ? "Historical diff unavailable · " : "本轮差异不可用 · ") + err.message, true); }
     }
-    async open(path, mode = "source", line = 0) {
+    async open(path, mode = "source", line = 0, context = null) {
       this.#targetLine = Number(line) > 0 ? Number(line) : 0;
       const workbench = this.options.workbench(), project = this.options.project();
       workbench?.open?.();
       workbench?.select("files");
       if (!project || !path) return;
       this.closeTurn();
+      if (!context?.taskID && path !== this.path) this.unbindTurn();
       if (this.#saving && this.#saveProject === project.id) {
         this.options.notice(this.english() ? "File saving; wait before opening another file." : "文件正在保存，请稍后再打开其他文件。", true);
         return;
       }
+      const ws = this.workspace(), view = ws ? await ws.ready() : null;
+      if (ws && (project.id !== this.options.project()?.id || view.stale || view.projectID !== project.id)) return;
+      // An unresolved (pending) or unusable selection never reads a current file; a bound turn
+      // snapshot is history resolved from its own root task.
+      const turnOnly = !!context?.taskID && mode === "diff", unusable = ws?.unusable(view) || "";
+      if (unusable && !turnOnly) { this.options.notice(ws.reason(unusable), true); return; }
+      const key = this.fileKey(path);
+      if (path === this.path && key !== this.#file.key) this.workspaceChanged();
       if (path === this.path) {
-        if (mode && mode !== this.#mode) this.setMode(mode);
+        if (context?.taskID && mode === "diff" && this.#mode === "diff") this.loadDiff(path);
+        else if (mode && mode !== this.#mode) this.setMode(mode);
         else if (this.#targetLine > 0 && this.#mode === "source") this.scrollToSourceLine(this.#targetLine);
         return;
       }
       if (!this.#file.missing && this.dirty && !confirm(this.english() ? "Discard unsaved edits and open another file?" : "丢弃未保存的修改并打开其他文件？")) return;
-      const projectID = project.id, sequence = ++this.#openSequence, snapshot = this.el("code-content").value;
-      const stale = () => sequence !== this.#openSequence || projectID !== this.options.project()?.id;
+      const projectID = project.id, sequence = ++this.#openSequence, snapshot = this.el("code-content").value, token = this.workspaceToken(), scoped = view?.selector ? window.BotsTeamSessionWorkspace.query(view.selector) : "";
+      const stale = () => sequence !== this.#openSequence || projectID !== this.options.project()?.id || token !== this.workspaceToken();
       try {
-        const res = await this.options.api(`/api/file?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(path)}`);
+        // A finished/unusable workspace: a turn snapshot is still shown, but the
+        // main folder's file never stands in for the current content.
+        const res = unusable ? { ok: false, status: 404, json: async () => ({}) } : await this.options.api(`/api/file?project_id=${encodeURIComponent(projectID)}&path=${encodeURIComponent(path)}${scoped}`);
         const data = await res.json();
         if (stale()) return;
         if (this.#saving && this.#saveProject === projectID) return;
@@ -220,7 +309,7 @@
         // Deleted files remain reviewable, but never become writable empty files.
         const missing = !res.ok && res.status === 404 && mode === "diff";
         if (!res.ok && !missing) throw new Error(data.error || `HTTP ${res.status}`);
-        this.#file = { path, projectID, missing, version: missing ? "" : data.version, content: missing ? "" : data.content };
+        this.#file = { path, projectID, missing, version: missing ? "" : data.version, content: missing ? "" : data.content, key, workspace: JSON.stringify(view?.selector || null) };
         this.el("editor-current-path").textContent = path;
         this.el("code-content").value = this.#file.content;
         this.el("editor-pane").style.display = "flex";
@@ -255,17 +344,18 @@
 
     async save() {
       if (this.#turnPane || !this.path || !this.#file.projectID || this.#file.missing || this.#saving) return;
-      const { projectID, path, version, content: base } = this.#file, sequence = this.#openSequence;
+      const { projectID, path, version, content: base, key } = this.#file, sequence = this.#openSequence, selector = JSON.parse(this.#file.workspace || "null");
+      if (key !== this.fileKey(path)) { this.options.notice(this.english() ? "The conversation's workspace changed; reopen the file before saving." : "会话的工作区已变化，请重新打开文件后再保存。", true); return; }
       const editor = this.el("code-content"), content = editor.value;
       this.#saving = true;
       this.#saveProject = projectID;
       this.updateState();
       try {
         // The server can merge independent Agent edits using this exact baseline.
-        const res = await this.options.api("/api/file", { method: "POST", body: { project_id: projectID, path, content, expected_version: version, base } });
+        const res = await this.options.api("/api/file", { method: "POST", body: { project_id: projectID, path, content, expected_version: version, base, ...(selector || {}) } });
         const data = await res.json();
         if (!res.ok) throw new Error(data.conflict ? (this.english() ? "the file was changed on the same lines meanwhile; copy your edits, then reopen it" : "文件在同一处已被修改，请复制你的修改后重新打开文件") : data.error || `HTTP ${res.status}`);
-        if (sequence !== this.#openSequence || path !== this.path || projectID !== this.#file.projectID) return;
+        if (sequence !== this.#openSequence || path !== this.path || projectID !== this.#file.projectID || key !== this.#file.key) return;
         this.#file.version = data.version;
         this.#file.content = data.merged ? data.content : content;
         if (data.merged) {
@@ -320,10 +410,22 @@
         const btn = el("button", "diff-source-tab" + ((opts.source || "uncommitted") === def.id ? " active" : ""), english ? def.en : def.zh);
         btn.type = "button";
         btn.disabled = !def.enabled;
+        if (def.id === "turn" && opts.turnLabel) btn.title = t(`对比轮次：${opts.turnLabel}`, `Turn: ${opts.turnLabel}`);
         btn.addEventListener("click", () => opts.onSourceChange?.(def.id));
         tabs.appendChild(btn);
       }
+      if (opts.back) {
+        const back = el("button", "text-btn diff-turn-back", t("← 返回本轮审阅", "← Back to turn review"));
+        back.type = "button";
+        back.addEventListener("click", () => opts.back());
+        bar.appendChild(back);
+      }
       bar.appendChild(tabs);
+      if ((opts.source || "uncommitted") === "turn" && opts.turnLabel) {
+        const label = el("span", "diff-turn-label", (opts.bound ? t("对比轮次：", "Turn: ") : t("最新一轮：", "Latest turn: ")) + opts.turnLabel);
+        label.title = label.textContent;
+        bar.appendChild(label);
+      }
       if ((opts.source || "uncommitted") === "commit" && opts.sources?.commits?.length) {
         const sel = el("select", "diff-commit-select");
         sel.setAttribute("aria-label", t("选择提交", "Select commit"));

@@ -18,6 +18,7 @@ func normalizeEmployeeFallback(emp *core.Employee) error {
 	emp.FallbackModelID = strings.TrimSpace(emp.FallbackModelID)
 	switch p, m := emp.FallbackProviderID, emp.FallbackModelID; {
 	case p == "" && m == "":
+		emp.FallbackThinkingLevel = ""
 		emp.FallbackFastMode = false
 		return nil
 	case p == "" || m == "":
@@ -74,7 +75,7 @@ func (s *Store) migrateFallbackModels() error {
 		return err
 	}
 	for _, u := range updates {
-		if _, err = tx.Exec(`UPDATE employees SET fallback_provider_id=?, fallback_model_id=?, fallback_fast_mode=? WHERE id=?`, u.provider, u.model, u.fast, u.id); err != nil {
+		if _, err = tx.Exec(`UPDATE employees SET fallback_provider_id=?, fallback_model_id=?, fallback_thinking_level='', fallback_fast_mode=? WHERE id=?`, u.provider, u.model, u.fast, u.id); err != nil {
 			return err
 		}
 	}

@@ -57,12 +57,18 @@ final class MobileFeatures {
         return supported.contains("off") ? "off" : "";
     }
 
-    /** Keep the current level when staying on the same model, else the model default, medium, first. */
+    /** Keep the current level when staying on the same model, else the model's own default. */
     static String preferredThinking(List<String> supported, String modelDefault, boolean sameModel, String current) {
         if (sameModel && current != null && supported.contains(current)) return current;
+        return defaultThinking(supported, modelDefault);
+    }
+
+    /** Same order as the server: a supported model default, medium, the first level that is not off, then off. */
+    static String defaultThinking(List<String> supported, String modelDefault) {
         if (modelDefault != null && !modelDefault.isEmpty() && supported.contains(modelDefault)) return modelDefault;
         if (supported.contains("medium")) return "medium";
-        return supported.isEmpty() ? "off" : supported.get(0);
+        for (String level : supported) if (!"off".equals(level)) return level;
+        return "off";
     }
 
     static String thinkingLabel(String level, boolean zh) {

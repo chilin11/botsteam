@@ -17,7 +17,9 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -111,11 +113,14 @@ func bound(value, fallback, maximum int) int {
 	return min(value, maximum)
 }
 
-// walk visits regular files under start in lexical order, applying the shared
-// link/noise/hide rules. visit returns false to stop early.
-func walk(ctx context.Context, fsys fs.FS, start string, hide Hide, visit func(rel string, d fs.DirEntry) bool) (truncated bool, err error) {
+// WalkDir orders siblings, not full paths (a.txt sorts before a/x).
+func candidates(ctx context.Context, fsys fs.FS, start string, hide Hide, glob *Glob) (paths []string, truncated bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	visited := 0
-	err = fs.WalkDir(fsys, start, func(rel string, d fs.DirEntry, err error) error {
+	filter := newIgnoreFS(ctx, fsys, start, hide)
+	err = fs.WalkDir(filter, start, func(rel string, d fs.DirEntry, err error) error {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -127,6 +132,9 @@ func walk(ctx context.Context, fsys fs.FS, start string, hide Hide, visit func(r
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
+		}
+		if rel == start && filter.excluded {
+			return fs.SkipAll
 		}
 		if d.IsDir() {
 			if rel != start && (noiseDirs[d.Name()] || hide != nil && hide(rel, true)) {
@@ -141,16 +149,16 @@ func walk(ctx context.Context, fsys fs.FS, start string, hide Hide, visit func(r
 			truncated = true
 			return fs.SkipAll
 		}
-		if !visit(rel, d) {
-			truncated = true
-			return fs.SkipAll
+		if glob == nil || glob.Match(rel) {
+			paths = append(paths, rel)
 		}
 		return nil
 	})
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("%w: path does not exist", ErrInvalid)
+		return nil, false, fmt.Errorf("%w: path does not exist", ErrInvalid)
 	}
-	return truncated, err
+	slices.Sort(paths)
+	return paths, truncated, err
 }
 
 // Grep searches text files for a regular expression (RE2 syntax, linear time).
@@ -183,37 +191,89 @@ func Grep(ctx context.Context, fsys fs.FS, req GrepRequest, hide Hide) (GrepResu
 		}
 	}
 	limit, around := bound(req.Limit, DefaultMatches, MaxMatches), min(max(req.Context, 0), MaxContext)
+	paths, truncated, err := candidates(ctx, fsys, start, hide, glob)
+	out.Truncated = truncated
+	if err != nil || len(paths) == 0 {
+		return out, err
+	}
+
+	// Each worker streams one stripe of the sorted paths. Unbuffered slots
+	// bound speculation and let the merge consume files in exact path order.
+	type result struct {
+		matches []Match
+		ok      bool
+	}
+	slots := make([]chan result, min(4, len(paths)))
+	workerCtx, cancel := context.WithCancel(ctx)
+	var pool sync.WaitGroup
+	defer pool.Wait()
+	defer cancel()
+	for i := range slots {
+		slots[i] = make(chan result)
+		pool.Go(func() {
+			for j := i; j < len(paths) && workerCtx.Err() == nil; j += len(slots) {
+				matches, ok := scanFile(workerCtx, fsys, paths[j], re, around, limit)
+				select {
+				case slots[i] <- result{matches, ok}:
+				case <-workerCtx.Done():
+					return
+				}
+			}
+		})
+	}
 	budget := MaxOutputBytes
-	out.Truncated, err = walk(ctx, fsys, start, hide, func(rel string, _ fs.DirEntry) bool {
-		if glob != nil && !glob.Match(rel) {
-			return true
+	for i := range paths {
+		var file result
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case file = <-slots[i%len(slots)]:
 		}
-		data, ok := readText(fsys, rel)
-		if !ok {
+		if !file.ok {
 			out.SkippedFiles++
-			return true
+			continue
 		}
 		out.FilesSearched++
-		lines := strings.Split(string(data), "\n")
-		for i, line := range lines {
-			if !re.MatchString(line) {
-				continue
-			}
-			m := Match{Path: rel, Line: i + 1, Text: clip(strings.TrimSuffix(line, "\r"))}
-			for j := max(0, i-around); j < i; j++ {
-				m.Before = append(m.Before, clip(strings.TrimSuffix(lines[j], "\r")))
-			}
-			for j := i + 1; j <= min(len(lines)-1, i+around); j++ {
-				m.After = append(m.After, clip(strings.TrimSuffix(lines[j], "\r")))
-			}
+		for _, m := range file.matches {
 			if budget -= size(m); budget < 0 || len(out.Matches) >= limit {
-				return false
+				out.Truncated = true
+				return out, ctx.Err()
 			}
 			out.Matches = append(out.Matches, m)
 		}
-		return true
-	})
-	return out, err
+	}
+	return out, ctx.Err()
+}
+
+func scanFile(ctx context.Context, fsys fs.FS, rel string, re *regexp.Regexp, around, limit int) ([]Match, bool) {
+	data, ok := readText(fsys, rel)
+	if !ok {
+		return nil, false
+	}
+	var matches []Match
+	budget := MaxOutputBytes
+	lines := strings.Split(string(data), "\n")
+	for i, line := range lines {
+		if ctx.Err() != nil {
+			break
+		}
+		if !re.MatchString(line) {
+			continue
+		}
+		m := Match{Path: rel, Line: i + 1, Text: clip(strings.TrimSuffix(line, "\r"))}
+		for j := max(0, i-around); j < i; j++ {
+			m.Before = append(m.Before, clip(strings.TrimSuffix(lines[j], "\r")))
+		}
+		for j := i + 1; j <= min(len(lines)-1, i+around); j++ {
+			m.After = append(m.After, clip(strings.TrimSuffix(lines[j], "\r")))
+		}
+		matches = append(matches, m)
+		// Keep the first overflow match so only the ordered merge decides truncation.
+		if budget -= size(m); budget < 0 || len(matches) > limit {
+			break
+		}
+	}
+	return matches, true
 }
 
 // Find lists regular files whose project-relative path matches a glob.
@@ -228,16 +288,15 @@ func Find(ctx context.Context, fsys fs.FS, req FindRequest, hide Hide) (FindResu
 		return out, err
 	}
 	limit, budget := bound(req.Limit, DefaultPaths, MaxPaths), MaxOutputBytes
-	out.Truncated, err = walk(ctx, fsys, start, hide, func(rel string, _ fs.DirEntry) bool {
-		if !glob.Match(rel) {
-			return true
-		}
+	paths, truncated, err := candidates(ctx, fsys, start, hide, glob)
+	out.Truncated = truncated
+	for _, rel := range paths {
 		if budget -= len(rel) + 4; budget < 0 || len(out.Paths) >= limit {
-			return false
+			out.Truncated = true
+			break
 		}
 		out.Paths = append(out.Paths, rel)
-		return true
-	})
+	}
 	return out, err
 }
 

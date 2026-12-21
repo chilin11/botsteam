@@ -3,33 +3,90 @@
   "use strict";
   const DRAFT_KEY = "botsteam_chat_drafts", VIEW_KEY = "botsteam_last_view";
   const MAX_DRAFTS = 50, MAX_BYTES = 128 * 1024;
+  const id = value => typeof value === "string" && value.length > 0 && value.length <= 200;
+  // A targeted note (定向补充) belongs to its conversation's draft. After a page
+  // load nobody has proven the member still runs the same Run, so a restored
+  // target starts locked ("restored") until live state confirms it.
+  function restoredTarget(saved) {
+    if (!saved || typeof saved !== "object" || ![saved.rootID, saved.taskID, saved.runID].every(id)) return null;
+    const text = value => typeof value === "string" && value.length <= 200 ? value : "";
+    const ended = saved.ended === true && saved.reason !== "restored";
+    return {rootID:saved.rootID, taskID:saved.taskID, runID:saved.runID, employeeID:text(saved.employeeID), memberName:text(saved.memberName), ended:true, reason:ended ? text(saved.reason) || "ended" : "restored"};
+  }
+  // Per conversation: draft text (the Map itself), targeted-note recipient, a
+  // monotonic draftVersion bumped on every change, and the version a request
+  // in flight was sent with. A late receipt only consumes its own version.
   class Drafts extends Map {
     constructor(storage) {
-      super(); this.storage = storage; this.timer = null;
+      super(); this.storage = storage; this.timer = null; this.targets = new Map(); this.versions = new Map(); this.flights = new Map();
       try {
         const raw = storage.getItem(DRAFT_KEY);
         if (!raw || raw.length > MAX_BYTES) return;
         const saved = JSON.parse(raw);
         if (saved.version !== 1 || !Array.isArray(saved.drafts)) return;
-        for (const pair of saved.drafts.slice(-MAX_DRAFTS)) if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && pair[0].length <= 500 && typeof pair[1] === "string" && pair[1]) super.set(pair[0], pair[1]);
+        // A conversation whose saved target is unreadable never comes back as a plain draft.
+        const broken = new Set();
+        if (Array.isArray(saved.targets)) for (const pair of saved.targets.slice(-MAX_DRAFTS)) {
+          if (!Array.isArray(pair) || typeof pair[0] !== "string") continue;
+          const target = pair[0].length <= 500 ? restoredTarget(pair[1]) : null;
+          if (target) this.targets.set(pair[0], {...target, scope:pair[0]}); else broken.add(pair[0]);
+        }
+        for (const pair of saved.drafts.slice(-MAX_DRAFTS)) if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && pair[0].length <= 500 && typeof pair[1] === "string" && pair[1] && !broken.has(pair[0])) super.set(pair[0], pair[1]);
+        if (Array.isArray(saved.versions)) for (const pair of saved.versions.slice(-MAX_DRAFTS * 2)) if (Array.isArray(pair) && typeof pair[0] === "string" && Number.isSafeInteger(pair[1]) && pair[1] > 0) this.versions.set(pair[0], pair[1]);
       } catch { /* local preferences never block chatting */ }
     }
     set(key, value) {
       if (!value) { this.delete(key); return this; }
+      if (super.get(key) !== value) this.bump(key);
       super.delete(key); super.set(key, value); this.schedule(); return this;
     }
-    delete(key) { const changed = super.delete(key); if (changed) this.schedule(); return changed; }
+    // A user edit is a new draft even when it happens to restore the same text.
+    edit(key, value) { this.set(key, value); this.bump(key); return this; }
+    delete(key) { const changed = super.delete(key); if (changed) { this.bump(key); this.schedule(); } return changed; }
+    version(key) { return this.versions.get(key) || 0; }
+    bump(key) { this.versions.set(key, this.version(key) + 1); }
+    target(key) { return this.targets.get(key) || null; }
+    setTarget(key, target) {
+      const had = this.targets.has(key);
+      if (target) this.targets.set(key, target); else this.targets.delete(key);
+      if (target || had) { this.bump(key); this.schedule(); }
+      return had;
+    }
+    // Lock state changed on the same target: persist without making a new draft.
+    saveTarget() { this.schedule(); }
+    forget(key) { this.delete(key); this.setTarget(key, null); this.flights.delete(key); }
+    begin(key) { const version = this.version(key); this.flights.set(key, version); return version; }
+    sending(key) { return this.flights.has(key); }
+    // delivered: consume text and target only if nothing changed since the send.
+    settle(key, version, delivered) {
+      if (this.flights.get(key) === version) this.flights.delete(key);
+      if (!delivered || this.version(key) !== version) return false;
+      super.delete(key); this.targets.delete(key); this.bump(key); this.schedule();
+      return true;
+    }
     schedule() { clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 200); }
+    // One conversation = one record {text, target (with its lock), version},
+    // kept or dropped whole, newest first, budgeted on the final JSON length
+    // (the same measure the reader checks). Never text without its target.
     flush() {
       clearTimeout(this.timer); this.timer = null;
-      const drafts = []; let size = 30;
-      for (const pair of [...this].reverse()) {
-        const bytes = JSON.stringify(pair).length + 1;
-        if (bytes + size > MAX_BYTES || pair[0].length > 500) continue;
-        drafts.unshift(pair); size += bytes;
-        if (drafts.length >= MAX_DRAFTS) break;
+      const records = [];
+      let size = JSON.stringify({version:1,drafts:[],targets:[],versions:[]}).length;
+      for (const key of [...new Set([...this.keys(), ...this.targets.keys()])].reverse()) {
+        if (key.length > 500 || records.length >= MAX_DRAFTS) continue;
+        const text = super.get(key), t = this.targets.get(key), version = this.version(key);
+        const record = {draft:text ? [key, text] : null, target:t ? [key, {rootID:t.rootID, taskID:t.taskID, runID:t.runID, employeeID:t.employeeID || "", memberName:t.memberName || "", ended:!!t.ended, reason:t.reason || ""}] : null, version:version > 0 ? [key, version] : null};
+        const cost = [record.draft, record.target, record.version].reduce((sum, part) => sum + (part ? JSON.stringify(part).length + 1 : 0), 0);
+        if (size + cost > MAX_BYTES) continue;
+        records.unshift(record); size += cost;
       }
-      try { this.storage.setItem(DRAFT_KEY, JSON.stringify({version:1,drafts})); } catch { /* quota/private mode: keep the full live draft in memory */ }
+      const build = () => {
+        const drafts = records.filter(r => r.draft).map(r => r.draft), targets = records.filter(r => r.target).map(r => r.target), versions = records.filter(r => r.version).map(r => r.version);
+        return JSON.stringify({version:1, drafts, ...(targets.length ? {targets} : {}), ...(versions.length ? {versions} : {})});
+      };
+      let raw = build();
+      while (raw.length > MAX_BYTES && records.length) { records.shift(); raw = build(); } // defensive; the budget above is an upper bound
+      try { this.storage.setItem(DRAFT_KEY, raw); } catch { /* quota/private mode: keep the full live draft in memory */ }
     }
   }
   function readView(storage) {

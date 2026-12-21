@@ -156,18 +156,7 @@ func (n *nativeRoot) openRead(p string, allowDir bool) (*os.File, error) {
 // Check the final component without opening content, as well as all pinned
 // no-follow parents. Only a genuine missing path is a valid creation target.
 func (n *nativeRoot) checkCredentialPath(p string, mayCreate bool) error {
-	fd, name, err := n.parent(p)
-	if err == nil {
-		defer unix.Close(fd)
-		var st unix.Stat_t
-		err = unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
-		if err == nil && st.Mode&unix.S_IFMT != unix.S_IFREG {
-			return ErrEscape
-		}
-	}
-	if mayCreate && errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	_, err := n.stamp(p, mayCreate)
 	return err
 }
 
@@ -396,4 +385,23 @@ func writeInPlace(fd int, name string, checked *unix.Stat_t, data []byte) error 
 		e = f.Sync()
 	}
 	return e
+}
+
+func (n *nativeRoot) stamp(p string, create bool) (string, error) {
+	fd, name, err := n.parent(p)
+	if err == nil {
+		defer unix.Close(fd)
+		var st unix.Stat_t
+		err = unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+		if err == nil {
+			if st.Mode&unix.S_IFMT != unix.S_IFREG {
+				return "", ErrEscape
+			}
+			return digest([]byte(fmt.Sprintf("%d:%d:%d:%v:%v", st.Dev, st.Ino, st.Size, st.Mtim, st.Ctim))), nil
+		}
+	}
+	if create && errors.Is(err, os.ErrNotExist) {
+		return "missing", nil
+	}
+	return "", err
 }

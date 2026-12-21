@@ -262,8 +262,15 @@ func TestBundledPiLocalModelRemoteFilesAndBuildKeepKeysLocal(t *testing.T) {
 		if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"web_search"`) {
 			t.Error("web search missing from SSH tool schema")
 		}
-		if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"code_query"`) {
-			t.Error("built-in code query missing from the default SSH tool schema")
+		if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"tool_search"`) {
+			t.Error("tool_search missing from default SSH deferred tool schema")
+		}
+		if n := calls.Load(); n == 0 {
+			if schema, _ := json.Marshal(body["tools"]); strings.Contains(string(schema), `"name":"code_query"`) {
+				t.Error("built-in code_query should be deferred on the initial default SSH tool schema")
+			}
+		} else if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"code_query"`) {
+			t.Error("built-in code_query missing after tool_search discovery")
 		}
 		if list, ok := body["messages"].([]any); ok {
 			for _, raw := range list {
@@ -295,7 +302,7 @@ func TestBundledPiLocalModelRemoteFilesAndBuildKeepKeysLocal(t *testing.T) {
 			raw, _ := json.Marshal(map[string]any{"id": "ssh-fixture", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": reason}}})
 			fmt.Fprintf(w, "data: %s\n\n", raw)
 		}
-		tools := []struct{ name, args string }{{"web_search", `{"query":"Go documentation"}`}, {"read", `{"path":"input.txt"}`}, {"edit", `{"path":"input.txt","edits":[{"oldText":"remote-original","newText":"remote-edited"}]}`}, {"bash", `{"command":"cat input.txt > build-artifact.txt; printf 'remote-build-ok'; test -z \"${CPA_API_KEY-}\"; test -z \"${BOTSTEAM_RUN_TOKEN-}\"","timeout":30}`}}
+		tools := []struct{ name, args string }{{"tool_search", `{"query":"code_query"}`}, {"web_search", `{"query":"Go documentation"}`}, {"read", `{"path":"input.txt"}`}, {"edit", `{"path":"input.txt","edits":[{"oldText":"remote-original","newText":"remote-edited"}]}`}, {"bash", `{"command":"cat input.txt > build-artifact.txt; printf 'remote-build-ok'; test -z \"${CPA_API_KEY-}\"; test -z \"${BOTSTEAM_RUN_TOKEN-}\"","timeout":30}`}}
 		if n <= int32(len(tools)) {
 			tool := tools[n-1]
 			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": fmt.Sprintf("ssh-%d", n), "type": "function", "function": map[string]any{"name": tool.name, "arguments": tool.args}}}}, nil)
@@ -368,7 +375,7 @@ func TestBundledPiLocalModelRemoteFilesAndBuildKeepKeysLocal(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if task.Status != core.TaskCompleted || !correctKey.Load() || !sawRemote.Load() || !sawSearchResult.Load() || calls.Load() != 5 {
+	if task.Status != core.TaskCompleted || !correctKey.Load() || !sawRemote.Load() || !sawSearchResult.Load() || calls.Load() != 6 {
 		events, _ := db.ListEvents(context.Background(), task.ID, 0, 100)
 		t.Fatalf("status=%s summary=%s key=%v remote=%v calls=%d events=%+v", task.Status, task.ResultSummary, correctKey.Load(), sawRemote.Load(), calls.Load(), events)
 	}

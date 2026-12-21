@@ -16,6 +16,10 @@ func (s *Server) listTaskViews(ctx context.Context, project string, tasks []core
 	if err != nil {
 		return err
 	}
+	states, err := s.store.ProjectPlans(ctx, project)
+	if err != nil {
+		return err
+	}
 	pending := make(map[string]bool)
 	if s.services.Permissions != nil {
 		for _, p := range s.services.Permissions.List(project) {
@@ -27,6 +31,7 @@ func (s *Server) listTaskViews(ctx context.Context, project string, tasks []core
 	for i := range tasks {
 		t := &tasks[i]
 		s.engine.TaskView(t)
+		applyPlanState(t, states[t.ID])
 		if pending[t.ID] {
 			t.Phase = "waiting_approval"
 		}

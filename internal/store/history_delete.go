@@ -75,6 +75,13 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 			return ErrHistoryNotFound
 		}
 	}
+	var liveWorkspace bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM execution_bindings WHERE project_id=? AND (?='' OR conversation_id=?) AND state<>'removed')`, projectID, conversationID, conversationID).Scan(&liveWorkspace); err != nil {
+		return err
+	}
+	if liveWorkspace {
+		return ErrHistoryBusy
+	}
 	var activeLoops int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM loop_jobs WHERE project_id=? AND (?='' OR conversation_id=?) AND status='active'`, projectID, conversationID, conversationID).Scan(&activeLoops); err != nil {
 		return err
@@ -84,6 +91,7 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 	}
 	args := historyArgs(projectID, conversationID)
 	for _, check := range []string{
+		`SELECT count(*) FROM restore_operations WHERE task_id IN (SELECT id FROM history_tasks) AND state IN ('preparing','prepared','applying','needs_reconciliation')`,
 		`SELECT count(*) FROM tasks WHERE id IN (SELECT id FROM history_tasks) AND status NOT IN ('completed','failed','cancelled','interrupted')`,
 		`SELECT count(*) FROM runs WHERE task_id IN (SELECT id FROM history_tasks) AND (finished_at IS NULL OR finished_at='')`,
 		`SELECT count(*) FROM remote_executions WHERE task_id IN (SELECT id FROM history_tasks) AND state!='cleaned'`,
@@ -137,6 +145,8 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 			`DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE project_id=? AND scope='project')`,
 			`DELETE FROM memories WHERE project_id=? AND scope='project'`,
 			`DELETE FROM conversations WHERE project_id=?`,
+			`DELETE FROM execution_operations WHERE project_id=?`,
+			`DELETE FROM execution_bindings WHERE project_id=? AND state='removed'`,
 			`INSERT OR IGNORE INTO deleted_projects(id) VALUES(?)`,
 			`DELETE FROM projects WHERE id=?`,
 		} {

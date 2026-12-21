@@ -232,10 +232,10 @@ jobs:
           if ($errors.Count -gt 0) { throw ($errors | Out-String) }
 
       - name: Native desktop shell and owned-pipe lifecycle regressions
-        run: node --test scripts/windows-runtime.test.cjs desktop/lifecycle.test.cjs desktop/browser-host-mute.test.cjs
+        run: node --test scripts/windows-runtime.test.cjs scripts/quick-entry.test.cjs desktop/lifecycle.test.cjs desktop/browser-host-mute.test.cjs desktop/unresponsive.test.cjs desktop/browser-picker.test.cjs desktop/browser-host-idle.test.cjs
 
-      - name: Native SQLite, official tools, plugin process, lifecycle, ACL and SSH tests (CGO enabled)
-        run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh ./internal/mcpconfig ./internal/remoteaccess
+      - name: Native SQLite, official tools, plugin process, lifecycle, ACL, SSH, MCP, Git and worktree tests (CGO enabled)
+        run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh ./internal/mcpconfig ./internal/remoteaccess ./internal/sshmcp ./internal/gitref ./internal/worktree ./internal/runlog
 
       - name: Windows parity regressions (UI, API, scheduler and ACP isolation)
         run: node scripts/test-platform-parity.cjs

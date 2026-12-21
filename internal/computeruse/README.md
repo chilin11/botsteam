@@ -2,6 +2,8 @@
 
 `New()` executes only the bundled sibling `BotsTeam-computer-use` next to the backend. Each screenshot or input is one subprocess (JSON over stdin/stdout); `wait` launches none. Screenshots are JPEGs in memory. The service retains the display geometry and observed foreground PID, not the image. Quartz Unicode input leaves the clipboard alone. An acknowledgement means submitted, not verified.
 
+Live user input wins. When an action runs under a standing grant (project policy or "allow for this run") rather than an approval of that exact action, Go sends `user_idle_ms` (1000) and, after any earlier input, `own_input_ago_ms`. The helper reads the hardware-only HID clock and refuses with `user_active` when a person moved, clicked or typed inside the window and after this helper's own previous delivery. Nothing is posted; Go drops the frame so the model must wait and re-observe. The check runs once before an operation, not between the characters of one `type`.
+
 `Status(ctx)` is a passive TCC preflight. After broker approval a missing system permission can trigger `RequestPermissionOnce` once per backend session. An explicit settings click uses `RequestPermission` and may reopen the missing pane. All paths re-read real state, never infer grants or replay input. A missing helper or malformed response is an error, not a denial. Unsupported hosts advertise `supported:false` and never invoke the helper.
 
 ## Build and safe checks (no installation or GUI operations)

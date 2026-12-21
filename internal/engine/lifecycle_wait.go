@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"botsteam/internal/core"
@@ -10,31 +9,37 @@ import (
 )
 
 func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
+	return e.waitTimedDependencies(ctx, t, nil)
+}
+func (e *Engine) waitTimedDependencies(ctx context.Context, t *core.Task, c *phaseClock) error {
+	defer c.end()
+	if len(t.DependencyTaskIDs) == 0 {
+		return nil
+	}
+	e.mu.Lock()
+	changed, unwatch := e.watchTasksLocked(t.DependencyTaskIDs...)
+	e.mu.Unlock()
+	defer unwatch()
 	for {
-		e.mu.Lock()
-		changed := e.changed
-		e.mu.Unlock()
 		ready := true
-		for _, id := range t.DependencyTaskIDs {
-			dep, err := e.store.GetTask(ctx, id)
-			if err != nil {
-				return err
-			}
-			if dep == nil {
-				return errors.New("dependency owner mismatch or missing")
-			}
-			ok, depErr := e.validTaskDependency(ctx, t, dep)
-			if depErr != nil {
-				return depErr
-			}
-			if !ok {
-				return errors.New("dependency owner mismatch or missing")
-			}
+		deps, err := e.store.DependencyStates(ctx, t)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-changed:
+			continue
+		default:
+		}
+		for _, dep := range deps {
 			if store.Terminal(dep.Status) && dep.Status != core.TaskCompleted {
 				if dep.Control != nil && (dep.Control.UserInterrupted || dep.Control.BlockedBy != "") {
 					if err := e.store.BlockTask(ctx, t.ID, dep.ID); err != nil {
 						return err
 					}
+					e.mu.Lock()
+					e.notifyTaskLocked(t.ID, t.ParentID)
+					e.mu.Unlock()
 					return fmt.Errorf("%w: %s", errDependencyInterrupted, dep.ID)
 				}
 				return fmt.Errorf("%w: dependency %q (%s) ended %s", errDependencyFailed, store.BoundText(dep.Title, 160), dep.ID, dep.Status)
@@ -46,6 +51,7 @@ func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
 		if ready {
 			return nil
 		}
+		c.begin("dependency", "")
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -58,19 +64,30 @@ func (e *Engine) waitDependencies(ctx context.Context, t *core.Task) error {
 // continuation as a sibling without racing the Leader's resume: either the new
 // child is visible here, or the parent is already marked childrenSettled.
 func (e *Engine) waitChildren(ctx context.Context, parentID string) error {
+	e.mu.Lock()
+	changed, unwatch := e.watchTasksLocked(parentID)
+	e.mu.Unlock()
+	defer unwatch()
 	for {
+		children, err := e.store.ChildStates(ctx, parentID)
+		if err != nil {
+			return err
+		}
 		e.mu.Lock()
-		changed := e.changed
-		ready, err := e.childrenSettledLocked(ctx, parentID)
-		if ready && err == nil {
+		// A buffered edge invalidates the entire read, including an empty result.
+		select {
+		case <-changed:
+			e.mu.Unlock()
+			continue
+		default:
+		}
+		ready := e.childrenRemovedLocked(children)
+		if ready {
 			if j := e.jobs[parentID]; j != nil {
 				j.childrenSettled = true
 			}
 		}
 		e.mu.Unlock()
-		if err != nil {
-			return err
-		}
 		if ready {
 			return nil
 		}

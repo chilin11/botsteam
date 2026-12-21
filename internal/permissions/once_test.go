@@ -96,3 +96,25 @@ func TestCredentialOnceCannotInheritOrReplay(t *testing.T) {
 		t.Fatalf("denial = %v", err)
 	}
 }
+
+func TestCredentialResourcePolicyLocalAndRootless(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".botsteam", "repo")
+	for _, tc := range []struct {
+		root, resource string
+		want           PathPolicy
+	}{
+		{root, filepath.Join(root, "main.go"), PathNormal},
+		{root, filepath.Join(root, "credentials", "config"), PathDenied},
+		{root, filepath.Join(root, ".npmrc", "config"), PathApprovalOnce},
+		{root, "credentials/config", PathDenied},
+		{"", "credentials/config", PathDenied},
+		{"", `C:\credentials\repo\main.go`, PathNormal},
+		{"", `C:\repo\.npmrc`, PathApprovalOnce},
+		{"", "/home/.botsteam/repo/main.go", PathNormal},
+		{"", "/home/repo/.env", PathDenied},
+	} {
+		if got := fileResourcePolicy(tc.root, tc.resource); got != tc.want {
+			t.Errorf("%q: policy=%v want %v", tc.resource, got, tc.want)
+		}
+	}
+}
