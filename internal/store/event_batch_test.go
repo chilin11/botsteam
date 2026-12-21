@@ -68,7 +68,9 @@ func TestDeltaBatchCommitRollbackOrderAndMetrics(t *testing.T) {
 		t.Fatal(samples)
 	}
 	for _, sample := range samples {
-		if sample.LockWait < 0 || sample.Transaction <= 0 {
+		// Windows may report a sub-resolution transaction as exactly 0ns;
+		// negative durations still indicate a broken monotonic measurement.
+		if sample.LockWait < 0 || sample.Transaction < 0 {
 			t.Fatal(sample)
 		}
 	}
