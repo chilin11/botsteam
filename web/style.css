@@ -243,7 +243,7 @@ a { color: var(--accent-cyan); text-underline-offset: 3px; }
 .hero-title { font-size: clamp(23px, 2.4vw, 30px); line-height: 1.4; letter-spacing: -.7px; font-weight: 500; }
 .hero-desc { max-width: 400px; margin: 16px auto 0; color: var(--text-muted); font-size: 14px; line-height: 1.8; }
 .hero-project-action { margin-top: 24px; }
-.chat-scroll-container:has(.chat-card) .grok-hero-card { display: none; }
+.grok-hero-card:has(~ .chat-send-receipt) { display: none; }
 .chat-card { flex-shrink: 0; min-width: 0; padding: 4px 0 24px; border-bottom: 1px solid var(--border-subtle); animation: surface-enter var(--duration-enter) var(--ease-enter) both; }
 .chat-card:nth-child(3) { animation-delay: 25ms; }
 .chat-card:nth-child(4) { animation-delay: 50ms; }
@@ -795,7 +795,7 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 /* Keep direct-chat bubbles, usage and composer in one centered column when
    the workbench opens or closes; team-room layout remains unchanged. */
 .chat-scroll-container[data-view="bot"] { padding-inline: max(clamp(12px, 3vw, 28px), calc((100% - 800px) / 2)); }
-.chat-column:has(> .chat-scroll-container[data-view="bot"]) > .dispatcher-island-wrapper { padding-inline: max(clamp(12px, 3vw, 28px), calc((100% - 800px) / 2)); }
+.chat-column > .chat-scroll-container[data-view="bot"] ~ .dispatcher-island-wrapper { padding-inline: max(clamp(12px, 3vw, 28px), calc((100% - 800px) / 2)); }
 .task-message-actions, .task-recovery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; margin-top: 4px; }
 .task-message-button { min-height: 26px; padding: 3px 5px; border-radius: 5px; border: 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
 .task-message-button:hover { color: var(--text-main); background: var(--bg-hover); }
@@ -1300,7 +1300,7 @@ button.activity-thinking-heading { display: grid; grid-template-columns: 13px mi
 .settings-save-bar.is-bottom { top: auto; bottom: -16px; margin: 20px -16px -16px; padding: 10px 16px; border-top: 1px solid var(--border-medium); border-bottom: 0; }
 .settings-save-bar.is-bottom .settings-save-actions { justify-content: flex-end; }
 .settings-save-hint { flex: 1; min-width: 0; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
-.settings-save-actions > strong + .settings-save-hint { flex: 0 1 auto; }
+.settings-save-actions > .settings-save-hint:not(:first-child) { flex: 0 1 auto; }
 .settings-save-hint .when-dirty, .settings-save-bar.is-dirty .settings-save-hint .when-clean { display: none; }
 .settings-save-bar.is-dirty .settings-save-hint .when-dirty { display: inline; color: var(--accent-amber); }
 .settings-save-bar.is-dirty .settings-save-hint .when-dirty::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent-amber); vertical-align: 1px; }

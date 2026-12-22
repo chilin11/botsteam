@@ -366,7 +366,7 @@
 .turn-footer-links { display: flex; flex-wrap: wrap; gap: 2px 12px; container: turn-line / inline-size; }
 .turn-footer-link { display: inline-flex; align-items: baseline; gap: 4px; min-height: 22px; padding: 0; border: 0; background: none; color: var(--text-dim); font-size: 11px; cursor: pointer; }
 .turn-footer-link > span { color: inherit; font-size: inherit; font-weight: 400; }
-.turn-footer-link > span + span::before { content: "· "; }
+.turn-footer-link > span:not(:first-child)::before { content: "· "; }
 .turn-footer-link[data-for="turn-usage"] { flex: 0 0 100%; min-width: 0; gap: 7px; padding: 5px 2px; text-align: start; }
 .turn-footer-link[data-for="turn-usage"]::before { content: "›"; }
 .turn-footer-link[data-for="turn-usage"][aria-expanded="true"]::before { transform: rotate(90deg); }

@@ -1,6 +1,6 @@
 // Runs scripts/checks.cjs inside the existing `node --test scripts/*.test.cjs` CI step.
 const assert = require("node:assert/strict"), { test } = require("node:test");
-const { run, webEntryIssues, iconIssues, phoneKeyIssues } = require("./checks.cjs");
+const { run, webEntryIssues, iconIssues, phoneKeyIssues, streamingStyleIssues } = require("./checks.cjs");
 
 test("mechanical project checks hold", () => {
   const { failures } = run();
@@ -37,4 +37,11 @@ test("phone check rejects a JSON key the backend no longer writes", () => {
   const renamed = phoneKeyIssues({ "A.java": java }, go.replace("app_version", "version"));
   assert.equal(renamed.length, 1); assert.match(renamed[0], /A\.java: reads JSON key "app_version"/);
   assert.match(phoneKeyIssues({ "A.java": "" }, go).join(), /no JSON reads found/);
+});
+
+test("streaming style check rejects selectors that restyle the whole transcript", () => {
+  const issues = css => streamingStyleIssues({ "a.css": css });
+  assert.deepEqual(issues('.a:has(.b) .c { width: calc(1px + 2px); }\n.chat-card .x + .y { content: "a + b"; }\n.list > :not(:first-child) { margin: 0; }'), []);
+  assert.match(issues(".chat-scroll-container:has(.chat-card) .hero { display: none; }").join(), /a\.css:1: :has\(\) on a transcript/);
+  assert.match(issues(".link > span + span::before { top: 0; }").join(), /a\.css:1: sibling combinator/);
 });

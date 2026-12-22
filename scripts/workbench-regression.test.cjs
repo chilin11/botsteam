@@ -714,6 +714,29 @@ test('streaming Markdown reuses stable blocks but refreshes code copy and scope-
   render('const value = 2;','Tail grows','A:other-chat');assert.notEqual(container.children[0],intro);
 });
 
+test('a growing reply builds only the changed blocks and still matches a full render', ()=>{
+  const f=fixture(),create=f.document.createElement;let built=0;
+  f.document.createElement=tag=>{built++;return create(tag);};
+  const options={english:true,version:'A:chat',root:'/w',download:async()=>({})};
+  const render=(target,text)=>{built=0;f.context.window.BotsTeamMessages.render(target,text,options);return built;};
+  const full=text=>{const fresh=new Element();render(fresh,text);return fresh;};
+  const shape=el=>[el.tagName,el.className,el._text,el.children.map(shape)];
+  const head=Array.from({length:40},(_,i)=>`Paragraph ${i} with **bold** text`).join('\n\n')+'\n\nGet dist/app.apk now\n\n',live=new Element();
+  const first=render(live,head+'tail'),kept=live.children[0];
+  assert.ok(render(live,head+'tail grows')<first/10,'finished blocks must not be built again');
+  assert.equal(live.children[0],kept);
+  // A repeated artifact below a reused block stays a plain link, as in one pass.
+  render(live,head+'tail grows\n\nagain dist/app.apk');
+  assert.deepEqual(shape(live),shape(full(head+'tail grows\n\nagain dist/app.apk')));
+  // A late reference definition turns earlier text into a link.
+  render(live,'See [docs]\n\nnext');const late='See [docs]\n\nnext\n\n[docs]: https://example.com/x\n';
+  render(live,late);assert.deepEqual(shape(live),shape(full(late)));
+  // Shorter text, and nodes another owner replaced, are rendered in full again.
+  render(live,'Paragraph\n\ntwo');live.replaceChildren(create('p'));render(live,'Paragraph\n\ntwo\n\nthree');
+  assert.deepEqual(shape(live),shape(full('Paragraph\n\ntwo\n\nthree')));
+  render(live,'Paragraph');assert.equal(live.children.length,1);
+});
+
 test('stopped main chats keep a continuous inspector across new tasks without mixing members or conversations', async () => {
   for(const [channel,mode] of [['project','leader'],['project','direct'],['direct','direct']]) {
     const f=fixture(),old={id:'old',project_id:'A',conversation_id:'chat',channel,mode,assigned_employee_id:'main',title:'First request',description:'First request',status:'running',created_at:'2026-01-01T00:00:00Z'};

@@ -279,6 +279,7 @@
     options = {...options, artifactsSeen: new Set()};
     let tokens = null;
     if (lex) { try { tokens = lex(String(text || "")); } catch { /* literal fallback */ } }
+    if (tokens && window.BotsTeamMarkdownDOM?.render) { window.BotsTeamMarkdownDOM.render(container, next, tokens, options, (parent, token) => renderBlocks(parent, [token], options)); return; }
     if (tokens) renderBlocks(next, tokens, options); else renderLines(next, text, options);
     if (window.BotsTeamMarkdownDOM) window.BotsTeamMarkdownDOM.commit(container, next, options);
     else container.replaceChildren(...next.children);
