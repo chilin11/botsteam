@@ -34,8 +34,14 @@ func (e *Engine) reserveLoopLaneLocked(p *core.Project) (*loopAdmission, error) 
 	if !sched.tryAcquire(p.ID, slotLoop) {
 		return nil, nil
 	}
+	// Never wait for a slot here: e.mu is held, and freeing one needs it.
 	if e.sem != nil {
-		e.sem <- struct{}{}
+		select {
+		case e.sem <- struct{}{}:
+		default:
+			sched.release(p.ID, slotLoop)
+			return nil, nil
+		}
 	}
 	if lease := e.roots[lane]; lease != nil {
 		lease.count++

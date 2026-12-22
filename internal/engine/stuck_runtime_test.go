@@ -55,6 +55,7 @@ func TestStuckPiHelper(t *testing.T) {
 		send(map[string]any{"type": "response", "id": req["id"], "command": req["type"], "success": true, "data": data})
 		switch req["type"] {
 		case "prompt":
+			time.Sleep(50 * time.Millisecond) // a real model never calls tools before its prompt is confirmed
 			calls(1, 4)
 		case "steer":
 			wire := req["message"].(string)

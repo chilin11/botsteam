@@ -41,8 +41,23 @@ func (e *Engine) acquireLaneClass(ctx context.Context, root, projectID string, c
 		releaseRoot()
 		return nil, err
 	}
+	// Slots kept for SSH runs in an unknown state are not counted by the
+	// scheduler, so an admitted run can still wait here and must stay stoppable.
 	if e.sem != nil {
-		e.sem <- struct{}{}
+		select {
+		case e.sem <- struct{}{}:
+		default:
+			if onSlotWait != nil {
+				onSlotWait()
+			}
+			select {
+			case e.sem <- struct{}{}:
+			case <-ctx.Done():
+				sched.release(projectID, class)
+				releaseRoot()
+				return nil, ctx.Err()
+			}
+		}
 	}
 	var once sync.Once
 	return func() {
