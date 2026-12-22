@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Mechanical project checks (idea from OpenDCAI/gugu scripts/checks):
 // conventions that used to live only in memory notes become failures. File
-// size and tool-catalog size are deliberately not limited. The one ratchet
-// (exec.CommandContext uses) may only go down; `--update` rewrites its
-// baseline so any increase is visible in review. Zero dependencies, ~100 ms.
+// size and tool-catalog size are deliberately not limited, except that the
+// two oversized entry files may not grow further. Ratchets (those line counts and
+// exec.CommandContext uses) may only go down; `--update` rewrites the baseline
+// so any increase is visible in review. Zero dependencies, ~300 ms.
 "use strict";
 const fs = require("node:fs"), path = require("node:path"), { stripTypeScriptTypes } = require("node:module");
 const emitWarning = process.emitWarning;
@@ -79,6 +80,27 @@ function iconIssues(appearance, sources) {
   return issues;
 }
 
+// Shrink-only (see the "oversized-files" ratchet).
+const OVERSIZED_FILES = ["web/app.js", "android/app/src/main/java/com/chi/botsteam/android/MainActivity.java"];
+
+// Every JSON key the Android client reads must be written by the Go backend (or be the
+// phone's own local record). Java reads keys as string literals, so a renamed Go field
+// compiles on both sides and only shows up as an empty value on the phone. Typed fields
+// and routes are pinned more strictly by internal/api/testdata/phone_contract.json.
+const PHONE_LOCAL_KEYS = new Set(["chat", "connected", "conversation", "deleted", "drafts", "employee", "explicit_targets", "live", "profiles", "saved", "send_receipts", "team"]);
+function phoneKeyIssues(javaSources, goSource) {
+  const args = String.raw`\((?:[^()"]|\([^()]*\))*`;
+  const reads = new RegExp(String.raw`\b(?:s${args},\s*|(?:opt|get)(?:String|Int|Long|Boolean|Double|JSONArray|JSONObject)?${args}|(?:has|isNull|string)${args})"([a-zA-Z_]\w*)"`, "g");
+  const written = new Set([...goSource.matchAll(/json:"([\w-]+)|"([a-zA-Z_]\w*)":|\["(\w+)"\]\s*=/g)].map(match => match[1] || match[2] || match[3]));
+  const issues = [], used = new Set();
+  for (const [file, text] of Object.entries(javaSources)) for (const [, key] of text.matchAll(reads)) {
+    used.add(key);
+    if (!written.has(key) && !PHONE_LOCAL_KEYS.has(key)) issues.push(`${file}: reads JSON key "${key}" that no Go source writes; keep the released name or add it to PHONE_LOCAL_KEYS if it is the phone's own record`);
+  }
+  if (!used.size) issues.push("no JSON reads found in the Android sources");
+  return [...new Set(issues)];
+}
+
 const rules = {
   "tool-description-limit"() {
     const issues = [];
@@ -131,6 +153,14 @@ const rules = {
     });
     return { issues };
   },
+  "phone-json-keys"() {
+    const java = walk("android/app/src/main/java", f => f.endsWith(".java"));
+    return { issues: phoneKeyIssues(Object.fromEntries(java.map(file => [file, read(file)])), goSources().map(read).join("\n")) };
+  },
+  "oversized-files": { ratchet: true, measure() {
+    // New features go into their own module; these two only wire them together.
+    return Object.fromEntries(OVERSIZED_FILES.map(file => [file, read(file).split("\n").length - 1]));
+  } },
   "exec-command-context": { ratchet: true, measure() {
     // Long-lived children belong to process.Supervisor; CommandContext would
     // kill only the leader and reap it behind the supervisor's back.
@@ -161,7 +191,7 @@ function run({ update = false } = {}) {
   return { failures, improvements };
 }
 
-module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues };
+module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues, phoneKeyIssues };
 if (require.main === module) {
   const update = process.argv.includes("--update");
   const { failures, improvements } = run({ update });

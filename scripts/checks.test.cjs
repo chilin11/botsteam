@@ -1,6 +1,6 @@
 // Runs scripts/checks.cjs inside the existing `node --test scripts/*.test.cjs` CI step.
 const assert = require("node:assert/strict"), { test } = require("node:test");
-const { run, webEntryIssues, iconIssues } = require("./checks.cjs");
+const { run, webEntryIssues, iconIssues, phoneKeyIssues } = require("./checks.cjs");
 
 test("mechanical project checks hold", () => {
   const { failures } = run();
@@ -28,4 +28,13 @@ test("icon check rejects names that would silently fall back to the Bot glyph", 
   assert.match(iconIssues(appearance, { "index.html": '<span data-icon="copy"></span>' }).join("\n"), /index\.html:1: unknown icon "copy"/);
   assert.match(iconIssues(appearance, { "a.js": 'mountIcon(button, ok ? "plus" : "layers", 14);' }).join("\n"), /a\.js:1: unknown icon "layers"/);
   assert.match(iconIssues("", { "a.js": "" }).join("\n"), /icon table not found/);
+});
+
+test("phone check rejects a JSON key the backend no longer writes", () => {
+  const java = 'String v = s(status, "app_version"); boolean ok = value.optBoolean("ready"); list.optJSONObject(i).optString("chat");';
+  const go = 'map[string]any{"app_version": v}\ntype T struct { Ready bool `json:"ready,omitempty"` }';
+  assert.deepEqual(phoneKeyIssues({ "A.java": java }, go), []);
+  const renamed = phoneKeyIssues({ "A.java": java }, go.replace("app_version", "version"));
+  assert.equal(renamed.length, 1); assert.match(renamed[0], /A\.java: reads JSON key "app_version"/);
+  assert.match(phoneKeyIssues({ "A.java": "" }, go).join(), /no JSON reads found/);
 });

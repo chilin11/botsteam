@@ -1,4 +1,8 @@
 {
+  "oversized-files": {
+    "web/app.js": 2952,
+    "android/app/src/main/java/com/chi/botsteam/android/MainActivity.java": 6861
+  },
   "exec-command-context": {
     "internal/acp/accountvault_keychain_darwin.go": 1,
     "internal/api/diff.go": 1,

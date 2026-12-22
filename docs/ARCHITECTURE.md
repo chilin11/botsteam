@@ -43,7 +43,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 | `internal/api` | `server.go`：`Server`、构造与路由表 | 任务 `tasks.go`，Bot `employees.go`，服务商 `providers.go`，会话 `conversations.go`，项目 `projects.go`，SSE `sse_events.go` |
 | | `runtime.go`：Bot 工具桥 `serveRuntime` | 工具授权判定 `runtime_permission.go`，文件工具 `runtime_files.go`，Computer Use `computer_use.go`，SSH 工具 `ssh_runtime.go` |
 | | `remote.go`：`RemoteService` 与连接身份 | SSH 的 HTTP 接口 `remote_routes.go`，远端 Run 准备 `remote_run.go`，重连 `remote_reconnect.go` |
-| `internal/engine` | `engine.go`：`Engine`、`job`、构造与关闭 | 提交 `submit.go`，派工 `delegate.go`，停止/改派 `stop.go`，执行与结算 `lifecycle.go`，事件发布 `events.go`，事件管线 `run_events.go`，工作区租约 `lanes.go`，并发槽 `scheduler.go` |
+| `internal/engine` | `engine.go`：`Engine`、`job`、构造与关闭 | 提交 `submit.go`，派工 `delegate.go`，停止/改派 `stop.go`，任务执行与派工循环 `lifecycle.go`，单次 Run `attempt*.go`（见下），事件发布 `events.go`，事件管线 `run_events.go`，工作区租约 `lanes.go`，并发槽 `scheduler.go` |
 | `internal/store` | `db.go`：打开数据库与建表迁移 | 任务 `tasks.go`，Run `runs.go`，事件 `events.go`，Bot `employees.go`，项目 `projects.go`，内置数据 `seed.go` |
 
 ## 本轮明确的模块接口
@@ -75,13 +75,21 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 ### Engine 事件管线
 
-`internal/engine/run_events.go` 集中可靠订阅、消息边界、文字/思考合批、工具变更观测及单一统计刷新 worker。`lifecycle.go` 保留唯一关闭顺序：停止刷新 → 最终统计 → 关闭 Client → 排空事件/清理 → 终态事务。提取事件处理不能改变这条顺序、可靠订阅或 SSH unknown 隔离。
+`internal/engine/run_events.go` 集中可靠订阅、消息边界、文字/思考合批、工具变更观测及单一统计刷新 worker。`attempt_teardown.go` 保留唯一关闭顺序：停止刷新 → 最终统计 → 关闭 Client → 排空事件/清理 → 终态事务。提取事件处理不能改变这条顺序、可靠订阅或 SSH unknown 隔离。
 
 ### 会话历史：任务快照与事件流
 
 - `/api/tasks?project_id=P[&conversation_id=C]`：不传 C 保留项目视图；传 C 只返回这段对话的根任务和成员。列表按批读取附件元数据、Loop、控制和清理状态。桌面工作台仍需项目任务快照来驱动跨会话的侧栏和控制；它不是单独的聊天正文库。
 - `/api/events?project_id=P&conversation_id=C&after_id=N`：只回放 C 的事件；`stream_ready` 把历史和实时分开。可加 `project_updates=1` 接收其他会话的实时状态变动提示：`event: project_update`，`data: {}`，不带任务身份或正文。`stream_ready.after_id` 是本次读取已追平的水位，即便其他会话有更高事件号也不会一直等待。游标只能配合**相同项目、相同会话的已有投影**复用；不能跨会话取最大值。
 - SSE 每页最多 200 条是传输分批，不是丢弃较早事件或按轮懒加载。桌面冷进入所选普通会话不依赖归档列表成功；12 秒是慢提示，不是请求失败或数据库超时。Android 任务正文、权限、待回答问题独立刷新，审批写请求不因读取恢复而重放。
+
+### 单次 Run 的执行（`attemptRun`）
+
+`Engine.attempt` 创建一个 `attemptRun`，在同一个 goroutine 上按固定顺序执行：组装提示词 `attempt.go` → 宿主准备、引擎配置、启动进程、确认会话、首轮前收尾 `attempt_runtime.go` → 逐轮发送并等待 `attempt_rounds.go`。`attempt_teardown.go` 始终最后执行，是停进程、排空事件和写终态的唯一位置。新增步骤要放进这个顺序，不能另起收尾路径。
+
+### 手机接口契约
+
+APK 与桌面端分开升级，已安装的手机会继续读取旧字段。`internal/api/testdata/phone_contract.json` 记录手机使用的路由和字段类型，`phone_contract_test.go` 保证它们不被删除、改名或改类型；新增不受限。手机开始读取新字段后，运行 `go test ./internal/api -run TestPhoneContract -update-phone-contract` 补记，该命令只增不减。手机端对新接口仍沿用先探测、缺失时退回旧行为的做法（见 `android/README.md`）。
 
 ### Android 任务命令
 
@@ -102,7 +110,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 ## 接入检查
 
-- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）及 `exec.CommandContext` 棘轮；不限制文件行数和工具目录字符数。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
+- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）及 `exec.CommandContext` 棘轮；手机读取的 JSON 字段后端必须仍在写（`phone-json-keys`）。不限制文件行数和工具目录字符数，只有 `web/app.js` 和 `MainActivity.java` 两个超大文件只减不增：新功能放进自己的模块，确需增长时用 `--update` 改基线并说明原因。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
 - `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
 - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
 - `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。
@@ -113,8 +121,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 ## 保留的后续结构债
 
 - 本地 Run 准备已提取为 `local_run.go` 的 `runPreparer`，有独立测试；但 Engine 与 `api.Server` 仍互相依赖，靠两个 atomic 指针后置装配，远端准备仍属于 `api.Server`。
-- `internal/engine/lifecycle.go` 的 `attempt` 仍是约 830 行的单个函数，取消、清理和终态的先后顺序都在里面。拆分前先为各阶段的顺序补测试，再逐段提取。
 - `web/app.js` 有不少回归用例直接匹配源码文本或按函数名切片执行。提取模块前先把相关用例改成行为测试，否则代码和安全网会同时变动。
-- `app.js` 仍含聊天编排、时间线渲染和权限审批卡片；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。
+- `app.js` 仍含聊天编排和时间线渲染（权限审批卡片已移到 `web/approvals.js`）；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。
 - 时间线卡片（`createChatCard`）里仍构建一套始终隐藏的「执行详情」区域（上下文仪表、打断/继续/改派按钮）：主对话已是纯发言视图，这些操作实际由工作台成员详情与成员栏提供。它被大量回归用例引用，发布后再连同用例一起收敛。
 - `style.css` 是按迭代叠加的单文件（约 1640 行），同一选择器在多处被后续规则覆盖；本轮只做定点修复。后续按区域拆分并合并重复断点，需配合真实页面截图回归。
