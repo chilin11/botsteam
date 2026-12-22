@@ -75,7 +75,7 @@ function mcpProbeReport(names          , declared                       , notice
   });
 }
 
-// Pi v1.10.0's compiled extension loader exports createMcpExtension but not
+// Pi v1.11.0's compiled extension loader exports createMcpExtension but not
 // pi-mcp's StreamableHttpTransport (see src/core/extensions/virtual-modules.ts).
 // The native transport captures global fetch in its constructor. Use a private,
 // per-Run marker (stripped at the boundary) to adapt only those MCP exchanges;
@@ -609,7 +609,7 @@ async function attachMCP(pi     , path        , probe         ) {
     };
     const value=target[key];return typeof value==="function"?value.bind(target):value;
   }});
-  // Pi v1.10 owns MCP protocol negotiation and on-demand reconnect. The stdio
+  // Pi v1.11 owns MCP protocol negotiation and on-demand reconnect. The stdio
   // factory below must return a fresh transport per attempt, in the Run's group.
   // control.ts registers one native tool_search for both MCP and BotsTeam tools.
   entries.forEach((server,index)=>{

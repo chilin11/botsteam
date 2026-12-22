@@ -1,28 +1,28 @@
 {
   "schema": 1,
   "repository": "https://github.com/earendil-works/pi",
-  "version": "1.10.0",
-  "tag": "v1.10.0",
-  "sourceCommit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
-  "sourceURL": "https://github.com/earendil-works/pi/tree/23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+  "version": "1.11.0",
+  "tag": "v1.11.0",
+  "sourceCommit": "968e93846beaa5c881d32ed95dd8b7be072e323f",
+  "sourceURL": "https://github.com/earendil-works/pi/tree/968e93846beaa5c881d32ed95dd8b7be072e323f",
   "checksums": {
-    "url": "https://github.com/earendil-works/pi/releases/download/v1.10.0/SHA256SUMS",
-    "sha256": "de756ac07637846601ae6e630b0723018938619d69c71ceb1de19a82378779e5",
+    "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/SHA256SUMS",
+    "sha256": "472f825cedf4fb271de6b4a3662c5236ae6fe844f1c544b28e8790e540952100",
     "bytes": 823
   },
   "assets": {
     "x64": {
       "name": "pi-windows-x64.zip",
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.10.0/pi-windows-x64.zip",
-      "sha256": "ebfb395df6253aebf410f1efb27c8bc763d126b525f6a6b0adef6b952e5761cb",
-      "bytes": 62081072,
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-windows-x64.zip",
+      "sha256": "551ef784e8cb1e9ad72fe0ba266302072517794e695db2463c1b6f5a39115811",
+      "bytes": 62102743,
       "desktopBuildSupported": true
     },
     "arm64": {
       "name": "pi-windows-arm64.zip",
-      "url": "https://github.com/earendil-works/pi/releases/download/v1.10.0/pi-windows-arm64.zip",
-      "sha256": "28cd1c08118f53f643067af6f10b035cfa23138613da4356f67543400ed6f527",
-      "bytes": 56756807,
+      "url": "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-windows-arm64.zip",
+      "sha256": "83f550a7f79a390394ece85068c71aae527a70c9282040db0af3253eac846464",
+      "bytes": 56778990,
       "desktopBuildSupported": false
     }
   },

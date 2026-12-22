@@ -57,7 +57,7 @@ func TestBundledPiStartupConfirmsNativeCapabilitiesAndCompaction(t *testing.T) {
 	}
 }
 
-// v1.10.0 packages/ai/src/providers/data/{openai,openai-codex}.json:
+// v1.11.0 packages/ai/src/providers/data/{openai,openai-codex}.json:
 // both exclude off. Codex accepts minimal as a local alias for wire low.
 func TestAstraThinkingWithoutOff(t *testing.T) {
 	for _, tc := range []struct{ name, min, want string }{{"responses", "null", "low"}, {"codex", `"low"`, "minimal"}} {

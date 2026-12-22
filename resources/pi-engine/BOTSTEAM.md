@@ -1,6 +1,6 @@
 # Pi Engine Directory
 
-**Pinned Pi version: v1.10.0** (official `earendil-works/pi` release, source commit `23b38e60d3506a7fefc2b31db65e680f4d7a8350`).
+**Pinned Pi version: v1.11.0** (official `earendil-works/pi` release, source commit `968e93846beaa5c881d32ed95dd8b7be072e323f`).
 [`darwin.json`](darwin.json) and [`windows.json`](windows.json) must pin the same official release; `scripts/pi-engine.test.cjs` enforces this. SSH projects run the local Pi engine, not a separate remote Pi release.
 
 Pi is the only coding engine. The app must not substitute a PATH/npm wrapper or require the user to install Node or Pi.
@@ -19,11 +19,18 @@ node scripts/pi-engine.cjs verify                  # never executes Pi; build/CI
 node scripts/pi-engine.cjs install [--archive F]   # download (or use F), verify, replace tree, record inventory
 ```
 
-`verify` rejects missing, modified, unlisted or linked files, a non-arm64 Mach-O, a missing executable bit, a `package.json` version that differs from the pin, and any file over **100 MiB**. The tree is tracked in git, and GitHub refuses larger files. The v1.10.0 executable is 103,773,026 bytes (about 99.0 MiB; 1,084,574 bytes below the limit). If a future release crosses the limit, the engine must move out of git (for example, downloaded at build time like Windows) before upgrading.
+`verify` rejects missing, modified, unlisted or linked files, a non-arm64 Mach-O, a missing executable bit, a `package.json` version that differs from the pin, and any file over **100 MiB**. The tree is tracked in git, and GitHub refuses larger files. The v1.11.0 executable is 103,888,610 bytes (about 99.1 MiB; 968,990 bytes below the limit; v1.10.0 was 115,584 bytes smaller). If a future release crosses the limit, the engine must move out of git (for example, downloaded at build time like Windows) before upgrading.
 
 `scripts/build-app.sh` runs `verify` and copies the whole directory into `BotsTeam.app/Contents/Resources/pi-engine/`. It then explicitly signs and verifies the **bundled copy** of `pi` and of every `native/**/*.node`, and asserts that the bundled `pi --version` equals the pinned version before signing the outer app. The tracked source files are not modified. Signing changes the bundled bytes, so their hashes will not equal the inventory. This is not notarization or proof of macOS TCC permissions.
 
 Do not execute the unsigned repository `pi` right before git operations. Read its version from `package.json` or from the signed app copy instead.
+
+## BotsTeam integration decisions (v1.10.0 → v1.11.0)
+
+- [Official release](https://github.com/earendil-works/pi/releases/tag/v1.11.0), 2026-12-21. The macOS arm64 (48,239,450 bytes), Windows x64 (62,102,743 bytes) and Windows arm64 (56,778,990 bytes) archives match the official `SHA256SUMS`. The Go suite was run against the Linux x64 build of the same release; the macOS executable has only been verified, not executed.
+- **No requests of its own:** every Run sets `PI_OFFLINE=1`, so Pi does not contact `pi.dev` for a newer model catalog. The setting also stops Pi downloading `rg` and `fd`; BotsTeam registers its own `grep`/`find`, so neither is used. `TestBundledPiMakesNoRequestOfItsOwn` guards this.
+- **File paths:** Pi no longer strips a leading `@` or rewrites Unicode spaces; when a path is missing, `read` tries other spellings of it. `exactNativeFilePath` still refuses those spellings before Pi sees them, so authorization and the file opened stay the same path. Go performs writes and edits.
+- **Models:** adds Claude Opus 5.6, Claude Sonnet 5.6 and Gemini Helium. Saved Bot models do not change.
 
 ## BotsTeam integration decisions (v1.8.0 → v1.10.0)
 
@@ -86,10 +93,10 @@ The release/source comparison found no RPC command or extension-event name chang
 
 ## Windows x64: downloaded at build time
 
-`windows.json` pins the official Pi **v1.10.0 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
+`windows.json` pins the official Pi **v1.11.0 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
 
 On native Windows x64, `scripts/build-windows.ps1` calls `scripts/fetch-pi-windows.cjs download`. This downloads only the pinned `pi-windows-x64.zip` into a unique scratch/OS-temp directory. It rejects a mismatched size or SHA-256 before PowerShell `Expand-Archive` extracts the **whole archive**. It then validates the Pi and native helper PE x64 headers, version, WASM, themes, assets, export templates, docs and examples, and records a complete file hash inventory in `botsteam-provenance.json`.
 
 The verified directory is moved to `build/pi-engine-windows-x64` and packaged as `build/electron/BotsTeam-win32-x64/resources/pi-engine`. The packager revalidates the inventory before and after copying. **Do not copy only `pi.exe`, extract Windows files here, use a PATH/npm Pi shim, or mix architectures.**
 
-The portable ZIP includes provenance and companion assets, plus the existing LGPL source/module and models.dev notices. It is not an installer, not a signed release and not a claim of Windows runtime validation; v1.10.0 has not yet been validated on native Windows. See [Windows support/build boundaries](../../docs/design/windows-support.md) for prerequisites, commands and the native test gate.
+The portable ZIP includes provenance and companion assets, plus the existing LGPL source/module and models.dev notices. It is not an installer, not a signed release and not a claim of Windows runtime validation; v1.11.0 has not yet been validated on native Windows. See [Windows support/build boundaries](../../docs/design/windows-support.md) for prerequisites, commands and the native test gate.

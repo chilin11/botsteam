@@ -13,7 +13,7 @@
   <a href="https://github.com/chilin11/botsteam/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-c8a464?style=flat-square" alt="Release v1.0.0" /></a>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-4b6b8a?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon" />
   <img src="https://img.shields.io/badge/Android-3.12%20Native-4f7d63?style=flat-square&logo=android&logoColor=white" alt="Android 3.12 Native" />
-  <img src="https://img.shields.io/badge/Engine-Pi%20v1.10.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.10.0 Codemode" />
+  <img src="https://img.shields.io/badge/Engine-Pi%20v1.11.0%20%C2%B7%20Codemode-6d5b8c?style=flat-square" alt="Pi v1.11.0 Codemode" />
   <img src="https://img.shields.io/badge/Local--First-Go%20%2B%20SQLite-525c6b?style=flat-square" alt="Local-First Go + SQLite" />
 </p>
 
@@ -301,7 +301,7 @@
 
 ## 源码构建与开发
 
-**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.10.0 (RPC)` 或可选 `Antigravity (ACP)` · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
+**技术栈**：`Go + SQLite (WAL)` 控制面 · 官方 `Pi Coding Agent v1.11.0 (RPC)` 或可选 `Antigravity (ACP)` · `Electron 43 / Chromium` 桌面宿主 + 原生 JS 前端 · `Java` 原生 Android 客户端。
 
 ### macOS 本地构建与打包
 
