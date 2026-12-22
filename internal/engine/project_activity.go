@@ -81,3 +81,22 @@ func (e *Engine) LiveProjectIDs() []string {
 	ids, _ := e.LiveProjectActivity(nil)
 	return ids
 }
+
+// Working reports whether any task can make progress without the user. Tasks
+// that wait for an answer, an approval, a dependency or a queue slot do not
+// count: the work they wait for has its own job.
+func (e *Engine) Working(approvals map[string]bool) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.compactions) > 0 {
+		return true
+	}
+	for _, j := range e.jobs {
+		switch e.projectActivityLocked(j, approvals).State {
+		case "waiting_approval", "waiting_input", "waiting", "queued":
+		default:
+			return true
+		}
+	}
+	return false
+}

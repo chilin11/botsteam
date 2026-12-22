@@ -20,7 +20,7 @@ There is no hard-coded 3/100-round cap or hidden schedule expiry. Count is a pos
 
 The default is simple repetition, not goal-seeking: choose a saved workflow and a count/interval, or give a single Bot one per-run task. Workflow plans need no extra goal text; the server derives their iteration instruction from the frozen workflow name and steps. Optional workflow context can still be supplied. No completion criteria are required. The count-mode advanced option “stop early when a condition is met” sends nonempty `criteria`; otherwise `criteria` is empty. The new UI never sends a hidden condition for interval mode. Existing plans keep their saved criteria and behavior.
 
-The backend must be running and the machine awake. Missed intervals while busy, asleep or offline are skipped. This is not a cloud service, OS wake timer, arbitrary cron parser or real GitHub event subscription.
+The backend must be running and the machine awake. On macOS BotsTeam prevents idle sleep while an iteration is working, but not between scheduled iterations, and a closed lid still sleeps. Missed intervals while busy, asleep or offline are skipped. This is not a cloud service, OS wake timer, arbitrary cron parser or real GitHub event subscription.
 
 ## Ownership and persistence
 

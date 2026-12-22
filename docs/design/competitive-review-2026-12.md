@@ -93,3 +93,20 @@ skydive.com 是另一款同名的云端 Agent 平台，提供后台运行、完�
 - 每个优化都附带可复现的测量：固定基线和候选 commit，每组跑 5 次取中位数，并写明“只测了什么、没测什么”。BotsTeam 已有的“非真实 TTFT”这类诚实标注值得保持。
 - 结果不确定就不重放（PI #2951、Hermes Quick Entry、BotsTeam computeruse），这一点三方一致，新的入口都要遵守。
 - 空闲时少做事：失焦时停止计时器、模型列表在打开时才刷新而不是定时刷新（Hermes v1.0.4）、清理空闲的快照和页面。
+
+## 2026-12-22 补充：Pi 1.11 / Claude Code / Codex / 多 Agent 桌面工具
+
+依据：Pi [v1.11.0](https://github.com/earendil-works/pi/releases/tag/v1.11.0) 更新日志全文；Claude Code [agent view](https://code.claude.com/docs/en/agent-view.md)、[agent teams](https://code.claude.com/docs/en/agent-teams.md) 官方文档；Emdash、Orca、T3 Code、Orchestrator、Claude Squad、Vibe Kanban 的 README。Codex 0.178/0.179 只看到第三方摘要（官方页面本次打不开），未用作实现依据。
+
+| 做法 | 来源 | BotsTeam |
+| --- | --- | --- |
+| 按“需要你 / 运行中 / 完成”分组，等待时通知 | agent view、Orchestrator | 已有（最近会话筛选、⌘K、通知） |
+| 每任务独立 worktree、逐行批注回传 | 各家 | 已有 |
+| 空闲进程自动停止 | agent view 约 1 小时后停 | 不需要：每个 Run 结束即退出 |
+| 长任务期间电脑不睡眠 | 无人值守的前提 | **本轮完成**（macOS） |
+| 首屏与重载开销 | T3 Code 把性能当功能 | **本轮完成**：前端文件压缩并可复用 |
+| PR / CI 状态显示在会话行，失败的检查交回原 Bot | agent view、Orchestrator、Orca | 没有；建议下一项，用用户已登录的 `gh`，点击时才查询，不轮询 |
+| Loop 用量上限与提醒 | Codex（二手来源） | 没有；建议，数据已在用量记录里 |
+| 会话行显示一句当前进展，不额外请求模型 | agent view 最多 15 秒更新一次 | 只有状态；可选 |
+
+不做：几十种 Agent CLI 适配、看板、云端虚拟机、插件市场、手机模拟器。它们各自带来常驻进程或大量依赖，和保持轻量冲突。

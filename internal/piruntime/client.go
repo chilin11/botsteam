@@ -286,6 +286,10 @@ func (c *Client) Start(ctx context.Context) error {
 	// Sessions are fresh and ephemeral; inherited session roots must not reconnect runs.
 	delete(env, "PI_CODING_AGENT_SESSION_DIR")
 	env["NO_COLOR"], env["TERM"] = "1", "dumb"
+	// The engine is pinned and bundled: Pi must not ask pi.dev for a newer model
+	// catalog on every Run. Model requests are unaffected, and BotsTeam registers
+	// its own grep/find, so Pi never needs to download rg or fd.
+	env["PI_OFFLINE"] = "1"
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}

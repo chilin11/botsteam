@@ -180,8 +180,7 @@ func (s *Server) routes() {
 
 	// Embedded Static Frontend
 	if s.webFS != nil {
-		fileServer := http.FileServer(http.FS(s.webFS))
-		s.mux.Handle("/", fileServer)
+		s.mux.Handle("/", staticAssets(s.webFS))
 	}
 }
 

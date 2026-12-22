@@ -28,6 +28,7 @@ import (
 	"botsteam/internal/browserhost"
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
+	"botsteam/internal/keepawake"
 	"botsteam/internal/mcpconfig"
 	"botsteam/internal/permissions"
 	"botsteam/internal/piruntime"
@@ -85,6 +86,7 @@ func run() error {
 	concurrency := flag.Int("concurrency", getEnvIntOrDefault("BOTSTEAM_CONCURRENCY", 8, 1, 64), "Maximum concurrent model runs (Pi and ACP)")
 	openFlag := flag.Bool("open", false, "Open authenticated workbench in browser")
 	parentEOF := flag.Bool("shutdown-on-stdin-eof", false, "Desktop host only: drain workers when the private parent stdin pipe closes")
+	keepAwakeFlag := flag.Bool("keep-awake", os.Getenv("BOTSTEAM_KEEP_AWAKE") != "0", "macOS: do not idle to sleep while tasks are working")
 	memEmbedAddr := flag.String("memory-embedding-addr", os.Getenv("BOTSTEAM_MEMORY_EMBEDDING_ADDR"), "Optional numeric loopback address of a trusted offline E5 embedding service")
 	memEmbedModel := flag.String("memory-embedding-model", os.Getenv("BOTSTEAM_MEMORY_EMBEDDING_MODEL"), "Optional alias of the local E5 embedding model")
 	memEmbedMin := flag.Float64("memory-embedding-min-similarity", engine.DefaultMemorySemanticFloor, "Experimental semantic similarity floor; calibrate for the configured model")
@@ -274,6 +276,9 @@ func run() error {
 	reconcileCtx, stopReconcile := context.WithCancel(context.Background())
 	defer stopReconcile()
 	srv.StartRemoteReconciler(reconcileCtx)
+	if keepawake.Supported && *keepAwakeFlag {
+		go keepawake.Run(reconcileCtx, 10*time.Second, func() bool { return eng.Working(broker.PendingRuns()) }, keepawake.System)
+	}
 	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	serverError := make(chan error, 1)
 	go func() { serverError <- httpServer.Serve(listener) }()

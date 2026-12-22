@@ -46,3 +46,30 @@ func TestLiveProjectActivityUsesOnlyCurrentJobs(t *testing.T) {
 		t.Fatalf("stale snapshot: %v %+v", ids, got)
 	}
 }
+
+func TestWorkingIgnoresTasksThatWaitForTheUser(t *testing.T) {
+	e := &Engine{jobs: map[string]*job{}, activeRuns: map[string]*piruntime.Client{}}
+	add := func(task, phase string) {
+		e.jobs[task] = &job{ctx: context.Background(), taskID: task, runID: "r-" + task, phase: phase}
+		e.activeRuns[task] = &piruntime.Client{}
+	}
+	approvals := map[string]bool{"r-permission": true}
+	if e.Working(approvals) {
+		t.Fatal("idle engine reported work")
+	}
+	add("root", "waiting_children")
+	add("next", "run_slot_queue")
+	add("decision", "waiting_input")
+	add("permission", "running")
+	if e.Working(approvals) {
+		t.Fatal("tasks waiting for the user reported work")
+	}
+	if !e.Working(nil) { // the approval was given
+		t.Fatal("running task not reported")
+	}
+	delete(e.jobs, "permission")
+	e.compactions = map[string]*chatCompaction{"chat": nil}
+	if !e.Working(nil) {
+		t.Fatal("compaction not reported")
+	}
+}
