@@ -127,7 +127,7 @@ func TestBundledPiImageGenerationSkillAndPreview(t *testing.T) {
 	defer done()
 	bridge := httptest.NewServer(srv)
 	defer bridge.Close()
-	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ExtensionPath: filepath.Join(repo, "resources/extensions/control.ts"), ProviderID: "fixture", ModelID: "chat-fixture", ThinkingLevel: "off", Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_TOOL_CAPABILITIES": "[]", "BOTSTEAM_TOOLSET": "member", "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_SSH_TOOLS": "", "BOTSTEAM_SYSTEM_PROMPT": "Image generation fixture. Use only the specified tools."}})
+	client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, ExtensionPath: filepath.Join(repo, "resources/extensions/control-entry.ts"), ProviderID: "fixture", ModelID: "chat-fixture", ThinkingLevel: "off", Env: map[string]string{"HOME": dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0", "BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_TOOL_CAPABILITIES": "[]", "BOTSTEAM_TOOLSET": "member", "BOTSTEAM_MCP_CONFIG": "", "BOTSTEAM_SSH_TOOLS": "", "BOTSTEAM_SYSTEM_PROMPT": "Image generation fixture. Use only the specified tools."}})
 	if err != nil {
 		t.Fatal(err)
 	}

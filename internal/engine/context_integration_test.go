@@ -52,13 +52,13 @@ func TestBundledPiSameBotCrossProjectFreshStableContext(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	originalExtension, err := os.ReadFile("../../resources/extensions/control.ts")
+	originalExtension, err := os.ReadFile("../../resources/extensions/control-entry.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
 	extension := filepath.Join(template, "control.ts")
 	mustWrite(extension, string(originalExtension))
-	for _, name := range []string{"control-mcp.ts", "control-command.ts"} {
+	for _, name := range []string{"control.cjs"} {
 		body, err := os.ReadFile(filepath.Join("../../resources/extensions", name))
 		if err != nil {
 			t.Fatal(err)

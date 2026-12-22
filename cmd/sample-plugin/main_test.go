@@ -110,7 +110,7 @@ func TestDualProtocolExamplesIntegration(t *testing.T) {
 		return
 	}
 	snapshot, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"examples": map[string]any{"type": "stdio", "command": binary, "args": []string{"--mcp"}, "enabled": true, "exposure": "direct", "timeout": 5}}})
-	result, err := piruntime.ProbeMCP(ctx, pi, filepath.Join(root, "resources/extensions/control.ts"), snapshot)
+	result, err := piruntime.ProbeMCP(ctx, pi, filepath.Join(root, "resources/extensions/control-entry.ts"), snapshot)
 	if err != nil || len(result.Servers) != 1 || result.Servers[0].State != "connected" || len(result.Servers[0].Tools) != 2 {
 		t.Fatalf("real Pi MCP discovery: %+v %v", result, err)
 	}

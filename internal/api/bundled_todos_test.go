@@ -28,7 +28,7 @@ func TestBundledPiTodoWriteRecordsChecklist(t *testing.T) {
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform binary is not available")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	var requests atomic.Int32
 	var sawResult atomic.Bool
 	lists := []string{

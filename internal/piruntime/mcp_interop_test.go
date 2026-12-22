@@ -31,7 +31,7 @@ func interopSetup(t *testing.T) (pi, extension, npx string) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("standalone Pi unavailable")
 	}
-	extension, _ = filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ = filepath.Abs("../../resources/extensions/control-entry.ts")
 	npx, err := exec.LookPath("npx")
 	if err != nil {
 		npx = "/opt/homebrew/bin/npx"

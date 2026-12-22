@@ -22,7 +22,7 @@ import (
 // atomic pointers that run() stores once each exists.
 type runPreparer struct {
 	baseURL       string // loopback backend URL
-	extensionPath string // installed control.ts
+	extensionPath string // installed control-entry.ts
 	broker        *permissions.Broker
 	mcp           *mcpconfig.Manager
 	engine        *atomic.Pointer[engine.Engine]

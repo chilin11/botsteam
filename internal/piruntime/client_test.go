@@ -165,12 +165,12 @@ func TestPiClient_ExtensionRPCAndAutoCompactionToggle(t *testing.T) {
 		t.Skipf("pi binary not available at %s, skipping test", piPath)
 	}
 
-	extPath, err := filepath.Abs("../../resources/extensions/control.ts")
+	extPath, err := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if err != nil {
-		t.Fatalf("resolve control.ts failed: %v", err)
+		t.Fatalf("resolve control-entry.ts failed: %v", err)
 	}
 	if _, err := os.Stat(extPath); err != nil {
-		t.Skipf("control.ts not found at %s, skipping", extPath)
+		t.Skipf("control-entry.ts not found at %s, skipping", extPath)
 	}
 
 	tmpDir := t.TempDir()

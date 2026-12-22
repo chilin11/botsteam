@@ -24,7 +24,7 @@ func TestPlanFirstReplacedDirectoryHTTP(t *testing.T) {
 	if _, err = os.Stat(pi); err != nil {
 		t.Skip("bundled Pi not installed")
 	}
-	ext, err := filepath.Abs("../../resources/extensions/control.ts")
+	ext, err := filepath.Abs("../../resources/extensions/control-entry.ts")
 	notificationMust(t, err)
 	ctx := t.Context()
 	dir := t.TempDir()

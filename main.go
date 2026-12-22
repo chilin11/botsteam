@@ -42,7 +42,9 @@ import (
 //go:embed web/*
 var embeddedWebFS embed.FS
 
-//go:embed resources/extensions/control.ts resources/extensions/control-mcp.ts resources/extensions/control-command.ts
+// control.cjs is generated from control*.ts by scripts/build-control-extension.cjs.
+//
+//go:embed resources/extensions/control-entry.ts resources/extensions/control.cjs
 var controlExtension embed.FS
 
 func main() {

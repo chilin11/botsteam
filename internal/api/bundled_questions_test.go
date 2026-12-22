@@ -29,7 +29,7 @@ func TestBundledPiQuestionWaitsAndContinuesSameRun(t *testing.T) {
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform Pi is unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	for _, kind := range []string{"choice", "custom", "cancel", "stop"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)

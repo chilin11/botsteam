@@ -16,12 +16,12 @@ import (
 	"botsteam/internal/piruntime"
 )
 
-// Proves with the real bundled Pi binary + resources/extensions/control.ts that
+// Proves with the real bundled Pi binary + resources/extensions/control-entry.ts that
 // OpenAI Responses requests carry service_tier="priority" only when Fast mode
 // is explicitly enabled for that frozen Run, and omit it when off or on Chat.
 func TestPiFastModeResponsesWire(t *testing.T) {
 	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}

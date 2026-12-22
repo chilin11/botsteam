@@ -44,7 +44,7 @@ func startQuestionRun(t *testing.T, calls []fixtureCall, wrap func(http.Handler)
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform Pi is unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	dir := t.TempDir()

@@ -49,7 +49,7 @@ func testACPLeaderMemberOutcome(t *testing.T, outcome core.TaskStatus, review bo
 	var piPath, extension, agentDir, bridgeURL string
 	if outcome == core.TaskFailed {
 		piPath, _ = filepath.Abs("../../resources/pi-engine/pi")
-		extension, _ = filepath.Abs("../../resources/extensions/control.ts")
+		extension, _ = filepath.Abs("../../resources/extensions/control-entry.ts")
 		if _, err := os.Stat(piPath); os.IsNotExist(err) {
 			t.Skip("bundled Pi unavailable")
 		}

@@ -24,7 +24,7 @@ import (
 // No credentials, real provider, tool execution, cache override or warm-up call.
 func TestPiAnthropicModelObservationNativeCacheAndResumeWire(t *testing.T) {
 	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}

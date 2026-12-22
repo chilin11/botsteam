@@ -187,7 +187,7 @@ func TestProductionPiRejectsConflictingFileArgumentsBeforeExecution(t *testing.T
 	if err := os.WriteFile(filepath.Join(agent, "models.json"), []byte(models), 0600); err != nil {
 		t.Fatal(err)
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	c, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: root, AgentDir: agent, ExtensionPath: extension, ProviderID: "fixture", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": bridge.URL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token}})
 	if err != nil {
 		t.Fatal(err)

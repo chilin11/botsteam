@@ -232,7 +232,7 @@ func TestBundledPiLocalModelRemoteFilesAndBuildKeepKeysLocal(t *testing.T) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	f := newLocalAgentSSHFixture(t)
 	dir, remoteRoot, private, id := f.dir, f.remoteRoot, f.private, f.id
 	svc, profile, db, project := f.svc, f.profile, f.db, f.project

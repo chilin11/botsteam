@@ -29,7 +29,7 @@ func firstFixture(t *testing.T) (*Engine, *store.Store, string) {
 	if _, err = os.Stat(pi); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}
-	ext, err := filepath.Abs("../../resources/extensions/control.ts")
+	ext, err := filepath.Abs("../../resources/extensions/control-entry.ts")
 	boundOK(t, err)
 	var eng *Engine
 	var db *store.Store

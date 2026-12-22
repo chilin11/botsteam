@@ -17,6 +17,8 @@ if COMMIT="$(git rev-parse --short HEAD 2>/dev/null)"; then
     APP_BUILD="$APP_BUILD · $COMMIT"
 fi
 echo "Version $APP_VERSION ($APP_BUILD)"
+# The Pi extension ships as one generated CommonJS file; refuse a stale copy.
+node scripts/build-control-extension.cjs --check
 "$GO_BIN" build -ldflags="-s -w -X 'main.appVersion=$APP_VERSION' -X 'main.appBuild=$APP_BUILD'" -o build/BotsTeam-backend .
 # Same native executable (and hence TCC identity) for status, consent, capture and input.
 xcrun --sdk macosx clang -O2 -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=12.0 \

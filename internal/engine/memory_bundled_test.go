@@ -125,7 +125,7 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(agent, "settings.json"), []byte(`{"cacheWarming":"off","enableInstallTelemetry":false,"compaction":{"keepRecentTokens":1,"reserveTokens":1024}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	e = NewEngine(s, Options{PiPath: pi, AgentDir: agent, SessionDir: filepath.Join(dir, "sessions"), PrepareRun: func(_ context.Context, task *core.Task, _ *core.Project, _ *core.Employee, runID string) (RunSetup, error) {
 		route := "/runtime/" + runID
 		mu.Lock()

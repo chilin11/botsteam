@@ -21,7 +21,7 @@ func TestNativeMCPLegacyDiscovery(t *testing.T) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("standalone Pi unavailable")
 	}
-	extension, err := filepath.Abs("../../resources/extensions/control.ts")
+	extension, err := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -37,7 +37,7 @@ func bundledMemoryRoundTrip(t *testing.T, mode string) {
 	if _, err = os.Stat(piPath); err != nil {
 		t.Skip("bundled platform binary is not available")
 	}
-	extension, err := filepath.Abs("../../resources/extensions/control.ts")
+	extension, err := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if err != nil {
 		t.Fatal(err)
 	}

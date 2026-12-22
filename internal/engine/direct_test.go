@@ -173,7 +173,7 @@ func TestDirectorylessBundledExecutionStableSessionAndPrivateCWD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	setupStarted := make(chan struct{}, 1)
 	e := NewEngine(s, Options{PiPath: pi, AgentDir: agent, SessionDir: filepath.Join(dir, "sessions"), PrepareRun: func(runCtx context.Context, task *core.Task, runtimeProject *core.Project, _ *core.Employee, _ string) (RunSetup, error) {
 		entries, err := os.ReadDir(runtimeProject.RootPath)

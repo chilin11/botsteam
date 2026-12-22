@@ -25,7 +25,7 @@ func TestBundledPiCodemodeNestedCallsKeepPerCallHooks(t *testing.T) {
 	if piPath == "" {
 		piPath, _ = filepath.Abs("../../resources/pi-engine/pi")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}
@@ -183,7 +183,7 @@ func TestBundledPiCodemodeJoinsSSHAllowlist(t *testing.T) {
 	if piPath == "" {
 		piPath, _ = filepath.Abs("../../resources/pi-engine/pi")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}

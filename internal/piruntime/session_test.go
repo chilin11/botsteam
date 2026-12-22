@@ -100,7 +100,7 @@ func TestPiSessionResumesAcrossProcesses(t *testing.T) {
 // stable member key supplied by Go (and leave it alone when none is supplied).
 func TestExtensionStableCacheKeyOnResponsesAPI(t *testing.T) {
 	piPath, _ := filepath.Abs("../../resources/pi-engine/pi")
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}

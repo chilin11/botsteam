@@ -742,6 +742,7 @@ func (c *Client) Close() error {
 	}
 
 	if c.tempDir != "" {
+		removeCompiledEntry(c.tempDir)
 		return os.RemoveAll(c.tempDir)
 	}
 	return nil

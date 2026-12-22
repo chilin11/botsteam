@@ -18,7 +18,7 @@ import (
 // Inspect the REAL bundled Pi's request schemas, not a JS mock of the SDK.
 func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) {
 	pi, _ := filepath.Abs("../../resources/pi-engine/pi")
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("bundled platform Pi unavailable")
 	}

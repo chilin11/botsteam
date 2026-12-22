@@ -101,7 +101,24 @@ function phoneKeyIssues(javaSources, goSource) {
   return [...new Set(issues)];
 }
 
+// A streaming reply changes the transcript up to 60 times a second. Two selector
+// shapes make the browser restyle all of it each time: :has() on an element that
+// contains the transcript, and a sibling combinator after a bare tag (Chromium
+// then rechecks the right-hand side below every insertion).
+function streamingStyleIssues(sheets) {
+  const issues = [];
+  for (const [file, text] of Object.entries(sheets)) text.replace(/\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, "")).split("\n").forEach((line, i) => {
+    const css = line.replace(/"[^"]*"/g, "");
+    if (/(?:\.chat-column|\.chat-body|\.chat-scroll-container|#chat-timeline)(?:\[[^\]]*\])*:has\(/.test(css)) issues.push(`${file}:${i + 1}: :has() on a transcript container; use a sibling selector or set a class`);
+    if (/(?:^|[\s>+~,(}])[a-z][a-z0-9]*\s*[+~]\s*[.#:\[a-z]/.test(css.replace(/\{[^}]*\}?/g, "{}"))) issues.push(`${file}:${i + 1}: sibling combinator after a bare tag; give the left side a class or use :not(:first-child)`);
+  });
+  return issues;
+}
+
 const rules = {
+  "streaming-style-cost"() {
+    return { issues: streamingStyleIssues(Object.fromEntries(walk("web", f => f.endsWith(".css")).map(file => [file, read(file)]))) };
+  },
   "tool-description-limit"() {
     const issues = [];
     for (const file of ["resources/extensions/control.ts"]) {
@@ -110,6 +127,9 @@ const rules = {
       for (const [name, t] of Object.entries(tools)) if (t.description.length > TOOL_DESCRIPTION_LIMIT) issues.push(`${file}: tool ${name} description is ${t.description.length} chars`);
     }
     return { issues };
+  },
+  "control-extension-generated"() {
+    return { issues: require("./build-control-extension.cjs").stale() ? ["resources/extensions/control.cjs is out of date; run node scripts/build-control-extension.cjs"] : [] };
   },
   "web-entry-scripts"() {
     return { issues: webEntryIssues(read("web/index.html"), name => read(`web/${name}`)) };
@@ -191,7 +211,7 @@ function run({ update = false } = {}) {
   return { failures, improvements };
 }
 
-module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues, phoneKeyIssues };
+module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues, phoneKeyIssues, streamingStyleIssues };
 if (require.main === module) {
   const update = process.argv.includes("--update");
   const { failures, improvements } = run({ update });

@@ -28,7 +28,7 @@ func TestBundledMemberQuotaFailureReturnsWorkToLeader(t *testing.T) {
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform Pi is unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	for _, tc := range []struct {
 		name    string
 		partial bool

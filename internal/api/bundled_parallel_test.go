@@ -28,7 +28,7 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform Pi is unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	dir := t.TempDir()
 	root := filepath.Join(dir, "workspace")
 	agent := filepath.Join(dir, "private/agent")

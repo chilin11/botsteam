@@ -160,7 +160,7 @@ func TestBundledBrowserUsesRealChromiumAndDoesNotPersistPageData(t *testing.T) {
 	bridgeURL := ""
 	eng := engine.NewEngine(db, engine.Options{PiPath: pi, AgentDir: agent, PrepareRun: func(ctx context.Context, task *core.Task, p *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: p.ID, EmployeeID: emp.ID, Root: root})
-		return engine.RunSetup{ExtensionPath: filepath.Join(repo, "resources/extensions/control.ts"), Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
+		return engine.RunSetup{ExtensionPath: filepath.Join(repo, "resources/extensions/control-entry.ts"), Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
 	}})
 	defer eng.Close(context.Background())
 	srv := api.NewServer(db, eng, nil, root)

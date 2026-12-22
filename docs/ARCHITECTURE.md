@@ -102,15 +102,20 @@ APK 与桌面端分开升级，已安装的手机会继续读取旧字段。`int
 ## 新功能放在哪里
 
 1. **新增 API/领域行为**：先明确 `core` 契约；按领域在 `api/<feature>.go` 接入现有路由/鉴权；调度进 `engine`，事务进 `store`，测试放同包 `*_test.go`。不在前端补偿服务端原子性。
-2. **新增 Pi 工具**：在 `resources/extensions/control.ts` 做薄转发，Go 执行端复用能力授权和 Run scope。工具说明受字符预算限制；不要另加运行时。本地与 SSH 的 Pi 均运行在本机，共用这份 `control.ts`（旧远端 Pi 扩展已删除）。
+2. **新增 Pi 工具**：在 `resources/extensions/control.ts` 做薄转发，Go 执行端复用能力授权和 Run scope。工具说明受字符预算限制；不要另加运行时。改完 `control*.ts` 后运行 `node scripts/build-control-extension.cjs`，重新生成实际发布的 `control.cjs`（`npm run check` 和打包脚本会拦下过期文件）。本地与 SSH 的 Pi 均运行在本机，共用这份 `control.ts`（旧远端 Pi 扩展已删除）。
 3. **新增网页功能**：沿用独立 `web/<feature>.js` 模块和显式依赖。新脚本加到 `web/index.html`，构造器提供方先于 `app.js`。VM 夹具使用该功能时也须加载真实模块，避免 stub 掩盖接入遗漏。
 4. **新增 Electron 能力**：新建窄模块，由 `main.cjs` 装配；IPC 限可信主 frame，并同步 `desktop/package.cjs` 白名单。第三方 vendor 保留源码/许可证，不手改机械生成代码。
 5. **新增 Android 任务操作**：优先扩展 `TaskCommands` 并补请求契约测试；连接/认证留在 `ApiClient`/现有安全模块。Activity 只处理用户意图，不散落业务端点。
 6. **新增可回放状态**：复用 Go 持久事件和现有投影，按 task/Run/call 标识关联；不要增加另一份聊天历史或后台事件驱动的页面导航。
 
+## 两条热路径
+
+- **Run 启动**：每个 Run 都新起一个 Pi 进程，扩展放在全新的私有目录。Pi 每次都会编译 TypeScript 扩展，缓存按路径存，所以永远不命中。因此 Pi 只加载几行的 `control-entry.ts`，主体 `control.cjs` 预先生成、不再编译。Pi 自己的包只能在它编译过的文件里 `import()`，由入口传入。
+- **流式渲染**：正文每帧都会变，单帧开销不能随回复变长。`web/markdown-dom.js` 复用源文本没变的 Markdown 块，只构建变化的部分；含引用式链接定义时整条重建。样式上不要在消息区的祖先元素上用 `:has()`，也不要写左侧只有标签名的相邻选择器（如 `span + span`），两者都会让浏览器每帧重算整段正文（`streaming-style-cost` 检查）。
+
 ## 接入检查
 
-- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）及 `exec.CommandContext` 棘轮；手机读取的 JSON 字段后端必须仍在写（`phone-json-keys`）。不限制文件行数和工具目录字符数，只有 `web/app.js` 和 `MainActivity.java` 两个超大文件只减不增：新功能放进自己的模块，确需增长时用 `--update` 改基线并说明原因。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
+- `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）、`control.cjs` 未过期、流式样式开销及 `exec.CommandContext` 棘轮；手机读取的 JSON 字段后端必须仍在写（`phone-json-keys`）。不限制文件行数和工具目录字符数，只有 `web/app.js` 和 `MainActivity.java` 两个超大文件只减不增：新功能放进自己的模块，确需增长时用 `--update` 改基线并说明原因。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
 - `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
 - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
 - `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。

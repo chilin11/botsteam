@@ -30,7 +30,7 @@ func TestBundledMissingProjectFolderKeepsChatting(t *testing.T) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	dir := t.TempDir()
 	root, agent, sessions := filepath.Join(dir, "workspace"), filepath.Join(dir, "agent"), filepath.Join(dir, "sessions")
 	for _, path := range []string{root, agent} {

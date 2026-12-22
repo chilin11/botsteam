@@ -140,7 +140,7 @@ func snapshotCacheWarming(dir string) error {
 // ControlExtensionModules is the complete, trusted local import set of the
 // embedded Pi bridge. Never walk an extension or agent directory to discover
 // code: other files there may be workspace-controlled or user-installed.
-func ControlExtensionModules() []string { return []string{"control-mcp.ts", "control-command.ts"} }
+func ControlExtensionModules() []string { return []string{"control.cjs"} }
 
 // Snapshot the selected entry and the explicit sibling modules it imports.
 // Standalone custom/test entries do not gain unrelated siblings. Reject
@@ -199,6 +199,15 @@ func snapshotExtension(source, target string) (string, error) {
 		}
 	}
 	return filepath.Join(target, "control.ts"), nil
+}
+
+// Pi caches the compiled entry in the shared temporary directory under this
+// private directory's random name. No later Run can use it.
+func removeCompiledEntry(privateDir string) {
+	compiled, _ := filepath.Glob(filepath.Join(os.TempDir(), "jiti", filepath.Base(privateDir)+"-*"))
+	for _, path := range compiled {
+		_ = os.Remove(path)
+	}
 }
 
 // Pi runs its legacy project migration before applying --no-approve. Refuse that

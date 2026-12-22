@@ -111,7 +111,7 @@ func TestBackendStartupWiring(t *testing.T) {
 		if err != nil || !row.Explicit || !slices.Equal(row.Capabilities, []string{"file_read"}) {
 			t.Fatalf("startup policy import: %+v, %v", row, err)
 		}
-		for _, name := range append(piruntime.ControlExtensionModules(), "control.ts") {
+		for _, name := range append(piruntime.ControlExtensionModules(), controlExtensionEntry) {
 			got, err := os.ReadFile(filepath.Join(state, name))
 			if err != nil {
 				t.Fatal(err)

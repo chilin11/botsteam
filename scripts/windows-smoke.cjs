@@ -94,7 +94,7 @@ async function runSmoke(resources) {
 
     // Load the exact Go-embedded extension and validate real Pi active tools.
     const marker = path.join(home, 'extension-loaded.json'), wrapper = path.join(home, 'probe.ts');
-    const extension = path.join(data, 'control.ts');
+    const extension = path.join(data, 'control-entry.ts');
     fs.writeFileSync(wrapper, `import control from ${JSON.stringify(pathToFileURL(extension).href)};\nimport { writeFileSync } from 'node:fs';\nexport default async function(pi) { await control(pi); pi.on('session_start', () => writeFileSync(${JSON.stringify(marker)}, JSON.stringify(pi.getActiveTools()))); }\n`);
     const rpc = tracked(pi, ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-approve', '-e', wrapper],
       { cwd: home, env: { ...env, BOTSTEAM_BRIDGE_URL: 'http://127.0.0.1:1/api/runtime', BOTSTEAM_RUN_TOKEN: 'isolated-smoke', BOTSTEAM_TOOL_CAPABILITIES: '["shell"]' } });

@@ -99,8 +99,8 @@ func TestPrivateRunSnapshots(t *testing.T) {
 func TestControlExtensionModulesAreSnapshottedWithoutUnlistedSiblings(t *testing.T) {
 	source, target := t.TempDir(), t.TempDir()
 	entry := filepath.Join(source, "control.ts")
-	module := filepath.Join(source, "control-mcp.ts")
-	for path, value := range map[string]string{entry: `import "./control-mcp.ts"; export default function() {}`, module: `export const revision = 1;`, filepath.Join(source, "untrusted.ts"): `throw new Error("must not load");`} {
+	module := filepath.Join(source, "control.cjs")
+	for path, value := range map[string]string{entry: `import "./control.cjs"; export default function() {}`, module: `export const revision = 1;`, filepath.Join(source, "untrusted.ts"): `throw new Error("must not load");`} {
 		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +111,7 @@ func TestControlExtensionModulesAreSnapshottedWithoutUnlistedSiblings(t *testing
 	if err := os.WriteFile(module, []byte(`export const revision = 2;`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(target, "control-mcp.ts")); err != nil || !strings.Contains(string(got), "revision = 1") {
+	if got, err := os.ReadFile(filepath.Join(target, "control.cjs")); err != nil || !strings.Contains(string(got), "revision = 1") {
 		t.Fatal("module not frozen", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, "untrusted.ts")); !os.IsNotExist(err) {

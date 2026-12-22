@@ -135,7 +135,7 @@ func TestMCPOAuthSignInPrivateStoreRefreshAndSignOut(t *testing.T) {
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("standalone Pi unavailable")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	f := newOAuthFixture(t)
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")

@@ -65,6 +65,9 @@ try {
     Invoke-Checked 'node' @('scripts/fetch-pi-windows.cjs', 'verify', $PiDirectory)
     # No write to resources/pi-engine/pi (the tracked macOS executable).
 
+    # The Pi extension ships as one generated CommonJS file; refuse a stale copy.
+    Invoke-Checked 'node' @('scripts/build-control-extension.cjs', '--check')
+
     Write-Host '=== 2. Build the real CGO/SQLite backend and remote helper resources ==='
     # Same version stamp as scripts/build-app.sh (shown in Settings and on the phone).
     $appVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version

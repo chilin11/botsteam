@@ -28,7 +28,7 @@ func TestComputerUsePiWire(t *testing.T) {
 		t.Skip("local macOS tools only")
 	}
 	pi, _ := filepath.Abs("../../resources/pi-engine/pi")
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(pi); err != nil {
 		t.Skip("bundled Pi unavailable")
 	}

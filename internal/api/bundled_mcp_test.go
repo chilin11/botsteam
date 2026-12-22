@@ -87,7 +87,7 @@ func TestBundledPiMCPErrorsResourcesAndDeferred(t *testing.T) {
 	if _, err := os.Stat(piPath); err != nil {
 		t.Skip("bundled platform binary is not available")
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	const secret = "sk-fixture-secret-123456"
 	calls := []struct{ name, args string }{
 		{"mcp__fixture__fail", `{}`},

@@ -144,7 +144,7 @@ func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) sc
 	if err = broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"file_read", "file_write", "shell"}}); err != nil {
 		t.Fatal(err)
 	}
-	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
+	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	bridgeURL := ""
 	f.eng = engine.NewEngine(f.db, engine.Options{PiPath: pi, AgentDir: agent, SessionDir: filepath.Join(dir, "sessions"), MaxConcurrentRuns: 3, PrepareRun: func(ctx context.Context, task *core.Task, p *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: p.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: emp.ToolCapabilities, AutoApprove: f.eng.AutoApproveTask(ctx, task)})
