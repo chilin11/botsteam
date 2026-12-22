@@ -182,9 +182,9 @@ test('app stream-ready recovery, question scheduling, language and empty workspa
   assert.match(app,/ready:catchUp=>[^\n]*questionInbox\?\.refresh\(\)/);assert.match(app,/questionInbox\?\.event\(ev,replay\)/);
   assert.match(app,/const changesTasks = [^\n]*ev\.type\.startsWith\("question_"\)/);assert.match(app,/ev\.type\.startsWith\("question_"\)[^\n]*scheduleTimelineRender\(\)/);
   assert.match(app,/function updateWorkspaceUI\(\)[^]*?questionInbox\?\.render\(\)/);assert.match(app,/function activateProject\([^]*?questionInbox\?\.reset\(\)/);
-  // renderPermissions owns the inbox render; language changes and timeline renders reach it through that single call.
-  assert.match(app,/function renderPermissions\([^)]*\) \{\n[^\n]*\n\s*questionInbox\?\.render\(\);/);
-  for(const name of ['applyI18n','filterAndRenderTimeline']){const body=app.slice(app.indexOf(`function ${name}(`));const end=body.indexOf('\n  }\n');assert.match(body.slice(0,end),/renderPermissions\(\)/,name);assert.doesNotMatch(body.slice(0,end),/questionInbox\?\.render\(\)/,`${name} does not render the inbox twice`);}
+  // approvals.render owns the inbox render; language changes and timeline renders reach it through that single call.
+  assert.match(web('approvals.js'),/\n    render\([^)]*\) \{\n[^\n]*\n\s*this\.o\.questionInbox\(\)\?\.render\(\);/);
+  for(const name of ['applyI18n','filterAndRenderTimeline']){const body=app.slice(app.indexOf(`function ${name}(`));const end=body.indexOf('\n  }\n');assert.match(body.slice(0,end),/approvals\.render\(\)/,name);assert.doesNotMatch(body.slice(0,end),/questionInbox\?\.render\(\)/,`${name} does not render the inbox twice`);}
 });
 
 test('waiting-input is distinct from capability approvals in message/activity/Pipeline projections',()=>{
@@ -199,7 +199,7 @@ test('waiting-input is distinct from capability approvals in message/activity/Pi
 
 test('actual SSE wiring suppresses replay, refreshes on stream_ready and ignores superseded sources',async()=>{
   const f=fixture(),sources=[],scheduled={tasks:0,timeline:0},q=question();
-  Object.assign(f.context,{timelineLoad:null,timelineReplayed(){},eventSource:null,taskStreams:{},streamState:'',statusReachable:false,messageProjection:null,activityProjection:null,lastLoadedTasks:[],taskCards:{},workbench:null,renderConnectionStatus(){},loadTasks(){},pollPermissions(){},scheduleWorkspaceRefresh(){},scheduleTaskRefresh(){scheduled.tasks++;},scheduleTimelineRender(){scheduled.timeline++;},EventSource:class{constructor(url){this.url=url;this.listeners={};sources.push(this);}addEventListener(type,fn){this.listeners[type]=fn;}close(){this.closed=true;}}});
+  Object.assign(f.context,{timelineLoad:null,timelineReplayed(){},eventSource:null,taskStreams:{},streamState:'',statusReachable:false,messageProjection:null,activityProjection:null,lastLoadedTasks:[],taskCards:{},workbench:null,renderConnectionStatus(){},loadTasks(){},approvals:{poll(){}},scheduleWorkspaceRefresh(){},scheduleTaskRefresh(){scheduled.tasks++;},scheduleTimelineRender(){scheduled.timeline++;},EventSource:class{constructor(url){this.url=url;this.listeners={};sources.push(this);}addEventListener(type,fn){this.listeners[type]=fn;}close(){this.closed=true;}}});
   vm.runInContext(web('project-history.js'),f.context);
   Object.assign(f.context,{clearTimeout,setTimeout,currentView:{type:'project'},conversationsUI:null,currentConversationId:'',syncMemberStream(){}});
   for(const name of ['startSSE','handleStreamEvent']){
@@ -292,9 +292,9 @@ test('an empty, hidden inbox skips the scroll read/write but still reports the c
 
 test('app wiring: questions dock beside approvals (non-modal) and re-check when approvals appear or clear',()=>{
   const wiring=app.match(/^    if\(window\.BotsTeamPrompts\)questionDialog=.*$/m)?.[0];assert.ok(wiring);
-  assert.match(wiring,/approvals:\(\)=>approvalCards\.size>0/);assert.match(wiring,/dock:\(\)=>\{const parent=document\.querySelector\("\.composer-inbox"\),before=document\.getElementById\("approval-banner"\)/);
-  const render=app.slice(app.indexOf('function renderPermissions('),app.indexOf('async function resolvePermission('));
-  assert.match(render,/if\(hadCards!==approvalCards\.size>0\)questionDialog\?\.refresh\(\);/);
+  assert.match(wiring,/approvals:\(\)=>approvals\.cards\.size>0/);assert.match(wiring,/dock:\(\)=>\{const parent=document\.querySelector\("\.composer-inbox"\),before=document\.getElementById\("approval-banner"\)/);
+  const source=web('approvals.js'),render=source.slice(source.indexOf('\n    render('),source.indexOf('\n    async resolve('));
+  assert.match(render,/if\(hadCards!==this\.cards\.size>0\)this\.o\.questionDialog\(\)\?\.refresh\(\);/);
   const html=web('index.html');assert.ok(html.indexOf('class="composer-inbox"')<html.indexOf('id="approval-banner"'),'the docked stack goes before the approvals, inside the composer inbox');
   assert.match(web('style.css'),/\.composer-inbox > \.question-stack\.is-docked \{[^}]*flex: 0 3 auto/,'questions yield space to the approval card first');
 });

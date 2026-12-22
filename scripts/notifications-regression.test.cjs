@@ -509,8 +509,8 @@ test('handling an L1 here refreshes the inbox at once (approval, answer, credent
     const source = read(file), at = source.indexOf(anchor); assert.ok(at > 0, `${file}: ${anchor}`);
     const end = source.indexOf('catch', at); assert.ok(end > at); return source.slice(at, end);
   };
-  assert.ok(success('web/app.js', '/api/permissions/${encodeURIComponent(id)}/resolve').includes(refresh), 'approval');
+  assert.ok(success('web/approvals.js', '/api/permissions/${encodeURIComponent(id)}/resolve').includes(refresh), 'approval');
   assert.ok(success('web/questions.js', 'data.status!=="answered"').includes(refresh), 'answer');
   assert.ok(success('web/credentials.js', 'this.resolved.add(id);').includes(refresh), 'credential');
-  for (const file of ['web/app.js', 'web/questions.js', 'web/credentials.js']) assert.equal(read(file).split(refresh).length, 2, `${file}: one refresh call`);
+  for (const file of ['web/approvals.js', 'web/questions.js', 'web/credentials.js']) assert.equal(read(file).split(refresh).length, 2, `${file}: one refresh call`);
 });

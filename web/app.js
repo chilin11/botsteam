@@ -24,7 +24,7 @@
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null, turnEvidenceUI = null, turnReviewUI = null, turnRestoreUI = null, memberSteer = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
   let credentialInbox = null;
-  let longConversation = null, conversationExport = null, questionDialog = null, permissionSnapshot = [];
+  let longConversation = null, conversationExport = null, questionDialog = null;
   let sessionRenewal = null, chatAttachments = null, reviewComments = null, queuePolish = null, connectionHealth = null;
   // Active View State (PI-Desktop & Codex style dual workspace)
   // type: 'project' | 'bot'
@@ -51,11 +51,9 @@
   // 「先出方案」: the panel UI, E5 phase timings, and the composer switch per conversation draft (default off, not persisted).
   let planFirstUI = null, phaseTimingsUI = null; const planFirstOn = new Map();
   let presenceTimer = null;
-  const approvalCards = new Map(), resolvingPermissions = new Set(), approvalClock = typeof window !== "undefined" && window.BotsTeamPrompts ? new window.BotsTeamPrompts.ClockSkew() : null;
-  let approvalTicker = null;
-  // task_id -> label of its pending permission, shown in that member's team-block row.
-  let pendingCapabilities = new Map();
-  let permissionPollSequence = 0, taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0, fileListSignature = "", timelineRendering = false, startupProviderLoad = 0, loadedTaskIndex = {tasks:null, length:0, ids:new Map()};
+  const approvals = new window.BotsTeamApprovals({api:apiFetch, language:()=>currentLang, translate:t, project:()=>currentProject, tasks:()=>lastLoadedTasks, task:id=>loadedTask(id), inView:taskInCurrentView,
+    employees:()=>employees, employeeName:employeeDisplayName, rail:()=>recentRail, questionInbox:()=>questionInbox, questionDialog:()=>questionDialog, permissionsManager:()=>permissionsManager, scheduleTimeline:()=>scheduleTimelineRender()});
+  let taskRefreshTimer = null, timelineRenderPending = false, fileRenderVersion = 0, fileListSignature = "", timelineRendering = false, startupProviderLoad = 0, loadedTaskIndex = {tasks:null, length:0, ids:new Map()};
   const messageNodes = new Map(), messageRefs = new Map(), interruptingTasks = new Set(), interruptingBots = new Set();
   let retryTask = null, retryBusy = false, lastTimelineIDs = new Set();
   // Rendered conversations kept for instant revisits; older ones are rebuilt from task/stream data.
@@ -138,7 +136,7 @@
       }
     });
     pollStatus();
-    renderPermissions(); // also renders the question inbox
+    approvals.render(); // also renders the question inbox
     document.documentElement && (document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN");
     renderSidebarProjects();
     renderSidebarBots();
@@ -412,7 +410,7 @@
       projectManager.watchOrder(() => projects, ordered => { projects = ordered; renderSidebarProjects(); },
         () => currentView.type === "project" && conversationsUI?.refreshOrder());
       // sudo prompts only come from SSH workspaces; hidden windows skip ticks and catch up on return.
-      window.BotsTeamPolling.start([{every: 3000, run: pollStatus}, {every: 1500, run: pollPermissions}, {every: 1500, run: () => { questionInbox?.refresh();
+      window.BotsTeamPolling.start([{every: 3000, run: pollStatus}, {every: 1500, run: () => approvals.poll()}, {every: 1500, run: () => { questionInbox?.refresh();
         if ([currentProject, ...projects].some(window.BotsTeamWorkspace.isRemote)) credentialInbox?.refresh(); }}]);
       await Promise.race([startupContent, new Promise(done => setTimeout(done, 2500))]);
     } finally { window.BotsTeamTheme?.ready(); }
@@ -859,7 +857,7 @@
     knowledgeManager?.reset();
     if (memoryViewOpen()) loadKnowledgeList();
     taskStreams = {};
-    activityProjection?.clear(); approvalCards.clear(); permissionSnapshot = []; permissionPollSequence++;
+    activityProjection?.clear(); approvals.reset();
     questionInbox?.reset();
     questionDialog?.reset(); longConversation?.reset();
     clearTimeout(taskRefreshTimer); taskRefreshTimer = null;
@@ -878,7 +876,7 @@
 
     document.getElementById("approval-banner").classList.remove("active");
     document.getElementById("approval-inbox").replaceChildren();
-    renderApprovalElsewhere();
+    approvals.renderElsewhere();
     document.getElementById("file-list").replaceChildren();
     renderSidebarProjects();
     // Read the new project's status scope now, not on the next 3 s poll: chats beyond the
@@ -925,122 +923,6 @@
     if (label) label.textContent = labels[state] || (statusActiveRuns ? `${statusActiveRuns} ${t("runsRunning")}` : statusCleanupPending ? (currentLang === "en" ? `${statusCleanupPending} cleanup unconfirmed` : `${statusCleanupPending} 项清理待核验`) : t("ready"));
     const indicator = document.querySelector(".status-indicator");
     if (indicator) { indicator.dataset.connection = state; indicator.classList.toggle("is-busy", state === "connected" && statusActiveRuns > 0); }
-  }
-
-  // --- Permission Approvals (Single-use leases) ---
-
-  async function pollPermissions() {
-    if (!currentProject) return;
-    const projectID = currentProject.id, sequence = ++permissionPollSequence;
-    try {
-      const sent = Date.now(), res = await apiFetch(`/api/permissions?project_id=${encodeURIComponent(projectID)}`), received = Date.now();
-      approvalClock?.sample(res.headers?.get?.("Date"), sent, received); // expires_at is server time
-      const reqs = await res.json();
-      if (res.ok && sequence === permissionPollSequence && projectID === currentProject?.id) renderPermissions(reqs, true);
-    } catch (e) {}
-  }
-
-  function capabilityLabel(capability) {
-    const labels={file_read:["读取文件","Read files"],file_write:["写入项目文件","Write project files"],shell:["运行终端命令","Run a shell command"],sudo:["SSH sudo 提权（root）","SSH sudo elevation (root)"],plugin_execute:["执行插件","Run a plugin"],network:["访问网络","Access network"],browser_read:["读取浏览器","Observe browser"],browser_control:["操作浏览器","Control browser"],computer_observe:["观察桌面","Observe desktop"],computer_control:["操作桌面","Control desktop"]};
-    labels.mcp_execute=["连接 / 调用 MCP","Connect / call MCP"];
-    labels.browser_observe=["观察浏览器","Observe browser"];
-    return (labels[capability] || ["使用扩展能力","Use an extended capability"])[currentLang==="en"?1:0];
-  }
-
-  // Approvals waiting in other chats: one link that navigates there, never a decision here.
-  function renderApprovalElsewhere() {
-    const banner=document.getElementById("approval-banner"),P=window.BotsTeamPrompts;if(!banner||!P)return;
-    const snapshot=recentRail?.snapshot(),others=currentProject?P.otherApprovals({requests:permissionSnapshot,projectID:currentProject.id,shown:new Set(approvalCards.keys()),task:id=>loadedTask(id),inView:taskInCurrentView,rows:snapshot?.known?snapshot.rows:[],selected:r=>!!recentRail?.current(r)}):{count:0,target:null};
-    let link=banner.querySelector(".approval-elsewhere");
-    if(!link){link=document.createElement("button");link.type="button";link.className="approval-elsewhere";link.addEventListener("click",()=>{const target=link._target;if(target&&recentRail)recentRail.open(target);});banner.appendChild(link);}
-    link._target=others.target;link.hidden=!others.count;
-    if(others.count){const label=P.otherApprovalsLabel(others.count,currentLang==="en");if(link.textContent!==label)link.textContent=label;link.disabled=!others.target||!recentRail;}
-    banner.classList.toggle("active",approvalCards.size>0||others.count>0);
-    banner.classList.toggle("is-elsewhere-only",!approvalCards.size&&others.count>0);
-  }
-
-  // Countdown from the server's expires_at. At zero only the allow buttons lock and the
-  // list is read again; the server alone expires a request (never approved or faked here).
-  function tickApprovals() {
-    const P=window.BotsTeamPrompts,english=currentLang==="en";let refresh=false;
-    if(!approvalCards.size||!P){if(approvalTicker){clearInterval(approvalTicker);approvalTicker=null;}return;}
-    for(const [id,ref]of approvalCards){
-      const {expired}=P.paintCountdown(ref,ref.request,{offset:approvalClock?.offset()||0,english}),busy=resolvingPermissions.has(id)||!!ref.uncertain;
-      ref.choices.forEach((choice,index)=>{ref.buttons[index].disabled=busy||(choice!==false&&expired);});
-      ref.card.setAttribute("aria-busy",String(resolvingPermissions.has(id)));
-      if(expired&&!ref.expiryChecked){ref.expiryChecked=true;refresh=true;}
-    }
-    if(refresh)pollPermissions();
-    if(!approvalTicker&&typeof setInterval==="function")approvalTicker=setInterval(tickApprovals,1000);
-  }
-
-  // From a team row: bring this member's approval card into view without deciding it.
-  function locateApproval(taskID) {
-    const ref=[...approvalCards.values()].find(item=>item.request?.task_id===taskID);if(!ref)return false;
-    ref.card.scrollIntoView?.({block:"nearest"});ref.card.focus?.({preventScroll:true});
-    ref.card.classList.add("is-located");clearTimeout(ref.locateTimer);ref.locateTimer=setTimeout(()=>ref.card.classList.remove("is-located"),1800);
-    return true;
-  }
-
-  function renderPermissions(reqs = permissionSnapshot, fresh = false) {
-    permissionSnapshot = Array.isArray(reqs) ? reqs : [];
-    questionInbox?.render();
-    const banner=document.getElementById("approval-banner"),inbox=document.getElementById("approval-inbox"),hadCards=approvalCards.size>0,english=currentLang==="en";
-    const pending=permissionSnapshot.filter(req=>req.status==="pending" && req.project_id===currentProject?.id && lastLoadedTasks.some(task=>task.id===req.task_id && taskInCurrentView(task))),keep=new Set(pending.map(req=>req.id));
-    for(const [id,ref]of approvalCards)if(!keep.has(id)){clearTimeout(ref.locateTimer);ref.card.remove();approvalCards.delete(id);}
-    const capabilities=new Map(pending.filter(req=>req.task_id).map(req=>[req.task_id,capabilityLabel(req.capability)]));
-    if([...capabilities].join("\n")!==[...pendingCapabilities].join("\n")){pendingCapabilities=capabilities;scheduleTimelineRender();}
-    // Remote projects execute as the SSH account on that host, not this computer's account.
-    const tip=banner.querySelector(".approval-tip");
-    if(tip)tip.textContent=window.BotsTeamWorkspace?.isRemote(currentProject)?(english?"Runs as your SSH account on the remote host, not inside a sandbox.":"操作以远端主机上的 SSH 账号执行，不在沙箱中。"):t("approvalTip");
-    for(const req of pending){
-      let ref=approvalCards.get(req.id);
-      if(!ref){
-        ref=window.BotsTeamPrompts.createApproval(req,choice=>{
-          if(req.project_id!==currentProject?.id || resolvingPermissions.has(req.id) || ref.uncertain)return;
-          if(choice!==false&&window.BotsTeamPrompts.secondsLeft(ref.request,approvalClock?.offset()||0)===0)return;
-          if(choice==="project"&&!confirm(currentLang==="en"?`Allow ${capabilityLabel(req.capability)} for this project until revoked? Shell/plugins run as your OS account, not in a sandbox.`:`持续允许此项目${capabilityLabel(req.capability)}，直到撤销？终端/插件使用你的系统账号执行，并非沙箱。`))return;
-          resolvePermission(req.id,choice!==false,typeof choice==="string"?choice:"once",req.project_id);
-        });
-        inbox.appendChild(ref.card);approvalCards.set(req.id,ref);
-      }
-      ref.request=req;
-      // A fresh read that still lists the request settles an unconfirmed decision: choose again.
-      if(fresh&&ref.uncertain&&!resolvingPermissions.has(req.id)){ref.uncertain=false;ref.error.textContent=english?"Still waiting for approval. Nothing was resent; you can choose again.":"仍在等待授权，未自动重发，可以重新选择。";}
-      const employee=employees.find(member=>member.id===req.employee_id),task=loadedTask(req.task_id);
-      window.BotsTeamPrompts.describeApproval(ref,req,{capability:capabilityLabel(req.capability),name:employee?employeeDisplayName(employee):req.employee_id,taskTitle:task?.title,root:window.BotsTeamWorkspace.root(currentProject),english});
-    }
-    renderApprovalElsewhere();
-    tickApprovals();
-    // Questions dock beside approvals (non-modal) so an approval stays one click away.
-    if(hadCards!==approvalCards.size>0)questionDialog?.refresh();
-  }
-
-  async function resolvePermission(id, allow, scope = "once", projectID = currentProject?.id) {
-    if(resolvingPermissions.has(id)||projectID!==currentProject?.id)return;
-    const english=currentLang==="en";let reread=false;
-    resolvingPermissions.add(id);const ref=approvalCards.get(id);if(ref){ref.error.textContent="";for(const button of ref.buttons)button.disabled=true;ref.card.setAttribute("aria-busy","true");}
-    try {
-      const response=await apiFetch(`/api/permissions/${encodeURIComponent(id)}/resolve`,{method:"POST",body:{allow,scope}});
-      if(!response.ok){const data=await response.json().then(value=>value||{},()=>({}));const error=new Error(data.error||`HTTP ${response.status}`);error.status=response.status;throw error;}
-      if(projectID!==currentProject?.id)return;
-      permissionPollSequence++;permissionSnapshot=permissionSnapshot.filter(req=>req.id!==id);ref?.card.remove();approvalCards.delete(id);renderPermissions();
-      if(allow&&scope==="project")await permissionsManager?.refreshSaved();
-      await pollPermissions();window.BotsTeamNotifications?.sync()?.poll(); // the handled L1 leaves the inbox now, not on the next 5 s round
-    } catch(error){
-      if(projectID===currentProject?.id&&ref){
-        // 409 (expired, already decided or not allowed) or an unknown outcome: read the
-        // list again and keep the decision locked until it confirms; never resend it.
-        const conflict=error.status===409,unknown=!error.status||error.status>=500;
-        reread=conflict||unknown;if(reread)ref.uncertain=true;
-        ref.error.textContent=conflict?(english?"This request expired or was already handled. Nothing was resent; checking again…":"此授权已过期或已被处理，未自动重发；正在重新读取…"):unknown?(english?"Could not confirm the decision. Nothing was resent; checking again before you retry.":"未能确认授权结果，未自动重发；正在重新读取，确认后再试。"):error.message;
-      }
-    }
-    finally{
-      resolvingPermissions.delete(id);
-      if(projectID===currentProject?.id&&approvalCards.get(id)===ref)tickApprovals();
-      if(reread&&projectID===currentProject?.id)await pollPermissions();
-    }
   }
 
   // --- Employees & Settings Modal ---
@@ -1792,7 +1674,7 @@
     activeTaskIDs = new Set(filtered.filter(task => ["pending", "running"].includes(task.status)).map(task => task.id));
     renderTimeline(filtered);
     renderTodoDock(filtered);
-    renderPermissions(); // also renders the question inbox
+    approvals.render(); // also renders the question inbox
   }
 
   function renderTodoDock(filtered) {
@@ -2009,8 +1891,8 @@
       focus: focusTask, locate:id=>longConversation?.revealTask(id), refresh: scheduleTimelineRender, interrupt: interruptBot, interrupting: (rootID,employeeID) => interruptingBots.has(`${rootID}\0${employeeID}`),
       steer: targetMember, steerable: memberSteerable, steering: taskID => !!memberSteer?.is(taskID),
       continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
-      runs: id => messageProjection ? [...messageProjection.state(id).runs.values()] : [], todos: id => taskStreams[id]?.todos, capability: id => pendingCapabilities.get(id) || "",
-      locateApproval, capabilityLabel,
+      runs: id => messageProjection ? [...messageProjection.state(id).runs.values()] : [], todos: id => taskStreams[id]?.todos, capability: id => approvals.capabilities.get(id) || "",
+      locateApproval: id => approvals.locate(id), capabilityLabel: value => approvals.capabilityLabel(value),
       markdownOptions, version: () => fileRenderVersion,
       handoff: (task, fetch) => deliveryUI?.peek(task, fetch ? scheduleTimelineRender : null), path: path => window.BotsTeamMessages?.localPath(path, window.BotsTeamWorkspace.root(currentProject) || "") || path
     });
@@ -2424,8 +2306,8 @@
   const streams = new window.BotsTeamProjectHistory.Streams({project:()=>currentProject?.id, event:handleStreamEvent,
     connect:cached=>{ evidenceResync = cached; replayedRestores.clear(); timelineLoad?.scope(cached); streamState = "connecting"; renderConnectionStatus(); },
     disconnected:()=>{ evidenceResync = true; streamState = "reconnecting"; renderConnectionStatus(); },
-    ready:catchUp=>{ streamState = "connected"; statusReachable = true; renderConnectionStatus(); timelineLoad?.replayed(); if (catchUp || timelineLoad?.taskError) loadTasks(true); resyncTurnEvidence(); pollPermissions(); questionInbox?.refresh(); },
-    update:()=>{ scheduleTaskRefresh(); pollPermissions(); questionInbox?.refresh(); scheduleWorkspaceRefresh(); recentRail?.invalidate(); if (taskWindows) conversationsUI?.refreshOrder()?.catch?.(() => {}); } // other chats' running/cleanup state
+    ready:catchUp=>{ streamState = "connected"; statusReachable = true; renderConnectionStatus(); timelineLoad?.replayed(); if (catchUp || timelineLoad?.taskError) loadTasks(true); resyncTurnEvidence(); approvals.poll(); questionInbox?.refresh(); },
+    update:()=>{ scheduleTaskRefresh(); approvals.poll(); questionInbox?.refresh(); scheduleWorkspaceRefresh(); recentRail?.invalidate(); if (taskWindows) conversationsUI?.refreshOrder()?.catch?.(() => {}); } // other chats' running/cleanup state
   });
   // Replayed events never invalidate evidence one by one; after a reconnect the
   // turns on screen (and any turn with replayed restore events) are re-read once.
@@ -2463,7 +2345,7 @@
       else replayedRestores.add(ev.task_id);
     }
     if (!steerEvent) activityProjection?.ingest(ev);
-    if (!memberOnly && ev.type.startsWith("permission_") && !replay) { pollPermissions(); recentRail?.invalidate(); }
+    if (!memberOnly && ev.type.startsWith("permission_") && !replay) { approvals.poll(); recentRail?.invalidate(); }
     if (!memberOnly) questionInbox?.event(ev,replay);
     if (ev.type === "team_plan") {
       try {
@@ -2778,7 +2660,7 @@
 
   let pluginsUI;
   function pluginSettings() {
-    return pluginsUI ||= new window.BotsTeamPlugins({api:apiFetch, language:()=>currentLang, notice:showNotice, capability:capabilityLabel, translate:t});
+    return pluginsUI ||= new window.BotsTeamPlugins({api:apiFetch, language:()=>currentLang, notice:showNotice, capability:value=>approvals.capabilityLabel(value), translate:t});
   }
   function loadPluginsList() { return pluginSettings().load(); }
   function renderPluginsTable(plugins) { return pluginSettings().render(plugins); }
@@ -2822,14 +2704,14 @@
     deliveryUI = new window.BotsTeamDelivery({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:openTurn});
     if (window.BotsTeamTodos) todoDock = new window.BotsTeamTodos.TodoDock(document.getElementById("todo-dock"), {language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
     if(window.BotsTeamQuestions)questionInbox=new window.BotsTeamQuestions.Inbox(document.getElementById("question-stack"),{language:()=>currentLang,project:()=>currentProject?.id||"",fetch:apiFetch,visible:q=>taskInCurrentView({channel:q.channel,assigned_employee_id:q.employee_id,conversation_id:q.conversation_id}),name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";},notice:showNotice,changed:()=>{questionDialog?.refresh();window.BotsTeamLoops?.syncAttention({loops:conversationsUI?.loopConversations,questions:[...questionInbox?.items?.values()||[]],permissions:permissionSnapshot,tasks:lastLoadedTasks,english:currentLang==="en"});}});
-    if(window.BotsTeamPrompts)questionDialog=new window.BotsTeamPrompts.QuestionDialog(document.getElementById("question-dialog"),document.getElementById("question-stack"),{language:()=>currentLang,scope:timelineKey,pending:id=>questionInbox?.items.get(id),approvals:()=>approvalCards.size>0,dock:()=>{const parent=document.querySelector(".composer-inbox"),before=document.getElementById("approval-banner");return parent&&before?.parentNode===parent?{parent,before}:null;}});
+    if(window.BotsTeamPrompts)questionDialog=new window.BotsTeamPrompts.QuestionDialog(document.getElementById("question-dialog"),document.getElementById("question-stack"),{language:()=>currentLang,scope:timelineKey,pending:id=>questionInbox?.items.get(id),approvals:()=>approvals.cards.size>0,dock:()=>{const parent=document.querySelector(".composer-inbox"),before=document.getElementById("approval-banner");return parent&&before?.parentNode===parent?{parent,before}:null;}});
     if(window.BotsTeamLongConversation)longConversation=new window.BotsTeamLongConversation(document.getElementById("batch-navigation"),{english:()=>currentLang==="en",timeline:()=>document.getElementById("chat-timeline"),scroll:()=>timelineScroll,cards:()=>taskCards,todos:id=>taskStreams[id]?.todos,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):id;},focus:focusTask,earlier:()=>{const win=currentWindow();const count=win&&!win.legacy?win.before():0;return count>0?{count,loading:win.earlier==="loading",load:()=>loadEarlierTurns(true)}:null;}});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail,onLoopOpen:loadTasks,workspaceTag:item=>sessionWorkspace?.summary(item.id,item)||null,workspaceMenu:()=>sessionWorkspace?.openMenu(),status:item=>recentRail?.conversationStatus(currentProject?.id||"",item)||null});
-    const historyOptions = {api:apiFetch, language:()=>currentLang, navigation:()=>chatNavigation, busy:()=>dispatchBusy||retryBusy||workspaceAttachBusy||conversationsUI?.busy, canLeave:canLeaveProject, project:()=>currentProject, activateProject:(project,view)=>{viewSwitchSequence++;return activateProject(project,view);}, conversations:()=>conversationsUI, loadTasks, focusTask, ready:()=>!timelineLoad||timelineLoad.status==="ready", locate:node=>timelineScroll?.hold(node), ensureTask:taskWindows?ensureTaskLoaded:null}; historySearch = window.BotsTeamHistoryNavigation?.init(historyOptions) || null; window.BotsTeamNotifications?.init({api:apiFetch, language:()=>currentLang, notice:showNotice, showModal, hideModal, navigate:window.BotsTeamHistoryNavigation?.(historyOptions), projectName:id=>{const p=projects.find(x=>x.id===id);return p?projectDisplayName(p):"";}, employeeName:id=>{const m=employees.find(e=>e.id===id);return m?employeeDisplayName(m):"";}, viewing:()=>currentProject&&!activeModals().length?{project_id:currentProject.id,conversation_id:currentView.type==="project"?currentConversationId:"",employee_id:currentView.type==="bot"?currentView.id:""}:null, refreshActions:()=>Promise.allSettled([pollPermissions(),questionInbox?.refresh()]), openCredential:async id=>{await credentialInbox?.refresh();return credentialInbox?.current?.id===id;}, openLoops:()=>{openLoopTask();return !!document.getElementById("loops-modal")?.classList.contains("active");}});
+    const historyOptions = {api:apiFetch, language:()=>currentLang, navigation:()=>chatNavigation, busy:()=>dispatchBusy||retryBusy||workspaceAttachBusy||conversationsUI?.busy, canLeave:canLeaveProject, project:()=>currentProject, activateProject:(project,view)=>{viewSwitchSequence++;return activateProject(project,view);}, conversations:()=>conversationsUI, loadTasks, focusTask, ready:()=>!timelineLoad||timelineLoad.status==="ready", locate:node=>timelineScroll?.hold(node), ensureTask:taskWindows?ensureTaskLoaded:null}; historySearch = window.BotsTeamHistoryNavigation?.init(historyOptions) || null; window.BotsTeamNotifications?.init({api:apiFetch, language:()=>currentLang, notice:showNotice, showModal, hideModal, navigate:window.BotsTeamHistoryNavigation?.(historyOptions), projectName:id=>{const p=projects.find(x=>x.id===id);return p?projectDisplayName(p):"";}, employeeName:id=>{const m=employees.find(e=>e.id===id);return m?employeeDisplayName(m):"";}, viewing:()=>currentProject&&!activeModals().length?{project_id:currentProject.id,conversation_id:currentView.type==="project"?currentConversationId:"",employee_id:currentView.type==="bot"?currentView.id:""}:null, refreshActions:()=>Promise.allSettled([approvals.poll(),questionInbox?.refresh()]), openCredential:async id=>{await credentialInbox?.refresh();return credentialInbox?.current?.id===id;}, openLoops:()=>{openLoopTask();return !!document.getElementById("loops-modal")?.classList.contains("active");}});
     if (window.BotsTeamRecentRail) recentRail = new window.BotsTeamRecentRail({...historyOptions, navigation:()=>`${viewSwitchSequence}:${chatNavigation}`, query:()=>sidebarSearchQuery, name:id=>{const emp=employees.find(e=>e.id===id); return emp && employeeDisplayName(emp);}, selected:r=>currentProject?.id===r.project_id && (r.channel==="direct" ? currentView.type==="bot" && currentView.id===r.employee_id : currentView.type==="project" && currentConversationId===r.conversation_id), notice:msg=>showNotice(msg,true), inform:msg=>showNotice(msg), focusComposer:focusComposerEnd, attend:r=>window.BotsTeamNotifications?.openPending?.(r.notification_id),
       // One status read serves Recent, the project rail (with this project's full status) and the approval banner.
-      sidebarProject:()=>currentView.type==="project"&&currentProject&&!isDirectoryless()?currentProject.id:"", background:()=>!!currentProject, onStatus:()=>{renderConversationRail();renderApprovalElsewhere();}});
+      sidebarProject:()=>currentView.type==="project"&&currentProject&&!isDirectoryless()?currentProject.id:"", background:()=>!!currentProject, onStatus:()=>{renderConversationRail();approvals.renderElsewhere();}});
     if(window.BotsTeamAttachments)chatAttachments=new window.BotsTeamAttachments.Attachments({api:apiFetch,language:()=>currentLang,notice:showNotice,change:updateSendStopButton,running:()=>activeTaskIDs.size>0,disabled:()=>dispatchBusy||workspaceAttachBusy||historyMutationBusy()||isLoopConversation(),allowLargePaste:()=>!(window.BotsTeamWorkspace?.isRemote?.(currentProject)&&!window.BotsTeamCapabilities?.supports?.(dispatchEmployee(),"attachments_remote")),scope:()=>({key:draftKey(),project_id:currentProject?.id||"",conversation_id:currentView.type==="bot"?"":currentConversationId,channel:currentView.type==="bot"?"direct":"project",employee_id:currentView.type==="bot"?currentView.id:conversationTarget()==="team"?currentProject?.leader_employee_id:conversationTarget()})});
     if(window.BotsTeamReviewComments)reviewComments=new window.BotsTeamReviewComments.ReviewComments({language:()=>currentLang,scope:()=>draftKey(),change:updateSendStopButton,notice:showNotice,open:(p,m,l)=>openFile(p,m,l),openElement:item=>workbench?.revealElement(item)});
     if(window.BotsTeamQueuePolish)queuePolish=new window.BotsTeamQueuePolish.QueuePolish({api:apiFetch,language:()=>currentLang,scope:()=>draftKey(),notice:showNotice,tasks:()=>lastLoadedTasks.filter(taskInCurrentView),runningRoot:currentSteerRoot,onDraftChanged:updateSendStopButton,refreshTasks:()=>loadTasks(true)});
@@ -2848,7 +2730,7 @@
     if (window.BotsTeamTurnReview) turnReviewUI = new window.BotsTeamTurnReview({api:apiFetch,project:()=>currentProject,language:()=>currentLang,scope:()=>draftKey(),name:memberName,comments:()=>reviewComments,evidence:()=>turnEvidenceUI,host:getFileEditor,task:id=>lastLoadedTasks.find(task=>task.id===id),send:sendTurnReview,inspect:focusTask,notice:showNotice,snapshot:(path,taskID,back)=>getFileEditor().openTurnSnapshot(path,taskID,back),restore:()=>turnRestoreUI,running:showRunning,workspace:()=>currentView.type==="project"?sessionWorkspace:null});
     if (window.BotsTeamTurnChanges) turnChangesUI = new window.BotsTeamTurnChanges({api:apiFetch,project:()=>currentProject,language:()=>currentLang,open:openTurn,name:memberName,review:turnReviewUI?reviewTurn:null});
     if (window.BotsTeamTurnUsage) turnUsageUI = new window.BotsTeamTurnUsage({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):"";}});
-    if (conversationUI) { conversationUI.capability = capabilityLabel; conversationUI.continueTask = id => { const ref = taskRef(id); if (ref) continueTask(ref); }; conversationUI.canContinue = task => !isLoopConversation() && !task?.loop_id && retryTargetAvailable(task, employees.find(e => e.id === task?.assigned_employee_id)); }
+    if (conversationUI) { conversationUI.capability = value => approvals.capabilityLabel(value); conversationUI.continueTask = id => { const ref = taskRef(id); if (ref) continueTask(ref); }; conversationUI.canContinue = task => !isLoopConversation() && !task?.loop_id && retryTargetAvailable(task, employees.find(e => e.id === task?.assigned_employee_id)); }
     if (conversationUI) conversationUI.footer = (group,latest) => window.BotsTeamTurnChanges.footer(group,[turnChangesUI?.card(group,latest),turnEvidenceUI?.card(group),turnUsageUI?.card(group)]);
     if (window.BotsTeamSessionWorkspace) sessionWorkspace = new window.BotsTeamSessionWorkspace({
       api: apiFetch, language: () => currentLang, notice: showNotice,
@@ -2896,7 +2778,7 @@
     });
     workbench.init();
     window.workbench = workbench;
-    permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => isDirectoryless()?null:currentProject, language: () => currentLang, onChange: pollPermissions, onState: () => composerControls?.refresh() });
+    permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => isDirectoryless()?null:currentProject, language: () => currentLang, onChange: () => approvals.poll(), onState: () => composerControls?.refresh() });
     permissionsManager.init();
     if(window.BotsTeamMCP){mcpManager=new window.BotsTeamMCP({api:apiFetch,project:()=>currentProject,language:()=>currentLang});mcpManager.init();}
     if (window.BotsTeamBotFast) botFastManager = new window.BotsTeamBotFast({

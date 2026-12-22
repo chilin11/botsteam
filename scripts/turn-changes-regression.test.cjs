@@ -115,6 +115,6 @@ test('app wiring: turn footer and single-Bot layout wire turn changes without re
   const app=fs.readFileSync(path.join(__dirname,'../web/app.js'),'utf8');
   assert.match(app,/conversationUI\.footer = \(group,latest\) => window\.BotsTeamTurnChanges\.footer\(group,\[[^\n]*\]\);/);
   assert.match(app,/turnChangesUI\?\.single\(group\)/);
-  assert.match(app,/onStatus:\(\)=>\{renderConversationRail\(\);renderApprovalElsewhere\(\);\}/);
+  assert.match(app,/onStatus:\(\)=>\{renderConversationRail\(\);approvals\.renderElsewhere\(\);\}/);
   assert.doesNotMatch(app,/reviewBadge|turnNeedsReview|reviewStatusChanged|reviewRows/);
 });

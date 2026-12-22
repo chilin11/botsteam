@@ -29,8 +29,8 @@ test('polls keep their intervals, skip hidden ticks and catch up once when visib
 
 test('app polls through the visibility-aware helper and asks for sudo prompts only with SSH workspaces', () => {
   const app = read('app.js'), html = read('index.html');
-  assert.doesNotMatch(app, /setInterval\((pollStatus|pollPermissions)/);
-  assert.match(app, /BotsTeamPolling\.start\(\[\{every: 3000, run: pollStatus\}, \{every: 1500, run: pollPermissions\}, \{every: 1500,/);
+  assert.doesNotMatch(app, /setInterval\((pollStatus|\(\) => approvals\.poll)/);
+  assert.match(app, /BotsTeamPolling\.start\(\[\{every: 3000, run: pollStatus\}, \{every: 1500, run: \(\) => approvals\.poll\(\)\}, \{every: 1500,/);
   assert.match(app, /\[currentProject, \.\.\.projects\]\.some\(window\.BotsTeamWorkspace\.isRemote\)\) credentialInbox\?\.refresh\(\)/);
   assert.ok(html.indexOf('src="polling.js"') > 0 && html.indexOf('src="polling.js"') < html.indexOf('src="app.js"'));
 });
