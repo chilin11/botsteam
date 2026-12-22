@@ -4,7 +4,7 @@
 
 ## 0. 历史远端 Pi 实现状态（非当前默认）
 
-- **支持与验收分开**：`main.go supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
+- **支持与验收分开**：`ssh_service.go` 的 `supportedSSHTargets` 按远端 `OS/arch:shell` 定义能力；客户端 macOS/Windows/Linux 使用同一 Go SSH/SFTP，不再按“只有某个客户端验过”锁死其他客户端。`ValidatedTargets` / `BOTSTEAM_SSH_ACCEPTANCE_TARGETS` 仅供精确组合的显式验收，不是日常连接 Linux 的必要配置。安装仍核验真实远端 OS/arch、helper/Pi SHA、私有目录与协议。
 - **Linux 原生实测**：macOS arm64→Linux arm64 **55 项**、Linux arm64→Linux arm64 **56 项**有效断言通过。独立 Debian 12 容器原生运行于 Linux arm64 VM，glibc 2.36、服务端 UID10001；Linux 客户端使用真实 CGO SQLite 后端、非 root。客户端 PATH 为空，服务端无 Node/npm。容器不是公网 VPS，也不证明原生 amd64/Windows 已验。
 - **amd64 兼容性实测**：macOS arm64→Linux amd64 在 Docker 模拟执行下 **57 项**有效断言通过，包括停止、断线隔离与回执恢复；未设置 `BOTSTEAM_SSH_ACCEPTANCE_TARGETS`，验证的是默认产品路径。此组验证 x64 官方 Pi/helper 实际执行，但不是原生 x86 性能/平台验收。夹具已修正模拟环境参数首项不同导致的进程漏检，并为异常退出显式记失败。
 - **当前 pin（11-22）**：`manifest.go` 已升至官方 Pi **v1.6.0**（与 `resources/pi-engine/darwin.json`、`windows.json` 同版本，`scripts/pi-engine.test.cjs` 强制）；六个资产 hash/bytes 已核对，linux-x64 解包在现有 128MiB/300MiB 上限内（pi 117.6MiB，共 124.8MiB）。下面的远端实测记录基于当时的 v1.4.0，v1.6.0 尚未重跑远端验收。

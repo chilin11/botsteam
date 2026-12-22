@@ -235,6 +235,7 @@ func run() error {
 		antigravity.RequireIsolatedAccounts()
 	}
 	worktrees := worktree.NewManager(dataDir)
+	preparer := &runPreparer{baseURL: baseURL, extensionPath: extensionPath, broker: broker, mcp: mcpManager, engine: &eventEngine, api: &apiServer}
 	eng := engine.NewEngine(db, engine.Options{ReviewChecks: os.Getenv("BOTSTEAM_REVIEW_CHECKS") == "1", ReviewProbe: func(ctx context.Context, t *core.Task, root string, visit func() error) error {
 		return apiServer.Load().ReviewProbe(ctx, t, root, visit)
 	}, Worktrees: worktrees, PreviewActive: api.ManagedPreviewActive, PiPath: piPath, AgentDir: agentDir, MaxConcurrentRuns: *concurrency, MemorySemantic: memorySemantic, SessionDir: filepath.Join(dataDir, "sessions"), ACPTransport: antigravity.Factory, ACPLocalAdmission: antigravity.LocalAdmission, ACPBrowserMode: func() string { return antigravity.BrowserPreference(browser.Available()) }, ACPRotateAccount: func(sessionDir, sessionID string, tried []string) (string, string, string, error) {
@@ -250,86 +251,7 @@ func run() error {
 				}
 			}
 		},
-		PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, employee *core.Employee, runID string) (engine.RunSetup, error) {
-			if project.Workspace.IsRemote() {
-				srv := apiServer.Load()
-				if srv == nil {
-					return engine.RunSetup{}, errors.New("remote runtime not ready")
-				}
-				return srv.PrepareRemoteRun(ctx, task, project, employee, runID, baseURL+"/api/runtime")
-			}
-			// Local ACP uses native tools. Never issue it a BotsTeam runtime token.
-			if employee.IsACPEmployee() {
-				return apiServer.Load().PrepareLocalACPRun(ctx, task, project, employee, runID)
-			}
-			root, err := filepath.Abs(project.RootPath)
-			if err != nil {
-				return engine.RunSetup{}, err
-			}
-			root, err = filepath.EvalSymlinks(root)
-			if err != nil {
-				return engine.RunSetup{}, err
-			}
-			missing := engine.MissingWorkspace(ctx) // project.RootPath is then a private temporary CWD
-			var snapshot json.RawMessage
-			var servers []string
-			// Directoryless chats (RootPath here is their private CWD) and missing
-			// folders get no MCP at all, including global servers.
-			directoryless := project.Mode == core.ModeDirect && project.DefaultEmployeeID != "" && project.ID == core.DirectorylessProjectID(project.DefaultEmployeeID)
-			var limits struct {
-				Tools map[string][]string `json:"botsteamAllowedTools"`
-			}
-			reviewOnly := task.Kind == core.TaskKindReview
-			if missing == "" && !directoryless && !task.ReadOnly && !reviewOnly {
-				if snapshot, servers, err = mcpManager.Snapshot(project.ID, root, "", 0); err != nil {
-					return engine.RunSetup{}, err
-				}
-				if len(snapshot) > 0 {
-					if err := json.Unmarshal(snapshot, &limits); err != nil {
-						return engine.RunSetup{}, err
-					}
-				}
-			}
-			var ownedPaths []string
-			unattended := false
-			if eng := eventEngine.Load(); eng != nil {
-				ownedPaths = eng.TaskOwnedPaths(ctx, task)
-				unattended = eng.UnattendedTask(ctx, task)
-			}
-			// An explicit provider/model encoding declaration is the opt-in. Never
-			// infer a tokenizer from model-name prefixes or a tool argument.
-			_, managed := engine.PreparedExecution(ctx)
-			_, planning := engine.PlanningContext(ctx, ctx, task.ID, runID)
-			if !managed && !planning && !directoryless && missing == "" && !task.ReadOnly && !reviewOnly && root == project.RootPath && core.AllowsToolCapability(employee.ToolCapabilities, "files") && employee.ProviderID != "" && employee.ModelID != "" {
-				var encodings map[string]map[string]string
-				if raw := os.Getenv("BOTSTEAM_REPO_MAP_ENCODINGS"); raw != "" && json.Unmarshal([]byte(raw), &encodings) == nil {
-					ctx = permissions.WithLocalPiRepoMap(ctx, root, encodings[employee.ProviderID][employee.ModelID])
-				}
-			}
-			token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly || reviewOnly, ReviewOnly: reviewOnly, Unattended: unattended, WorkspaceMissing: missing})
-			if len(servers) > 0 {
-				run, lookupErr := broker.Lookup(token)
-				if lookupErr == nil {
-					lookupErr = broker.Ask(ctx, run, "mcp_execute", "Connect MCP: "+strings.Join(servers, ", "), "Start/connect the explicitly enabled MCP servers. Stdio programs run as your OS account; HTTP servers use network access. Not an OS sandbox. Tool calls remain separately authorized.")
-				}
-				if lookupErr != nil {
-					cleanup()
-					return engine.RunSetup{}, lookupErr
-				}
-			}
-			// BOTSTEAM_DEFER_TOOLS: declare only everyday tools; the rest load via tool_search.
-			env := map[string]string{"BOTSTEAM_BRIDGE_URL": baseURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "BOTSTEAM_CODE_QUERY": "0", "BOTSTEAM_DEFER_TOOLS": "1", "BOTSTEAM_REPO_MAP_ENABLED": "0"}
-			if run, err := broker.Lookup(token); err == nil && run.AllowsTool("repo_map") {
-				env["BOTSTEAM_REPO_MAP_ENABLED"] = "1"
-			}
-			if !directoryless && missing == "" && filepath.IsAbs(project.RootPath) {
-				env["BOTSTEAM_CODE_QUERY"] = "1"
-				if engine.LocalBashCommandJobsAvailable() {
-					env["BOTSTEAM_MANAGED_BASH"] = "1"
-				}
-			}
-			return engine.RunSetup{ExtensionPath: extensionPath, Env: env, MCPSnapshot: snapshot, Cleanup: cleanup}, nil
-		},
+		PrepareRun: preparer.prepare,
 	})
 	eventEngine.Store(eng)
 	defer func() {
@@ -381,78 +303,6 @@ func run() error {
 	return httpErr
 }
 
-// Remote capabilities do not depend on the client's OS. Go SSH/SFTP is shared
-// by macOS, Linux and Windows clients; the remote helper verifies native OS/arch.
-// Native acceptance coverage is documented separately, not inferred from this map.
-var supportedSSHTargets = map[string]bool{
-	"linux/amd64:posix":  true,
-	"linux/arm64:posix":  true,
-	"darwin/arm64:posix": true,
-}
-
-func newRemoteService(dataDir, assets string) (*api.RemoteService, error) {
-	dir := filepath.Join(dataDir, "ssh")
-	if err := remotessh.EnsurePrivateDirectory(dir); err != nil {
-		return nil, err
-	}
-	if assets == "" {
-		if exe, err := os.Executable(); err == nil {
-			assets = filepath.Join(filepath.Dir(exe), "remote") // Contents/Resources/remote in the app
-		}
-		if _, err := os.Stat(filepath.Join(assets, "manifest.json")); err != nil {
-			assets = filepath.Join("resources", "remote", "generated")
-		}
-	}
-	assets, _ = filepath.Abs(assets)
-	supported := map[string]bool{}
-	for k, v := range supportedSSHTargets {
-		supported[k] = v
-	}
-	// Exact-cell overrides are only for explicit acceptance runs, never needed
-	// by normal Linux VPS connections and never set by the desktop app.
-	targets := map[string]string{}
-	for _, cell := range strings.Split(os.Getenv("BOTSTEAM_SSH_ACCEPTANCE_TARGETS"), ",") {
-		if cell = strings.TrimSpace(cell); cell != "" {
-			targets[cell] = "acceptance-run-unvalidated"
-		}
-	}
-	return api.NewRemoteService(remotessh.Options{TrustFile: filepath.Join(dir, "known_hosts"), AssetsDir: assets, SupportedTargets: supported, ValidatedTargets: targets})
-}
-
-func listenAddress(addr string) (string, error) {
-	if !strings.Contains(addr, ":") {
-		addr = "0.0.0.0:" + addr
-	}
-	if strings.HasPrefix(addr, ":") {
-		addr = "0.0.0.0" + addr
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return "", fmt.Errorf("invalid listen address: %w", err)
-	}
-	if host == "localhost" {
-		host = "127.0.0.1"
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
-		return "", errors.New("listen address must be loopback or all interfaces (0.0.0.0 or ::)")
-	}
-	return net.JoinHostPort(host, port), nil
-}
-
-// Model runtime callbacks and browser startup always use loopback, never the
-// wildcard/LAN address or the remotely authenticated public entry point.
-func localBackendURL(address *net.TCPAddr) string {
-	ip := address.IP
-	if ip.IsUnspecified() {
-		if ip.To4() != nil {
-			ip = net.IPv4(127, 0, 0, 1)
-		} else {
-			ip = net.IPv6loopback
-		}
-	}
-	return "http://" + net.JoinHostPort(ip.String(), fmt.Sprint(address.Port))
-}
 func getEnvOrDefault(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value

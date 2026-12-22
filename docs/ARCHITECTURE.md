@@ -21,7 +21,7 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 | 位置 | 应负责 | 不应负责 |
 | --- | --- | --- |
-| `main.go` | 配置、依赖装配、进程启动与退出 | 新增业务分支、客户端状态 |
+| 根目录 `main` 包 | 配置、依赖装配、进程启动与退出（`main.go`）；本地 Pi Run 准备（`local_run.go`）；监听地址（`listen.go`）；SSH 服务装配（`ssh_service.go`） | 新增业务分支、客户端状态 |
 | `internal/core` | 跨层领域类型、状态与契约 | HTTP、UI、数据库连接、调度循环 |
 | `internal/api` | 鉴权、请求解析、scope 校验、HTTP/SSE 协议 | 在 handler 内另建调度器或竞争任务历史 |
 | `internal/engine` | 任务排队、执行、依赖、取消、租约和结算 | UI 展示、由模型自行决定权限 |
@@ -33,6 +33,18 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 | `android/` | 原生展示、连接、HTTP/SSE 客户端 | 自建后端或逐任务模拟服务端原子操作 |
 
 `permissions`、`process`、`browserhost`、`credentialhost`、`remoteaccess`、`imagegen`、`mcpconfig`、`plugins`、`modelcatalog`、`search` 和 `safefile` 是按能力划分的模块。新增能力先找其状态和权限的现有所有者，避免创建通用大杂烩 `utils`/`manager`。
+
+## 三个核心包的文件地图
+
+同一个包内按领域分文件，入口文件只留装配。新增代码放进对应领域的文件，不要加回入口文件。
+
+| 包 | 入口文件只保留 | 常找的代码在哪里 |
+| --- | --- | --- |
+| `internal/api` | `server.go`：`Server`、构造与路由表 | 任务 `tasks.go`，Bot `employees.go`，服务商 `providers.go`，会话 `conversations.go`，项目 `projects.go`，SSE `sse_events.go` |
+| | `runtime.go`：Bot 工具桥 `serveRuntime` | 工具授权判定 `runtime_permission.go`，文件工具 `runtime_files.go`，Computer Use `computer_use.go`，SSH 工具 `ssh_runtime.go` |
+| | `remote.go`：`RemoteService` 与连接身份 | SSH 的 HTTP 接口 `remote_routes.go`，远端 Run 准备 `remote_run.go`，重连 `remote_reconnect.go` |
+| `internal/engine` | `engine.go`：`Engine`、`job`、构造与关闭 | 提交 `submit.go`，派工 `delegate.go`，停止/改派 `stop.go`，执行与结算 `lifecycle.go`，事件发布 `events.go`，事件管线 `run_events.go`，工作区租约 `lanes.go`，并发槽 `scheduler.go` |
+| `internal/store` | `db.go`：打开数据库与建表迁移 | 任务 `tasks.go`，Run `runs.go`，事件 `events.go`，Bot `employees.go`，项目 `projects.go`，内置数据 `seed.go` |
 
 ## 本轮明确的模块接口
 
@@ -100,7 +112,9 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 
 ## 保留的后续结构债
 
-- 本地 Run 准备仍在 `main.go` 闭包，远端准备属于 `api.Server`，存在对象装配回环；后续先提取可独立测试的本地准备函数，不在发布前迁移整个远端服务。
+- 本地 Run 准备已提取为 `local_run.go` 的 `runPreparer`，有独立测试；但 Engine 与 `api.Server` 仍互相依赖，靠两个 atomic 指针后置装配，远端准备仍属于 `api.Server`。
+- `internal/engine/lifecycle.go` 的 `attempt` 仍是约 830 行的单个函数，取消、清理和终态的先后顺序都在里面。拆分前先为各阶段的顺序补测试，再逐段提取。
+- `web/app.js` 有不少回归用例直接匹配源码文本或按函数名切片执行。提取模块前先把相关用例改成行为测试，否则代码和安全网会同时变动。
 - `app.js` 仍含聊天编排、时间线渲染和权限审批卡片；`MainActivity` 仍含连接/流/导航。后续按真实功能边界逐步提取，不以一次清空入口或零大文件为目标。
 - 时间线卡片（`createChatCard`）里仍构建一套始终隐藏的「执行详情」区域（上下文仪表、打断/继续/改派按钮）：主对话已是纯发言视图，这些操作实际由工作台成员详情与成员栏提供。它被大量回归用例引用，发布后再连同用例一起收敛。
 - `style.css` 是按迭代叠加的单文件（约 1640 行），同一选择器在多处被后续规则覆盖；本轮只做定点修复。后续按区域拆分并合并重复断点，需配合真实页面截图回归。

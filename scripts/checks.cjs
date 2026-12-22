@@ -21,7 +21,8 @@ function walk(dir, keep, out = []) {
   }
   return out;
 }
-const goSources = () => walk("internal", f => f.endsWith(".go") && !f.endsWith("_test.go")).concat(["main.go"], walk("cmd", f => f.endsWith(".go") && !f.endsWith("_test.go")));
+const goSource = f => f.endsWith(".go") && !f.endsWith("_test.go");
+const goSources = () => walk("internal", goSource).concat(fs.readdirSync(ROOT).filter(goSource), walk("cmd", goSource));
 const webSources = () => walk("web", f => f.endsWith(".js"));
 
 // Claude Code truncates a tool's top-level description at 2048 characters and
