@@ -227,7 +227,7 @@ func (e *Engine) loopCreateTool(ctx context.Context, t *core.Task, raw json.RawM
 		names[emp.ID] = emp.Name
 	}
 	return map[string]any{"ok": true, "loop": loopView(job, names), "now": loopLocal(time.Now()),
-		"note": "Scheduled. Each run is a new task in its own Loop conversation of this project, using project permissions; runs only while the App is running and the computer is awake. Tell the user when it runs and that they can view or stop it under Loop in the sidebar."}, nil
+		"note": "Scheduled. Each run is a new task in its own Loop conversation of this project, running automatically without asking for approval; runs only while the App is running and the computer is awake. Tell the user when it runs and that they can view or stop it under Loop in the sidebar."}, nil
 }
 
 func (e *Engine) loopStopTool(ctx context.Context, t *core.Task, raw json.RawMessage) (any, error) {

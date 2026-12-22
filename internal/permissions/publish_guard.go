@@ -34,8 +34,8 @@ var (
 		`createCommitOnBranch|(create|update|delete)Refs?|createDeployment|mergeRequestAccept)\b`)
 )
 
-// PublishCommand reports whether an unattended run must confirm this shell
-// command individually, regardless of project or default grants.
+// PublishCommand reports whether approving this shell command covers only this
+// one call: it cannot be remembered for the Run or the project.
 func PublishCommand(command string) bool {
 	command = strings.NewReplacer("\\\r\n", " ", "\\\n", " ").Replace(command)
 	if publishCommand.MatchString(command) {
@@ -82,4 +82,4 @@ func shellSegment(args string) string {
 
 var sudoCommand = regexp.MustCompile(`(?i)\bsudo\b`)
 
-const unattendedPublishReason = "Unattended Loop run: pushes, merges and releases always need your one-time approval. "
+const autoApproveReason = "Approved automatically: Loop and Persist work never waits for confirmation. "

@@ -58,19 +58,16 @@ func TestPermissionRunScopeAndRisk(t *testing.T) {
 			t.Fatal("not denied")
 		}
 	}
-	for _, loop := range []bool{false, true} {
-		other := r
-		other.RunID = "other"
-		other.Unattended = loop
-		_, done := b.Register(ctx, other)
-		req, result := ask(other, "shell", "echo ok")
-		if req.RunAllowed == loop || (loop && b.ResolveScope(req.ID, true, "run") == nil) {
-			t.Fatal(req)
-		}
-		done()
-		if <-result == nil {
-			t.Fatal("sibling inherited")
-		}
+	other := r
+	other.RunID = "other"
+	_, done := b.Register(ctx, other)
+	sibling, waiting := ask(other, "shell", "echo ok")
+	if !sibling.RunAllowed {
+		t.Fatal(sibling)
+	}
+	done()
+	if <-waiting == nil {
+		t.Fatal("sibling inherited")
 	}
 	req, result := ask(r, "shell", "git push")
 	if err := b.SetPolicy(permissions.Policy{ProjectID: r.ProjectID, Root: r.Root, Capabilities: []string{"shell"}}); err != nil {
@@ -192,15 +189,6 @@ func TestPermissionRunCannotAuthorizeBoundCallOrLoop(t *testing.T) {
 	}
 	if b.AskOnce(ctx, r, "preview", "shell", "serve", "") == nil {
 		t.Fatal("preview inherited")
-	}
-	r.RunID = "loop"
-	r.Unattended = true
-	_, cleanup := b.Register(ctx, r)
-	defer cleanup()
-	for _, cap := range []string{"shell", "file_write"} {
-		if b.Ask(ctx, r, cap, "ordinary", "") == nil {
-			t.Fatal("loop inherited")
-		}
 	}
 }
 

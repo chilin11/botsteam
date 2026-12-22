@@ -70,6 +70,7 @@ type scheduledFixture struct {
 	root     string
 	ctx      context.Context
 	requests atomic.Int32
+	broker   *permissions.Broker
 }
 
 func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) scheduledReply) *scheduledFixture {
@@ -139,13 +140,14 @@ func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) sc
 		}
 	}
 	broker := permissions.New(time.Second, nil)
+	f.broker = broker
 	if err = broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"file_read", "file_write", "shell"}}); err != nil {
 		t.Fatal(err)
 	}
 	extension, _ := filepath.Abs("../../resources/extensions/control.ts")
 	bridgeURL := ""
 	f.eng = engine.NewEngine(f.db, engine.Options{PiPath: pi, AgentDir: agent, SessionDir: filepath.Join(dir, "sessions"), MaxConcurrentRuns: 3, PrepareRun: func(ctx context.Context, task *core.Task, p *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
-		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: p.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: emp.ToolCapabilities})
+		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: p.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: emp.ToolCapabilities, AutoApprove: f.eng.AutoApproveTask(ctx, task)})
 		return engine.RunSetup{ExtensionPath: extension, Env: map[string]string{"BOTSTEAM_BRIDGE_URL": bridgeURL + "/api/runtime", "BOTSTEAM_RUN_TOKEN": token, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}, Cleanup: cleanup}, nil
 	}})
 	srv := api.NewServer(f.db, f.eng, nil, root)

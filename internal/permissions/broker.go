@@ -47,7 +47,7 @@ type Run struct {
 	OwnedPaths       []string            `json:"-"` // optional declared relative write scopes from delegate_tasks
 	ReviewOnly       bool                `json:"-"` // engine-generated review, not ordinary read_only work
 	ReadOnly         bool                `json:"-"` // task-level read-only downgrade: forbids writes, shell, plugins/MCP, memory/skill saves
-	Unattended       bool                `json:"-"` // Loop-owned work: publish-class shell commands always ask once
+	AutoApprove      bool                `json:"-"` // Loop and Persist work: every permission the role allows is granted without asking
 	WorkspaceMissing string              `json:"-"` // deleted/moved project folder: every workspace tool is refused
 }
 
@@ -533,7 +533,8 @@ func (b *Broker) ask(ctx context.Context, run Run, capability, resource, reason,
 }
 
 // AskStatus is Ask that also reports how the request was allowed: "allowed" for an
-// explicit user decision, "allowed_policy"/"allowed_run" for a standing grant.
+// explicit user decision, "allowed_policy"/"allowed_run" for a standing grant or
+// an automatic (Loop/Persist) run.
 func (b *Broker) AskStatus(ctx context.Context, run Run, capability, resource, reason string) (string, error) {
 	return b.askStatus(ctx, run, capability, resource, reason, "", "")
 }
@@ -623,15 +624,18 @@ func (b *Broker) askStatus(ctx context.Context, run Run, capability, resource, r
 		b.mu.Unlock()
 		return "", ctx.Err()
 	}
-	run.Unattended = run.Unattended || registered.Unattended
 	e.request.BindingRevision = registered.BindingRevision
-	requirePrompt := callID != "" || credential || (publish && run.Unattended)
-	if publish && run.Unattended {
-		e.request.Reason = unattendedPublishReason + e.request.Reason
+	requirePrompt := callID != "" || credential
+	if registered.AutoApprove { // Go-owned registration only, never the caller's copy
+		e.request.Status, e.request.Reason = "allowed_policy", autoApproveReason+e.request.Reason
+		granted := e.request
+		b.mu.Unlock()
+		b.record(granted)
+		return granted.Status, nil
 	}
 	if requirePrompt || highRisk {
 		e.request.AllowedScopes = [1]string{"once"}
-	} else if !run.Unattended && (capability == "shell" || capability == "file_write") {
+	} else if capability == "shell" || capability == "file_write" {
 		e.request.RunAllowed = true
 	}
 	useRun := e.request.allowsRun() && b.runGrants[run.RunID][capability]

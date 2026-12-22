@@ -100,7 +100,8 @@ func (e *Engine) questionPhaseLocked(ctx context.Context, j *job, phase string) 
 }
 
 // CreateQuestion is idempotent for the actual Go-owned Run and Pi call ID. It
-// records data only; an answer is never a file/shell capability grant.
+// records data only; an answer is never a file/shell capability grant. Loop and
+// Persist runs get autoAnswer at once instead of waiting for the user.
 func (e *Engine) CreateQuestion(ctx context.Context, taskID, runID, callID string, input QuestionInput) (*UserQuestion, error) {
 	input, err := normalizeQuestion(input)
 	if err != nil || callID == "" || len(callID) > 256 {
@@ -110,6 +111,7 @@ func (e *Engine) CreateQuestion(ctx context.Context, taskID, runID, callID strin
 	if err != nil || task == nil {
 		return nil, ErrQuestionInactive
 	}
+	auto := e.AutoApproveTask(ctx, task)
 	raw, _ := json.Marshal(input)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -138,15 +140,23 @@ func (e *Engine) CreateQuestion(ctx context.Context, taskID, runID, callID strin
 		return nil, errors.New("question budget exceeded")
 	}
 	view := UserQuestion{ID: core.NewID("question"), TaskID: taskID, RunID: runID, ProjectID: task.ProjectID, EmployeeID: task.AssignedEmployeeID, ConversationID: task.ConversationID, Channel: task.Channel, ParentID: task.ParentID, Question: input.Question, Options: input.Options, Status: "pending", CreatedAt: time.Now().UTC()}
+	event := "question_pending"
+	if auto {
+		event, view.Status, view.Answer = "question_answered", "answered", &QuestionAnswer{Text: autoAnswer}
+	}
 	payload, _ := json.Marshal(view)
-	if err := e.emit(ctx, taskID, runID, "question_pending", string(payload)); err != nil {
+	if err := e.emit(ctx, taskID, runID, event, string(payload)); err != nil {
 		return nil, err
 	}
 	if e.questions == nil {
 		e.questions = map[string]*pendingQuestion{}
 	}
 	e.questions[view.ID] = &pendingQuestion{view: view, callID: callID, fingerprint: string(raw), previousPhase: j.phase, done: make(chan struct{})}
-	e.questionPhaseLocked(ctx, j, "waiting_input")
+	if auto {
+		close(e.questions[view.ID].done)
+	} else {
+		e.questionPhaseLocked(ctx, j, "waiting_input")
+	}
 	copy := questionCopy(view)
 	return &copy, nil
 }

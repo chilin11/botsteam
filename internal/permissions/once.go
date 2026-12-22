@@ -12,8 +12,8 @@ type onceApproval struct {
 	approved                      bool
 }
 
-// AskOnce asks the user about exactly this tool call: project, default and
-// Run grants never apply, and the request can only be approved once.
+// AskOnce asks the user about exactly this tool call (automatic runs pass):
+// project, default and Run grants never apply, and the request can only be approved once.
 func (b *Broker) AskOnce(ctx context.Context, run Run, callID, capability, resource, reason string) error {
 	if callID == "" || len(callID) > 256 {
 		return ErrDenied

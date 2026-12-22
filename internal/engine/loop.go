@@ -120,15 +120,15 @@ func (e *Engine) loopTurn(ctx context.Context, t *core.Task) (string, int, error
 	}
 	if !workflowLoop(t) {
 		if t.Loop.JobID != "" {
-			return fmt.Sprintf("\n\nScheduled Loop iteration %d. Do one pass only; the application, not you, controls future repetitions. Use prior findings without claiming old checks are new.", t.Loop.Iteration) + scheduledLoopAssessment(t.Loop.Criteria), 0, nil
+			return fmt.Sprintf("\n\nScheduled Loop iteration %d. Do one pass only; the application, not you, controls future repetitions. Use prior findings without claiming old checks are new.", t.Loop.Iteration) + autoRunPrompt + scheduledLoopAssessment(t.Loop.Criteria), 0, nil
 		}
-		return singleLoopPrompt + t.Loop.Criteria, 0, nil
+		return autoRunPrompt + singleLoopPrompt + t.Loop.Criteria, 0, nil
 	}
 	ran, err := e.workflowRounds(ctx, t.ID)
 	if err != nil {
 		return "", 0, err
 	}
-	return workflowLoopPrompt(t, ran), ran, nil
+	return autoRunPrompt + workflowLoopPrompt(t, ran), ran, nil
 }
 
 // loopProgress is the displayed round: a workflow Loop has one Leader turn

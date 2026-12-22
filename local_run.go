@@ -76,10 +76,10 @@ func (p *runPreparer) prepareLocalPi(ctx context.Context, task *core.Task, proje
 		}
 	}
 	var ownedPaths []string
-	unattended := false
+	autoApprove := false
 	if eng := p.engine.Load(); eng != nil {
 		ownedPaths = eng.TaskOwnedPaths(ctx, task)
-		unattended = eng.UnattendedTask(ctx, task)
+		autoApprove = eng.AutoApproveTask(ctx, task)
 	}
 	// An explicit provider/model encoding declaration is the opt-in. Never
 	// infer a tokenizer from model-name prefixes or a tool argument.
@@ -91,7 +91,7 @@ func (p *runPreparer) prepareLocalPi(ctx context.Context, task *core.Task, proje
 			ctx = permissions.WithLocalPiRepoMap(ctx, root, encodings[employee.ProviderID][employee.ModelID])
 		}
 	}
-	token, cleanup := p.broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly || reviewOnly, ReviewOnly: reviewOnly, Unattended: unattended, WorkspaceMissing: missing})
+	token, cleanup := p.broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: employee.ID, Root: root, MCPServers: servers, MCPAllowedTools: limits.Tools, ToolCapabilities: employee.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: task.ReadOnly || reviewOnly, ReviewOnly: reviewOnly, AutoApprove: autoApprove, WorkspaceMissing: missing})
 	if len(servers) > 0 {
 		run, lookupErr := p.broker.Lookup(token)
 		if lookupErr == nil {

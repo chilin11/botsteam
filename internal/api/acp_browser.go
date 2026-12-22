@@ -30,7 +30,7 @@ func (s *Server) prepareACPBrowser(ctx context.Context, task *core.Task, project
 	if appHost == "" {
 		return "", nil, nil
 	}
-	run := permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: slices.Clone(emp.ToolCapabilities), ReadOnly: task.ReadOnly}
+	run := permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: slices.Clone(emp.ToolCapabilities), ReadOnly: task.ReadOnly, AutoApprove: s.engine.AutoApproveTask(ctx, task)}
 	if !run.AllowsTool("Browser") {
 		return "", nil, nil
 	}

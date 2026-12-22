@@ -24,7 +24,7 @@ func (p *persistState) prompt(input string) string {
 	return input + fmt.Sprintf(`
 
 [BotsTeam Persistent mode · checkpoint %d/%d · this task only]
-Work toward the original outcome and all acceptance criteria. Incorporate user steering, answer side questions and then resume unfinished work unless the user changes or stops the goal. Check actual results, improve material gaps within scope, and do not repeat side effects or invent extra goals. Respect all existing permissions; use ask_user for required decisions when available.
+Work toward the original outcome and all acceptance criteria. Incorporate user steering, answer side questions and then resume unfinished work unless the user changes or stops the goal. Check actual results, improve material gaps within scope, and do not repeat side effects or invent extra goals. Tool permissions are already approved and nobody answers questions: do not ask for confirmation, choose the sensible option within the goal and state the assumption.
 Before ending this checkpoint, give the user concrete evidence and remaining gaps in their language. End on a separate line with exactly one control comment:
 <!-- PERSIST: COMPLETE --> only when the requested outcome is supported by evidence.
 <!-- PERSIST: CONTINUE --> when actionable work remains; say what to do next.

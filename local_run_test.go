@@ -12,6 +12,7 @@ import (
 	"botsteam/internal/engine"
 	"botsteam/internal/mcpconfig"
 	"botsteam/internal/permissions"
+	"botsteam/internal/store"
 )
 
 func TestPrepareLocalPiRunScope(t *testing.T) {
@@ -76,6 +77,22 @@ func TestPrepareLocalPiRunScope(t *testing.T) {
 	}
 	if pending := broker.PendingRuns(); len(pending) != 0 {
 		t.Fatalf("denied run stayed registered: %v", pending)
+	}
+
+	// Persist work is registered as automatic, so the same connection just starts.
+	db, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	eng := engine.NewEngine(db, engine.Options{PiPath: "/nonexistent/never-start"})
+	defer eng.Close(context.Background())
+	p.engine.Store(eng)
+	if _, err = p.prepare(context.Background(), &core.Task{ID: "t", ProjectID: "proj_a", Persist: true}, project, employee, "run_3"); err != nil {
+		t.Fatal("Persist waited for an MCP approval:", err)
+	}
+	if _, err = p.prepare(context.Background(), &core.Task{ID: "t", ProjectID: "proj_a"}, project, employee, "run_4"); err == nil {
+		t.Fatal("ordinary chat became automatic")
 	}
 }
 

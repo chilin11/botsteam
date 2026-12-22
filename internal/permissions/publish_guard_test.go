@@ -2,7 +2,6 @@ package permissions_test
 
 import (
 	"botsteam/internal/permissions"
-	"context"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -38,53 +37,44 @@ func TestPublishCommandMatchesShippingSpellings(t *testing.T) {
 	}
 }
 
-func TestUnattendedPublishAlwaysAsksOnceDespiteTrustedDefault(t *testing.T) {
-	b := permissions.New(time.Second, nil)
-	if err := b.LoadPolicies(filepath.Join(t.TempDir(), "permissions.json")); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.SetDefaultMode("trusted"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func TestAutoApproveRunNeverWaitsButKeepsRoleLimits(t *testing.T) {
+	var audit []permissions.Request
+	b := permissions.New(50*time.Millisecond, func(r permissions.Request) { audit = append(audit, r) })
+	ctx := t.Context()
 	root := t.TempDir()
-	attended := permissions.Run{RunID: "chat", ProjectID: "p", Root: root}
-	loop := permissions.Run{RunID: "loop", ProjectID: "p", Root: root, Unattended: true}
-	for _, run := range []permissions.Run{attended, loop} {
+	auto := permissions.Run{RunID: "loop", ProjectID: "p", Root: root, AutoApprove: true}
+	chat := permissions.Run{RunID: "chat", ProjectID: "p", Root: root}
+	readOnly := permissions.Run{RunID: "ro", ProjectID: "p", Root: root, AutoApprove: true, ReadOnly: true}
+	noShell := permissions.Run{RunID: "role", ProjectID: "p", Root: root, AutoApprove: true, ToolCapabilities: []string{"files"}}
+	for _, run := range []permissions.Run{auto, chat, readOnly, noShell} {
 		_, done := b.Register(ctx, run)
 		defer done()
 	}
-	if err := b.Ask(ctx, attended, "shell", "git push origin main", "fixture"); err != nil {
-		t.Fatal("attended trusted run must keep its grant:", err)
-	}
-	if err := b.Ask(ctx, loop, "shell", "go test ./...", "fixture"); err != nil {
-		t.Fatal("ordinary Loop command must keep its grant:", err)
-	}
-
-	result := make(chan error, 1)
-	go func() { result <- b.Ask(ctx, loop, "shell", "git -C repo push", "fixture") }()
-	var pending permissions.Request
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline) && pending.ID == ""; time.Sleep(5 * time.Millisecond) {
-		for _, request := range b.List("p") {
-			if request.RunID == "loop" && request.Status == "pending" {
-				pending = request
-			}
+	for _, x := range [][2]string{{"shell", "git push --force"}, {"shell", "sudo id"}, {"sudo", "id"}, {"shell", "kubectl apply -f x"}, {"file_write", filepath.Join(root, ".npmrc")},
+		{"computer_control", "click"}, {"plugin_execute", "x"}, {"mcp_execute", "x"}, {"network", "x"}, {"browser_control", "x"}} {
+		if status, err := b.AskStatus(ctx, auto, x[0], x[1], "why"); err != nil || status != "allowed_policy" {
+			t.Fatalf("%v: %s %v", x, status, err)
+		}
+		if last := audit[len(audit)-1]; last.Status != "allowed_policy" || !strings.HasPrefix(last.Reason, "Approved automatically") {
+			t.Fatalf("audit does not explain the grant: %+v", last)
 		}
 	}
-	if pending.ID == "" {
-		t.Fatal("Loop push was not held for approval")
-	}
-	if pending.AllowedScopes[0] != "once" || !strings.Contains(pending.Reason, "Unattended Loop") {
-		t.Fatalf("Loop push approval must be one-time and explain why: %+v", pending)
-	}
-	if err := b.ResolveScope(pending.ID, true, "project"); err == nil {
-		t.Fatal("Loop push approval accepted a project-wide grant")
-	}
-	if err := b.Resolve(pending.ID, false); err != nil {
+	if err := b.AskOnce(ctx, auto, "call", "shell", "npm run dev", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-result; !errors.Is(err, permissions.ErrDenied) {
-		t.Fatal("denied Loop push must fail:", err)
+	if err := b.AskFileOnce(ctx, auto, "env", "read", filepath.Join(root, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.PendingRuns()) != 0 {
+		t.Fatal("automatic run left an approval card")
+	}
+	for _, run := range []permissions.Run{readOnly, noShell} {
+		if err := b.Ask(ctx, run, "shell", "echo x", ""); !errors.Is(err, permissions.ErrDenied) {
+			t.Fatal("automatic approval widened the role:", run.RunID, err)
+		}
+	}
+	chat.AutoApprove = true // the caller's copy is not authority; only registration is
+	if err := b.Ask(ctx, chat, "shell", "echo x", ""); !errors.Is(err, permissions.ErrDenied) {
+		t.Fatal("ordinary chat inherited automatic approval:", err)
 	}
 }

@@ -1803,7 +1803,7 @@ public final class MainActivity extends Activity {
             String next = goal == null ? "/persistent " + draft : goal;
             if (next.length() > 50000) { showNotice(t("草稿过长，请先缩短内容。", "Shorten the draft first."), true); return; }
             composer.setText(next); composer.setSelection(composer.length()); composer.requestFocus();
-            if (goal == null) showNotice(t("持续执行仅本条生效，最多 12 轮，可能增加用量。", "Persistent applies to this message only. Up to 12 rounds; may use more tokens."), false);
+            if (goal == null) showNotice(t("持续执行仅本条生效，最多 12 轮，可能增加用量；全程自动，不请求授权。", "Persistent applies to this message only. Up to 12 rounds; may use more tokens. Runs without asking for approval."), false);
         });
         persistChip.setTextSize(20); persistChip.setContentDescription(t("持续执行", "Persistent"));
         meta.addView(persistChip, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(32)));
@@ -4209,7 +4209,7 @@ public final class MainActivity extends Activity {
             ui.gap(card, 10);
             LinearLayout actions = ui.row();
             TextView deny = ui.button(t("拒绝", "Deny"), NativeUi.Kind.SUBTLE, () -> resolvePermission(value, false, false));
-            // allowed_scopes ["once"] (e.g. a Loop publish approval) never offers a project-wide grant; older computers omit it.
+            // allowed_scopes ["once"] (e.g. a push or sudo approval) never offers a project-wide grant; older computers omit it.
             boolean projectScope = PermissionModes.projectScopeAllowed(value);
             if (!projectScope) { TextView once = ui.text(t("此项操作只能逐次批准。", "This can only be approved once at a time."), 11, ui.dim); once.setPadding(0, ui.dp(4), 0, 0); card.addView(once); ui.gap(card, 6); }
             TextView always = !projectScope ? null : ui.button(t("本项目", "Project"), NativeUi.Kind.SUBTLE, () -> confirm(t("持续授权此项目？", "Allow for this project?"), capabilityLabel + "\n" + t("后续操作将按保存的项目策略自动放行，可在输入框下方的「项目权限」中撤销。", "Future operations use the saved project policy. Revoke it under Project permissions below the composer."), () -> resolvePermission(value, true, true)));

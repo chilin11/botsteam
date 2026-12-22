@@ -105,12 +105,12 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 	fence := fmt.Sprintf("%d:%s", status.Epoch, runNonce)
 	binding := &remoteToolBinding{runID: runID, authority: target.AuthorityID, ref: ref, tools: tools, fence: fence}
 	var ownedPaths []string
-	unattended := false
+	autoApprove := false
 	if s.engine != nil {
 		ownedPaths = s.engine.TaskOwnedPaths(ctx, task)
-		unattended = s.engine.UnattendedTask(ctx, task)
+		autoApprove = s.engine.AutoApproveTask(ctx, task)
 	}
-	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly, Unattended: unattended}
+	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly, AutoApprove: autoApprove}
 	cwdDir := "ssh-agent-cwd"
 	if acp {
 		cwdDir = "ssh-acp-cwd"

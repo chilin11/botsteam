@@ -1097,7 +1097,7 @@
       persist.hidden = !currentProject || loop || (running && !next) || !!steerTarget;
       persist.disabled = input.disabled || input.readOnly || dispatchBusy || workspaceAttachBusy || historyMutationBusy();
       persist.setAttribute("aria-checked", String(on));
-      persist.title = T("持续执行 · 自动核对目标并继续，最多 12 轮，可能增加用量。仅本条消息生效。", "Persistent · Check the goal and continue for up to 12 rounds. May use more tokens. This message only.");
+      persist.title = T("持续执行 · 自动核对目标并继续，最多 12 轮，可能增加用量。全程自动，不请求授权。仅本条消息生效。", "Persistent · Check the goal and continue for up to 12 rounds. May use more tokens. Runs automatically without asking for approval. This message only.");
       persist.setAttribute("aria-label", persist.title);
       if (!persist._bound) {
         persist._bound = true;

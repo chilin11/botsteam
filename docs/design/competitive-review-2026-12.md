@@ -21,7 +21,7 @@ skydive.com 是另一款同名的云端 Agent 平台，提供后台运行、完�
 
 | 项 | 状态 | 位置 / 证据 |
 | --- | --- | --- |
-| P0-1 Loop 发布类命令逐次审批 | 已做 | `internal/permissions/publish_guard.go`、`internal/engine/unattended.go`；main.go 与 SSH `remote_run.go` 写入 `Run.Unattended`。测试 `TestUnattendedPublishAlwaysAsksOnceDespiteTrustedDefault`、`TestUnattendedTaskCoversLoopRunsAndTheirMembersOnly` |
+| P0-1 Loop 发布类命令逐次审批 | 做过，已按产品决定撤销（2026-12-22）：Loop 与 Persist 全程自动、不请求任何授权，见 `docs/design/loop-scheduling.md`。以下为当时记录 | `internal/permissions/publish_guard.go`、`internal/engine/unattended.go`；main.go 与 SSH `remote_run.go` 写入 `Run.Unattended`。测试 `TestUnattendedPublishAlwaysAsksOnceDespiteTrustedDefault`、`TestUnattendedTaskCoversLoopRunsAndTheirMembersOnly` |
 | P0-2 系统提示补回 `<model>` | 已做 | 用 Pi 1.10 实测：`--system-prompt` 加上扩展返回的 systemPrompt 会整体替换，自带的 `<model>` 段丢失。`resources/extensions/control.ts` 按 Pi 原格式补回，模型切换时才变化 |
 | P1-3 用户输入优先 | 已做（部分） | 只在“长期授权”下生效（项目策略或本 Run 授权，而非对这一步的逐次批准）：1 秒内有真实 HID 输入、且晚于本 helper 上次投递时拒绝并丢弃观察帧。`helper.m userActive`、`ActOptions.YieldToUser`；`native/tests/events.m` 与 `user_guard_test.go` 覆盖。**可见光标叠加层和全局双 Esc 急停未做**：前者需要在 helper 里显示 GUI 窗口，可能影响焦点校验；后者全局注册 Esc 会吞掉其他应用的按键。两者都须先在 VM 中验收 |
 | P1-4 全局唤起 | 已做 | 只提供预设快捷键（默认 ⌃⌥Space，可关闭，不使用会占用输入法的 Control+Space），唤起窗口并定位到当前会话输入框，BotsTeam 在最前时再按一次隐藏。`desktop/quick-entry.cjs`、`web/quick-entry.js`，设置位于“外观”。系统级注册只做了单元测试，未在真机上按键验证 |

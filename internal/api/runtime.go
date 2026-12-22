@@ -502,6 +502,12 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			}
 			result, err = s.services.Plugins.Call(ctx, run, req.CallID, args.PluginID, args.Tool, args.Input)
 		} else {
+			if req.Name == "loop_create" {
+				if err = s.authorizeLoopCreate(ctx, run, req.Args); err != nil {
+					writeError(w, 403, err.Error())
+					return
+				}
+			}
 			result, err = s.engine.RuntimeTool(engine.WithRuntimeRun(ctx, run.RunID), run.TaskID, req.Name, req.Args)
 		}
 		if err != nil {
@@ -516,6 +522,18 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	default:
 		writeError(w, 404, "unknown runtime endpoint")
 	}
+}
+
+// authorizeLoopCreate keeps an ordinary chat's permissions meaningful: a Loop runs
+// every tool without asking, so a Bot may only schedule one where it already has
+// the terminal grant or the user agrees. Plans made in the Loop panel skip this.
+func (s *Server) authorizeLoopCreate(ctx context.Context, run permissions.Run, args json.RawMessage) error {
+	capability := "shell"
+	if !run.AllowsPermission(capability) {
+		capability = "network" // a role without a terminal can still ask to schedule
+	}
+	return s.services.Permissions.Ask(ctx, run, capability, "Create Loop: "+permissions.SafeText(string(args), 2000),
+		"Schedules an automatic plan. Its runs use every tool, including terminal, sudo and publishing, without asking you again.")
 }
 
 // missingWorkspaceMessage is returned to the model for every workspace tool in a

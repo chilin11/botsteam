@@ -103,7 +103,7 @@
     text(zh, en) { return this.o.language() === "en" ? en : zh; }
     workerReady(id) { return this.o.employees().some(emp => emp.id === id && window.BotsTeamTargets.available(emp)); }
     targetReady(job) { return this.workerReady(job.employee_id) && (!job.workflow_id || this.picker.usable(job.workflow)); }
-    runtime() { return this.text("App 必须保持运行；睡眠或退出时不执行。忙时不重叠、不补跑。失败或遇阻仍会暂停。沿用项目权限；结果由模型报告，并非独立验证。", "The App must stay running; nothing runs while asleep or closed. Busy runs never overlap or catch up. Failure or a blocker still pauses the plan. Project permissions apply; results are model-reported, not independently verified."); }
+    runtime() { return this.text("App 必须保持运行；睡眠或退出时不执行。忙时不重叠、不补跑。失败或遇阻仍会暂停。自动运行，所有操作（含终端、推送、部署）都不再请求授权；结果由模型报告，并非独立验证。", "The App must stay running; nothing runs while asleep or closed. Busy runs never overlap or catch up. Failure or a blocker still pauses the plan. Runs automatically: no action (terminal, push, deploy) asks for approval. Results are model-reported, not independently verified."); }
     uncertain() { return this.text("创建结果不确定，可能已保存。请刷新列表核对；确认前不能重复创建，系统不会自动重发。", "Creation is uncertain and may have succeeded. Refresh the list to verify; creation stays locked until confirmed. Nothing is automatically resent."); }
     persistPending() { try { sessionStorage.setItem(pendingKey, JSON.stringify([...this.pending])); } catch { /* keep the in-memory lock */ } }
     invalidateRead() { this.sequence++; clearTimeout(this.timer); this.timer = null; this.loading = false; }

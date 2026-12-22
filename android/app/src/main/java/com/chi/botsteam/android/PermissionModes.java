@@ -55,7 +55,7 @@ final class PermissionModes {
     }
     /**
      * Whether an approval may be granted for the whole project. The computer lists the scopes it
-     * accepts in {@code allowed_scopes} (a Loop publish approval is {@code ["once"]}); an older
+     * accepts in {@code allowed_scopes} (a push or sudo approval is {@code ["once"]}); an older
      * computer omits the field and keeps the original three choices.
      */
     static boolean projectScopeAllowed(org.json.JSONObject request) {
