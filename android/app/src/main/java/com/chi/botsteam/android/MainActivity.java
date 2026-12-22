@@ -183,24 +183,33 @@ public final class MainActivity extends Activity {
     private static final int SAVE_TEXT = 51, PICK_ATTACHMENTS = 52, SAVE_DOWNLOAD = 53;
     /** GET /api/models of this session; null = not read yet. */
     private JSONArray models;
-    private boolean modelsLoading, modelBusy, continueBusy, compactBusy, downloadBusy, historyOpening, notificationsLoading, searchLoading, searchProjectOnly;
+    private boolean modelsLoading, modelBusy, continueBusy, compactBusy, downloadBusy, historyOpening, notificationsLoading;
     private Dialog modelSheet, contextSheetDialog;
-    private LinearLayout modelBody, contextBody, attachmentStrip, searchList, notificationNav;
-    private String modelQuery = "", contextScope = "", contextSignature = "", locateTask = "", locateScope = "", locateSource = "", searchQuery = "";
+    private LinearLayout modelBody, contextBody, attachmentStrip, notificationNav;
+    private String modelQuery = "", contextScope = "", contextSignature = "", locateTask = "", locateScope = "", locateSource = "";
     /** Unsent attachments per draft scope; page memory only, like desktop. */
     private final Map<String, List<Draft>> attachmentDrafts = new HashMap<>();
     private PickScope pendingPick;
     private String[] pendingDownload;
-    private TextView contextChip, searchStatus, searchMore, notificationBadge;
+    private TextView contextChip, notificationBadge;
     private Ring contextRing;
     private View recoveryView;
     private final Map<String, JSONObject> contextStats = new HashMap<>();
     private final Map<String, Long> contextEstimates = new HashMap<>();
     private final Map<String, Integer> contextVersions = new HashMap<>();
-    private int contextRequest, searchGeneration;
-    private long searchBefore;
-    private final List<JSONObject> searchHits = new ArrayList<>();
-    private final Runnable searchDebounce = () -> runSearch(false);
+    private int contextRequest;
+    private final HistorySearch historySearch = new HistorySearch(this, main, new HistorySearch.Host() {
+        @Override public NativeUi ui() { return ui; }
+        @Override public ApiClient api() { return api; }
+        @Override public JSONObject project() { return project; }
+        @Override public boolean showing() { return panel.equals("search"); }
+        @Override public LinearLayout frame(String title, String subtitle) { return panelFrame(title, subtitle, MainActivity.this::closePanel); }
+        @Override public void request(Callable<JSONObject> request, Consumer<JSONObject> done, Consumer<Exception> failed) { call(request, done, failed); }
+        @Override public String serverError(Exception error) { return MainActivity.serverError(error); }
+        @Override public String displayName(String employee, String stored) { return MainActivity.this.displayName(employee, stored); }
+        @Override public void hideKeyboard() { MainActivity.this.hideKeyboard(); }
+        @Override public void open(String task, String project, String conversation, String source) { openHistory(task, project, conversation, source); }
+    });
     /** This server's committed inbox (results, unread, cursor, L1 snapshot); null until read. */
     private NotificationModel.State notificationState;
     /** "", syncing, ok, offline, auth, unavailable, legacy. */
@@ -369,9 +378,9 @@ public final class MainActivity extends Activity {
         // The inbox is shown again only after this (or another) server authenticates and identifies itself.
         main.removeCallbacks(notificationPoll); main.removeCallbacks(presenceBeat); notificationState = null; notificationSync = ""; notificationSignature = "";
         notificationLegacy = presenceBusy = presenceAgain = false; presenceSent = ""; notificationFailures = 0; notificationShown = NotificationModel.SHOWN;
-        skillKey = ""; skillList = null; queueNextScope = ""; attachmentDrafts.clear(); pendingPick = null; pendingDownload = null; models = null; searchHits.clear(); searchQuery = ""; locateTask = ""; planCards.clear();
+        skillKey = ""; skillList = null; queueNextScope = ""; attachmentDrafts.clear(); pendingPick = null; pendingDownload = null; models = null; historySearch.reset(); locateTask = ""; planCards.clear();
         // Old session callbacks are discarded: they can no longer release their in-flight guards.
-        continueBusy = compactBusy = modelBusy = modelsLoading = downloadBusy = skillsLoading = historyOpening = notificationsLoading = searchLoading = refreshQueued = false;
+        continueBusy = compactBusy = modelBusy = modelsLoading = downloadBusy = skillsLoading = historyOpening = notificationsLoading = refreshQueued = false;
         if (modelSheet != null) modelSheet.dismiss(); if (contextSheetDialog != null) contextSheetDialog.dismiss();
         if (availabilitySheet != null) availabilitySheet.dismiss();
         autoRestorePending = reconnect; restoreReady = false; formGeneration++;
@@ -1608,7 +1617,7 @@ public final class MainActivity extends Activity {
             chat.catchup = new ChatCatchup(scopeKey(), chat.cursor);
             if (catchupStrip != null) catchupStrip.bind(null);
         }
-        saveDraft(); foreground = false; presenceBackground(); invalidateActions(); unwatchNetwork(); if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } main.removeCallbacks(poll); main.removeCallbacks(listSync); main.removeCallbacks(notificationPoll); main.removeCallbacks(searchDebounce); main.removeCallbacks(loopPoll); stopStream(); pauseSsh(); closeFolderPicker();
+        saveDraft(); foreground = false; presenceBackground(); invalidateActions(); unwatchNetwork(); if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } main.removeCallbacks(poll); main.removeCallbacks(listSync); main.removeCallbacks(notificationPoll); historySearch.pause(); main.removeCallbacks(loopPoll); stopStream(); pauseSsh(); closeFolderPicker();
         main.removeCallbacks(renderQueued); renderScheduled = false; super.onPause();
     }
     /**
@@ -4888,7 +4897,7 @@ public final class MainActivity extends Activity {
         else if (panel.equals("settings-appearance") || panel.equals("settings-chat")) phoneSettingsPanel();
         else if (panel.equals("settings-notifications")) notificationSettingsPanel();
         else if (panel.equals("files")) filesPanel();
-        else if (panel.equals("search")) searchPanel();
+        else if (panel.equals("search")) historySearch.show();
         else if (panel.equals("notifications")) notificationsPanel();
         else if (panel.equals("loops")) loopsPanel();
         else if (panel.equals("workflows")) workflowsPanel();
@@ -5883,92 +5892,6 @@ public final class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- Chat history search
 
-    private void searchPanel() {
-        LinearLayout frame = panelFrame(getString(R.string.nav_search), t("含已归档 · 不含工具日志", "Archived included · no tool logs"), this::closePanel);
-        LinearLayout box = ui.row(); box.setBackground(ui.pillBackground(22)); ui.floating(box, 2); box.setPadding(ui.dp(14), 0, ui.dp(8), 0);
-        box.addView(ui.glyph("search", ui.dim, 17));
-        EditText input = ui.field(t("搜索消息与最终回复", "Search messages and final replies"), 200); input.setTextSize(15); input.setBackground(null); input.setPadding(ui.dp(10), 0, 0, 0);
-        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI); input.setText(searchQuery);
-        box.addView(input, new LinearLayout.LayoutParams(0, ui.dp(44), 1));
-        LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, ui.dp(44)); boxParams.setMargins(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(4)); frame.addView(box, boxParams);
-        if (project != null && !s(project, "id").startsWith("direct_")) {
-            CheckBox scoped = new CheckBox(this); scoped.setText(getString(R.string.search_project_only, s(project, "name"))); scoped.setTextColor(ui.muted); scoped.setTextSize(13);
-            scoped.setChecked(searchProjectOnly); scoped.setPadding(ui.dp(6), 0, 0, 0);
-            scoped.setOnCheckedChangeListener((button, checked) -> { searchProjectOnly = checked; runSearch(false); });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, ui.dp(40)); params.setMargins(ui.dp(16), 0, ui.dp(16), 0); frame.addView(scoped, params);
-        } else searchProjectOnly = false;
-        searchStatus = ui.text("", 12.5f, ui.dim); searchStatus.setPadding(ui.dp(22), ui.dp(4), ui.dp(22), ui.dp(6)); searchStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        frame.addView(searchStatus);
-        ScrollView scroll = new ScrollView(this); LinearLayout holder = ui.column(0); holder.setPadding(ui.dp(12), 0, ui.dp(12), ui.dp(24));
-        searchList = ui.column(0); holder.addView(searchList, new LinearLayout.LayoutParams(-1, -2));
-        searchMore = ui.button(t("继续搜索较早记录", "Search older history"), NativeUi.Kind.SUBTLE, () -> runSearch(searchBefore > 0 && !searchHits.isEmpty()));
-        searchMore.setVisibility(View.GONE); LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(-1, -2); moreParams.setMargins(ui.dp(4), ui.dp(10), ui.dp(4), 0);
-        holder.addView(searchMore, moreParams);
-        scroll.addView(holder); frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        for (JSONObject hit : searchHits) searchList.addView(searchRow(hit));
-        input.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                if (text.toString().equals(searchQuery)) return;
-                searchQuery = text.toString(); main.removeCallbacks(searchDebounce); searchGeneration++; searchHits.clear(); searchBefore = 0; searchLoading = false;
-                if (searchList != null) searchList.removeAllViews(); searchMore.setVisibility(View.GONE); searchStatus.setText("");
-                if (!searchQuery.trim().isEmpty()) main.postDelayed(searchDebounce, 350);
-            }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        input.setOnEditorActionListener((view, action, event) -> { main.removeCallbacks(searchDebounce); runSearch(false); hideKeyboard(); return true; });
-        if (searchHits.isEmpty() && !searchQuery.trim().isEmpty()) runSearch(false);
-        else if (searchHits.isEmpty()) { input.requestFocus(); main.postDelayed(() -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input, 0), 200); }
-        else searchStatus.setText(t("找到 " + searchHits.size() + " 条", searchHits.size() + (searchHits.size() == 1 ? " result" : " results")));
-        if (!searchHits.isEmpty()) searchMore.setVisibility(searchBefore > 0 && searchHits.size() < 200 ? View.VISIBLE : View.GONE);
-    }
-    private void runSearch(boolean append) {
-        String query = searchQuery.trim();
-        if (api == null || query.isEmpty() || !panel.equals("search") || searchStatus == null) return;
-        if (query.codePointCount(0, query.length()) > 200) { searchStatus.setText(t("关键词最多 200 个字符", "Use at most 200 characters")); return; }
-        if (append && searchLoading) return;
-        if (!append) { searchGeneration++; searchHits.clear(); searchBefore = 0; if (searchList != null) searchList.removeAllViews(); }
-        int generation = searchGeneration; long before = append ? searchBefore : 0;
-        String scope = searchProjectOnly && project != null && !s(project, "id").startsWith("direct_") ? s(project, "id") : "";
-        ApiClient client = api; searchLoading = true; searchStatus.setText(t("正在搜索…", "Searching…")); searchMore.setEnabled(false);
-        call(() -> client.getObject("/api/history/search?q=" + q(query) + "&before=" + before + (scope.isEmpty() ? "" : "&project_id=" + q(scope))), page -> {
-            if (generation != searchGeneration || !panel.equals("search")) return;
-            searchLoading = false; searchMore.setEnabled(true);
-            JSONArray hits = page.optJSONArray("hits"); long next = page.has("next_before") ? page.optLong("next_before", -1) : -1;
-            if (hits == null || next < 0 || (before > 0 && next >= before)) { searchStatus.setText(t("搜索结果格式无效", "Invalid search result")); return; }
-            Set<String> known = new HashSet<>(); for (JSONObject hit : searchHits) known.add(s(hit, "task_id"));
-            for (int i = 0; i < hits.length(); i++) { JSONObject hit = hits.optJSONObject(i); if (hit == null || s(hit, "task_id").isEmpty() || !known.add(s(hit, "task_id"))) continue; searchHits.add(hit); searchList.addView(searchRow(hit)); }
-            searchBefore = next;
-            searchMore.setText(t("继续搜索较早记录", "Search older history")); searchMore.setVisibility(next > 0 && searchHits.size() < 200 ? View.VISIBLE : View.GONE);
-            int count = searchHits.size();
-            searchStatus.setText(count >= 200 ? t("已显示 200 条，请缩小关键词或项目范围。", "200 results shown; narrow your query or project scope.")
-                    : count > 0 ? t("找到 " + count + " 条" + (next > 0 ? "，还有较早记录可查" : ""), count + (count == 1 ? " result" : " results") + (next > 0 ? "; older history remains" : ""))
-                    : next > 0 ? t("本批未命中，可继续搜索较早记录。", "No match in this batch. Continue into older history.") : t("没有匹配的记录。", "No matching history."));
-        }, error -> {
-            if (generation != searchGeneration || !panel.equals("search")) return;
-            searchLoading = false; searchMore.setEnabled(true); String reason = serverError(error);
-            searchStatus.setText(getString(R.string.search_error, reason == null ? t("连接中断", "connection lost") : reason));
-            searchMore.setText(t("重试搜索", "Retry search")); searchMore.setVisibility(View.VISIBLE);
-        });
-    }
-    private View searchRow(JSONObject hit) {
-        LinearLayout row = ui.column(0); row.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-        String source = s(hit, "source"); String sourceLabel = source.equals("user") ? t("用户消息", "User message") : source.equals("steer") ? t("补充指令", "Follow-up")
-                : source.equals("reply") ? t("最终回复", "Final reply") : source.equals("summary") ? t("历史摘要 · 非完整回复", "Legacy summary · not full reply") : "";
-        String employee = displayName(s(hit, "employee_id"), s(hit, "employee_name"));
-        String title = !s(hit, "conversation_title").isEmpty() ? s(hit, "conversation_title") : !s(hit, "title").isEmpty() ? s(hit, "title") : employee;
-        TextView heading = ui.single(title, 15, ui.ink); heading.setTypeface(NativeUi.medium()); row.addView(heading);
-        StringBuilder meta = new StringBuilder();
-        for (String part : new String[]{s(hit, "project_id").startsWith("direct_") ? t("单聊", "Direct chat") : s(hit, "project_name"), employee, sourceLabel,
-                s(hit, "loop_id").isEmpty() ? "" : "Loop", hit.optBoolean("archived") ? t("已归档 · 恢复并打开", "Archived · restore and open") : ""})
-            if (!part.isEmpty()) meta.append(meta.length() == 0 ? "" : " · ").append(part);
-        TextView detail = ui.single(meta.toString(), 12, ui.dim); detail.setPadding(0, ui.dp(3), 0, ui.dp(4)); row.addView(detail);
-        TextView snippet = ui.text(s(hit, "snippet"), 13.5f, ui.muted); snippet.setMaxLines(4); snippet.setEllipsize(TextUtils.TruncateAt.END); row.addView(snippet);
-        row.setContentDescription(title + " · " + meta + " · " + s(hit, "snippet"));
-        ui.press(row, 0, 16); row.setOnClickListener(view -> { NativeHaptics.tick(view); openHistory(s(hit, "task_id"), s(hit, "project_id"), s(hit, "conversation_id"), source); });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = ui.dp(2); row.setLayoutParams(params);
-        return row;
-    }
     /**
      * Opens the chat that owns a task (search hit or notification) and scrolls to it. Ownership is
      * re-read first; an archived conversation is restored only after explicit confirmation.
@@ -6625,7 +6548,7 @@ public final class MainActivity extends Activity {
     }
     private void openSearch(String query) {
         String wanted = query == null ? "" : query.trim();
-        if (!wanted.isEmpty() && !wanted.equals(searchQuery)) { searchQuery = wanted; searchHits.clear(); searchBefore = 0; }
+        historySearch.prefill(wanted);
         showPanel("search");
     }
 
