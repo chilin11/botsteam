@@ -16,6 +16,8 @@ BotsTeam provides two explicit modes, rather than conflating periodic checks wit
 
 Both modes accept an optional end time (`ends_at`): no iteration starts at or after it (a late fire after busy/sleep is judged by its actual start time); an iteration already running finishes normally, then the plan becomes `completed`. Creation rejects an end time not after the first run; an expired plan cannot be resumed.
 
+Both modes also accept an optional usage limit (`max_tokens`; the panel asks in millions). After each settled iteration the tokens of its whole turn, every member included and with the same total the turn's usage panel shows, are added to `tokens_used`. Once that reaches the limit the plan pauses before the next iteration and gives the usual "Loop needs attention" notification. The running iteration is never cut off, so the total can end above the limit by up to one iteration. Resuming allows the same amount again. Usage a provider does not report cannot be counted, and plans without a limit do not track it.
+
 There is no hard-coded 3/100-round cap or hidden schedule expiry. Count is a positive integer selected by the user; interval mode has no count cap. A stopped/cancelled iteration consumes its admitted count. Increasing an exhausted plan's budget means creating a new plan, not silently rewriting a frozen one.
 
 The default is simple repetition, not goal-seeking: choose a saved workflow and a count/interval, or give a single Bot one per-run task. Workflow plans need no extra goal text; the server derives their iteration instruction from the frozen workflow name and steps. Optional workflow context can still be supplied. No completion criteria are required. The count-mode advanced option “stop early when a condition is met” sends nonempty `criteria`; otherwise `criteria` is empty. The new UI never sends a hidden condition for interval mode. Existing plans keep their saved criteria and behavior.
@@ -24,7 +26,7 @@ The backend must be running and the machine awake. On macOS BotsTeam prevents id
 
 ## Ownership and persistence
 
-- `loop_jobs` stores immutable per-run instruction (`goal`), optional completion criteria, target Bot or frozen workflow/workspace and mutable scheduling state with revision CAS; no schema migration is needed for empty criteria.
+- `loop_jobs` stores immutable per-run instruction (`goal`), optional completion criteria, target Bot or frozen workflow/workspace and mutable scheduling state with revision CAS; no schema migration is needed for empty criteria. `max_tokens` is part of the frozen configuration; `tokens_used` is a column added to existing databases on start.
 - Creating a plan atomically creates a **new, dedicated project conversation**. It never reuses an ordinary empty chat. Repetitions keep their own session history, but never enter a Bot's independent direct-chat namespace.
 - Every fire creates a new root task in that conversation. `loop_job_runs` links task, plan and iteration, with uniqueness on task and plan/iteration. Task creation, audit, pointer, count and revision update commit in one transaction.
 - An iteration uses the existing Pi execution, workspace lanes, usage accounting, handoffs and cancellation paths. Loop and Persist work, and every member under it (local or SSH), never waits for confirmation: `Engine.AutoApproveTask` marks the Run and the permission broker grants each request at once (shell, sudo, credential files, publishing, desktop control), still recording it in the audit. `ask_user` returns an automatic "decide yourself" reply. Role tool groups, read-only/review runs, protected paths and file conflicts are enforced as before; a sudo or SSH password that was never saved still has to be typed. Because of this, a Bot calling `loop_create` from an ordinary chat needs that chat's terminal grant or one approval (`authorizeLoopCreate`); plans created in the Loop panel do not. Waiting for a timer holds no Pi process, run slot or workspace lane.
@@ -34,7 +36,7 @@ The backend must be running and the machine awake. On macOS BotsTeam prevents id
 
 ## Bot-created plans
 
-A conversation's main Bot (root task in a project with a workspace; Leader or single Bot, local or SSH) gets `loop_list`, `loop_create` and `loop_stop` runtime tools, registered only when Go sets `BOTSTEAM_LOOP_TOOLS=1` and rechecked in Go on every call. Delegated members and Loop iterations never get them, so a plan cannot replicate itself. `loop_create` uses the same `CreateLoopJob` path as the panel: a single Bot (default: the caller) with a per-run task, or a saved workflow (name/ID) that runs in full each time; `every_minutes` or `runs`; optional `ends_at` (local time without offset, or RFC 3339) and `stop_when` (count only). The request ID is derived from task + arguments, so a replayed call returns the same plan. The plan records `created_by_task_id` (the panel shows "Created by a Bot"); the HTTP API cannot set it. `loop_stop` pauses and stops a plan of the same project; only the user resumes. The tool description restricts creation to explicit user requests; this is model guidance, not an approval gate.
+A conversation's main Bot (root task in a project with a workspace; Leader or single Bot, local or SSH) gets `loop_list`, `loop_create` and `loop_stop` runtime tools, registered only when Go sets `BOTSTEAM_LOOP_TOOLS=1` and rechecked in Go on every call. Delegated members and Loop iterations never get them, so a plan cannot replicate itself. `loop_create` uses the same `CreateLoopJob` path as the panel: a single Bot (default: the caller) with a per-run task, or a saved workflow (name/ID) that runs in full each time; `every_minutes` or `runs`; optional `ends_at` (local time without offset, or RFC 3339), `max_tokens` and `stop_when` (count only). The request ID is derived from task + arguments, so a replayed call returns the same plan. The plan records `created_by_task_id` (the panel shows "Created by a Bot"); the HTTP API cannot set it. `loop_stop` pauses and stops a plan of the same project; only the user resumes. The tool description restricts creation to explicit user requests; this is model guidance, not an approval gate.
 
 ## Outcome and control
 
@@ -58,7 +60,7 @@ Active plans protect their conversation/project from deletion or archiving even 
 ## API and verification
 
 - `GET /api/loops[?project_id=...]`
-- `POST /api/loops`: `{request_id, project_id, goal, criteria, assigned_employee_id|workflow_id, mode, max_runs|interval_seconds, ends_at?}`
+- `POST /api/loops`: `{request_id, project_id, goal, criteria, assigned_employee_id|workflow_id, mode, max_runs|interval_seconds, ends_at?, max_tokens?}`
 - `POST /api/loops/{id}`: `{revision, active}` for stop/resume.
 
 For `/api/loops`, `goal` is required for a single Bot but optional with `workflow_id`; `criteria` is optional. Empty criteria never imply a model-chosen stopping condition. Omitted workflow instructions are normalized against the frozen snapshot, including request-ID reconciliation after a template rename. The older single-task `POST /api/tasks` Loop contract is unchanged.
@@ -66,7 +68,7 @@ For `/api/loops`, `goal` is required for a single Bot but optional with `workflo
 Focused checks:
 
 ```sh
-go test -race -count=1 ./internal/store ./internal/engine -run 'LoopJob|LoopSchedule|ScheduledIteration|LoopTools|LoopEndTime'
+go test -race -count=1 ./internal/store ./internal/engine -run 'LoopJob|LoopSchedule|ScheduledIteration|LoopTools|LoopEndTime|LoopUsage|LoopJobsGain'
 go test -race -count=1 ./internal/api -run TestBundledScheduled
 node --test scripts/loops-regression.test.cjs
 ```

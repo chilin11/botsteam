@@ -40,7 +40,7 @@ function fixture(saved = new Map(), language = 'en') {
   const storage = {getItem:k=>saved.get(k)||null, setItem:(k,v)=>saved.set(k,v), removeItem:k=>saved.delete(k)};
   const context = {window:{}, document, console, TextEncoder, crypto:{randomUUID:()=>`request-${++uuid}`}, sessionStorage:storage, localStorage:storage, setTimeout(fn,delay){const t={fn,delay};timers.add(t);return t;}, clearTimeout:t=>timers.delete(t)};
   vm.createContext(context);
-  for(const file of ['dom.js','employee-targets.js','workflows.js','loops.js','conversations.js','file-editor.js']) vm.runInContext(source(file),context);
+  for(const file of ['dom.js','turn-usage.js','employee-targets.js','workflows.js','loops.js','conversations.js','file-editor.js']) vm.runInContext(source(file),context);
   const api = async (url, options) => { calls.push({url, options}); return handler(url,options); };
   const employees = [{id:'bot',name:'Demo Bot',role:'frontend',enabled:true},{id:'leader',name:'Leader',role:'leader',enabled:true}];
   const c = new context.window.BotsTeamConversations({api, project:()=>project, language:()=>language, icon(){}, notice:m=>notices.push(m), onSelect:id=>selections.push(id), rerender(){}});
@@ -263,6 +263,19 @@ test('optional end time is sent as an instant after the first run; cards show it
   assert.match(node.textContent,/until the end time/);assert.match(node.textContent,/End time/);assert.match(node.textContent,/A Bot, from a chat/);
   f.m.renderJob(node,job({status:'completed',ends_at:new Date(Date.now()-1000).toISOString()}));assert.match(node.textContent,/End time reached/);
   assert.equal(f.context.window.BotsTeamLoops.resumable(job({status:'paused',mode:'interval',ends_at:new Date(Date.now()-1000).toISOString()})),false);
+});
+
+test('optional usage limit is sent in tokens and shown with what was used', async()=>{
+  const f=fixture();f.prepare();await tick();f.m.syncForm();const field=f.$('loop-task-usage');
+  assert.equal('max_tokens' in f.m.body(),false,'no limit by default');
+  for(const [value,want] of [['2.5',2500000],['0.01',10000],['0.29',290000]]) {field.value=value;assert.equal(f.m.body().max_tokens,want);}
+  for(const bad of ['0','-1','abc','1e30']) {field.value=bad;assert.throws(()=>f.m.body(),/above 0/);}
+  field.value='';field.validity={badInput:true};assert.throws(()=>f.m.body(),/above 0/);
+  const node=new f.Element('article'), paused=job({status:'paused',max_tokens:2500000,tokens_used:2610000,last_error:'Usage limit reached. Resuming allows the same amount again.'});
+  f.m.renderJob(node,paused);assert.match(node.textContent,/2\.61M of 2\.5M tokens used/);assert.match(node.textContent,/Resuming allows the same amount again/);
+  f.setLanguage('zh');f.m.renderJob(node,paused);assert.match(node.textContent,/已用 2\.61M \/ 2\.5M Token/);assert.match(node.textContent,/恢复后可再用同样的额度/);
+  assert.equal(f.context.window.BotsTeamLoops.resumable(paused),true);
+  f.m.renderJob(node,job());assert.doesNotMatch(node.textContent,/Token|用量/);
 });
 
 test('sidebar lists only current plans of the selected project and opens their conversation; ended plans fold away in the panel',async()=>{

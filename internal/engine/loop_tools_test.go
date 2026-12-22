@@ -32,14 +32,14 @@ func TestLoopToolsMainBotCreatesSingleBotAndWorkflowLoops(t *testing.T) {
 		t.Fatal(err)
 	}
 	end := time.Now().Add(3 * time.Hour).Local().Format("2006-01-02T15:04")
-	args := json.RawMessage(`{"title":"Net watch","task":"Run ~/netwatch-mac/hourly_check.sh 60 and report stalls","every_minutes":60,"ends_at":"` + end + `"}`)
+	args := json.RawMessage(`{"title":"Net watch","task":"Run ~/netwatch-mac/hourly_check.sh 60 and report stalls","every_minutes":60,"max_tokens":2000000,"ends_at":"` + end + `"}`)
 	out, err := e.RuntimeTool(ctx, chat.ID, "loop_create", args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	view := out.(map[string]any)["loop"].(loopToolView)
 	job, _ := s.GetLoopJob(ctx, view.ID)
-	if job == nil || job.Mode != "interval" || job.IntervalSeconds != 3600 || job.EmployeeID != "bot_frontend" || job.CreatedByTaskID != chat.ID || job.EndsAt == nil || job.ConversationID == chat.ConversationID {
+	if job == nil || job.Mode != "interval" || job.IntervalSeconds != 3600 || job.EmployeeID != "bot_frontend" || job.CreatedByTaskID != chat.ID || job.EndsAt == nil || job.MaxTokens != 2_000_000 || view.MaxTokens != job.MaxTokens || job.ConversationID == chat.ConversationID {
 		t.Fatalf("Bot-created schedule: %+v", job)
 	}
 	// A replayed identical call returns the same plan instead of a duplicate.

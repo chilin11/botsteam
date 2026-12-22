@@ -30,6 +30,12 @@ public class LoopViewsTest {
         assertEquals("Unknown Leader message", LoopViews.pauseReason("Unknown Leader message", true));
     }
 
+    @Test public void usageLimitReadsLikeDesktop() {
+        assertEquals("2.61M of 2.5M tokens used", LoopViews.usage(2_610_000, 2_500_000, false));
+        assertEquals("已用 0 / 10K Token", LoopViews.usage(0, 10_000, true));
+        assertTrue(LoopViews.pauseReason("Usage limit reached. Resuming allows the same amount again.", true).contains("用量上限"));
+    }
+
     @Test public void statusAndScheduleLabels() {
         assertEquals("正在执行", LoopViews.status("active", true, "", NOW, true));
         assertEquals("Waiting", LoopViews.status("active", false, "", NOW, false));

@@ -6,12 +6,14 @@
   const { node: el } = window.BotsTeamDom;
   const pendingKey = "botsteam_pending_loops";
   const ended = job => !!job.ends_at && Date.parse(job.ends_at) <= Date.now();
+  const tokens = n => window.BotsTeamTurnUsage.prototype.number(n || 0);
   const resumable = job => job.status === "paused" && !job.current_task_id && (job.mode === "interval" || job.runs < job.max_runs) && !ended(job);
   const validJob = (job, scope, id) => job?.id === id && job.project_id === scope && !!job.conversation_id && Number.isInteger(job.revision) && ["active", "paused", "completed", "exhausted"].includes(job.status);
   // The server stores diagnostic text. Translate only exact built-in reasons,
   // including the two historical spellings; never rewrite arbitrary output.
   const pauseReasons = new Map([
     ["Stopped by user.", "用户已停止计划。"],
+    ["Usage limit reached. Resuming allows the same amount again.", "已达到用量上限。恢复后可再用同样的额度。"],
     ["Project workspace or coordinator changed; create a new Loop for the new target.", "项目工作区或协调员已更换，请为新目标创建 Loop 计划。"],
     ["Saved workflow has unavailable members; create a corrected Loop.", "工作流中有成员不可用，请修正后创建新的 Loop 计划。"],
     ["Workspace unavailable; inspect the project before resuming.", "工作区不可用，请检查项目后再恢复。"],
@@ -233,6 +235,7 @@
         [this.text("执行者", "Runs with"), job.workflow_id ? `${this.text("工作流", "Workflow")} · ${job.workflow?.name || job.workflow_id}` : worker ? this.o.name(worker) : job.employee_id],
         [this.text("下一次（本地时间）", "Next run (local time)"), time],
         ...(end ? [[this.text("结束时间", "End time"), end]] : []),
+        ...(job.max_tokens ? [[this.text("用量上限", "Usage limit"), this.text(`已用 ${tokens(job.tokens_used)} / ${tokens(job.max_tokens)} Token`, `${tokens(job.tokens_used)} of ${tokens(job.max_tokens)} tokens used`)]] : []),
         ...(job.created_by_task_id ? [[this.text("创建方式", "Created by"), this.text("Bot 在对话中创建", "A Bot, from a chat")]] : [])
       ]) { const group = el("div", ""); group.append(el("dt", "", label), el("dd", "", value)); info.appendChild(group); }
       const detail = el("details", "loop-job-details");
@@ -257,7 +260,7 @@
       this.o.hide("loops-modal"); this.formOpen = true;
       $("loop-task-goal").value = ""; $("loop-task-workflow-goal").value = ""; $("loop-task-criteria").value = "";
       $("loop-task-stop-early").checked = false; $("loop-task-advanced").open = false;
-      $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-ends").value = ""; $("loop-task-schedule").value = "count";
+      $("loop-task-rounds").value = "3"; $("loop-task-minutes").value = "5"; $("loop-task-ends").value = ""; $("loop-task-usage").value = ""; $("loop-task-schedule").value = "count";
       $("loop-task-error").textContent = "";
       this.refreshTargets(""); this.picker.open(); this.localize(); this.o.show("loop-task-modal");
     }
@@ -287,6 +290,8 @@
       $("loop-task-goal-label").textContent = this.text("每轮执行什么", "Task for each run");
       $("loop-task-rounds-label").textContent = this.text("运行次数", "Runs");
       $("loop-task-ends-label").textContent = this.text("结束时间（可选，本地时间）", "End time (optional, local time)");
+      $("loop-task-usage-label").textContent = this.text("用量上限（可选，百万 Token）", "Usage limit (optional, million tokens)");
+      $("loop-task-usage-hint").textContent = this.text("留空则不限。每轮结束后累计（含缓存，与用量显示一致）；达到后跑完当前这一轮，然后暂停并通知你。", "Leave empty for no limit. Counted after each run (cache included, same as the usage display). Once reached, the current run finishes, then the plan pauses and notifies you.");
       $("loop-task-advanced-label").textContent = this.text("高级设置（可选）", "Advanced settings (optional)");
       $("loop-task-workflow-goal-label").textContent = this.text("补充说明（可选）", "Additional instructions (optional)");
       $("loop-task-stop-early-label").textContent = this.text("满足条件后提前结束", "Stop early when a condition is met");
@@ -312,6 +317,9 @@
       const endsRaw = $("loop-task-ends").value, ends = endsRaw ? new Date(endsRaw) : null; // datetime-local = local time
       if (ends && (Number.isNaN(ends.getTime()) || ends.getTime() <= Date.now() + (mode === "interval" ? minutes * 60000 : 0))) throw new Error(this.text("结束时间须晚于第一次运行的时间。", "The end time must be after the first run."));
       if (ends) body.ends_at = ends.toISOString();
+      const usage = $("loop-task-usage"), limit = Math.round(Number(usage.value) * 1e6);
+      if (usage.validity?.badInput || usage.value && !(limit >= 1 && Number.isSafeInteger(limit))) throw new Error(this.text("用量上限须为大于 0 的数字，或留空。", "The usage limit must be a number above 0, or empty."));
+      if (usage.value) body.max_tokens = limit;
       if (workflow) {
         const flow = this.picker.list.find(item => item.id === $("loop-task-workflow").value);
         if (this.picker.loading || this.picker.loadError || !this.picker.usable(flow)) throw new Error(this.text("请选择可用工作流；协调员和各步骤成员必须已启用。", "Choose an available workflow; its coordinator and step members must be enabled."));

@@ -29,6 +29,7 @@ type loopCreateArgs struct {
 	EveryMinutes int    `json:"every_minutes"`
 	Runs         int    `json:"runs"`
 	EndsAt       string `json:"ends_at"`
+	MaxTokens    int64  `json:"max_tokens"`
 	StopWhen     string `json:"stop_when"`
 }
 
@@ -43,6 +44,8 @@ type loopToolView struct {
 	Runs         int    `json:"runs_done"`
 	MaxRuns      int    `json:"max_runs,omitempty"`
 	EndsAt       string `json:"ends_at,omitempty"`
+	MaxTokens    int64  `json:"max_tokens,omitempty"`
+	TokensUsed   int64  `json:"tokens_used,omitempty"`
 	NextRunAt    string `json:"next_run_at,omitempty"`
 	LastOutcome  string `json:"last_outcome,omitempty"`
 	LastError    string `json:"last_error,omitempty"`
@@ -54,7 +57,7 @@ const loopLocalLayout = "2006-01-02T15:04:05-07:00"
 func loopLocal(t time.Time) string { return t.Local().Format(loopLocalLayout) }
 
 func loopView(j *core.LoopJob, names map[string]string) loopToolView {
-	v := loopToolView{ID: j.ID, Title: j.Title, Status: j.Status, Running: j.CurrentTaskID != "", Runs: j.Runs, LastOutcome: j.LastOutcome, LastError: j.LastError, CreatedByBot: j.CreatedByTaskID != ""}
+	v := loopToolView{ID: j.ID, Title: j.Title, Status: j.Status, Running: j.CurrentTaskID != "", Runs: j.Runs, LastOutcome: j.LastOutcome, LastError: j.LastError, MaxTokens: j.MaxTokens, TokensUsed: j.TokensUsed, CreatedByBot: j.CreatedByTaskID != ""}
 	if j.Workflow != nil {
 		v.Workflow = j.Workflow.Name
 	} else if v.Bot = names[j.EmployeeID]; v.Bot == "" {
@@ -177,7 +180,7 @@ func (e *Engine) loopCreateTool(ctx context.Context, t *core.Task, raw json.RawM
 	if len(task) > maxWorkflowGoal || len(title) > 200 || len(args.StopWhen) > 4096 {
 		return nil, fmt.Errorf("task ≤%d bytes, title ≤200, stop_when ≤4096", maxWorkflowGoal)
 	}
-	req := CreateLoopJobRequest{RequestID: loopRequestID(t.ID, raw), ProjectID: p.ID, Title: title, Goal: task, CreatedByTaskID: t.ID}
+	req := CreateLoopJobRequest{RequestID: loopRequestID(t.ID, raw), ProjectID: p.ID, Title: title, Goal: task, MaxTokens: args.MaxTokens, CreatedByTaskID: t.ID}
 	switch {
 	case args.EveryMinutes > 0 && args.Runs > 0:
 		return nil, errors.New("give either every_minutes (a schedule) or runs (back-to-back repetitions), not both")

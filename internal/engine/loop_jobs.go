@@ -29,9 +29,13 @@ type CreateLoopJobRequest struct {
 	IntervalSeconds    int    `json:"interval_seconds"`
 	// Optional: no new iteration starts at or after this time.
 	EndsAt *time.Time `json:"ends_at,omitempty"`
+	// Optional: pause once finished iterations used this many tokens; 0 = no limit.
+	MaxTokens int64 `json:"max_tokens,omitempty"`
 	// Set only by the loop_create runtime tool, never by the HTTP API body.
 	CreatedByTaskID string `json:"-"`
 }
+
+const loopUsageLimitReached = "Usage limit reached. Resuming allows the same amount again."
 
 func sameLoopEnd(a, b *time.Time) bool {
 	if a == nil || b == nil {
@@ -75,7 +79,7 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 			return nil, err
 		}
 		if prior != nil {
-			if prior.ProjectID != req.ProjectID || prior.Goal != loopJobGoal(req.Goal, prior.Workflow) || prior.Criteria != strings.TrimSpace(req.Criteria) || prior.Mode != req.Mode || prior.MaxRuns != req.MaxRuns || prior.IntervalSeconds != req.IntervalSeconds || prior.WorkflowID != req.WorkflowID || req.WorkflowID == "" && prior.EmployeeID != req.AssignedEmployeeID || !sameLoopEnd(prior.EndsAt, req.EndsAt) || prior.CreatedByTaskID != req.CreatedByTaskID {
+			if prior.ProjectID != req.ProjectID || prior.Goal != loopJobGoal(req.Goal, prior.Workflow) || prior.Criteria != strings.TrimSpace(req.Criteria) || prior.Mode != req.Mode || prior.MaxRuns != req.MaxRuns || prior.IntervalSeconds != req.IntervalSeconds || prior.WorkflowID != req.WorkflowID || req.WorkflowID == "" && prior.EmployeeID != req.AssignedEmployeeID || !sameLoopEnd(prior.EndsAt, req.EndsAt) || prior.MaxTokens != req.MaxTokens || prior.CreatedByTaskID != req.CreatedByTaskID {
 				return nil, store.ErrLoopConflict
 			}
 			return prior, nil
@@ -107,7 +111,7 @@ func (e *Engine) CreateLoopJob(ctx context.Context, req CreateLoopJobRequest) (*
 		return nil, err
 	}
 	now := time.Now().UTC()
-	job := &core.LoopJob{ID: id, ProjectID: p.ID, Title: strings.TrimSpace(req.Title), Goal: loopJobGoal(req.Goal, config.Workflow), Criteria: strings.TrimSpace(req.Criteria), EmployeeID: employeeID, RunMode: mode, Mode: req.Mode, MaxRuns: req.MaxRuns, IntervalSeconds: req.IntervalSeconds, Status: "active", NextRunAt: now, RootPath: p.RootPath, Workspace: p.Workspace, WorkflowID: req.WorkflowID, Workflow: config.Workflow, CreatedByTaskID: req.CreatedByTaskID}
+	job := &core.LoopJob{ID: id, ProjectID: p.ID, Title: strings.TrimSpace(req.Title), Goal: loopJobGoal(req.Goal, config.Workflow), Criteria: strings.TrimSpace(req.Criteria), EmployeeID: employeeID, RunMode: mode, Mode: req.Mode, MaxRuns: req.MaxRuns, IntervalSeconds: req.IntervalSeconds, Status: "active", NextRunAt: now, RootPath: p.RootPath, Workspace: p.Workspace, WorkflowID: req.WorkflowID, Workflow: config.Workflow, MaxTokens: req.MaxTokens, CreatedByTaskID: req.CreatedByTaskID}
 	if job.Title == "" && config.Workflow != nil {
 		job.Title = config.Workflow.Name
 	}
@@ -177,6 +181,10 @@ func (e *Engine) SetLoopJobActive(ctx context.Context, id string, revision int, 
 		if job.PastEnd(job.NextRunAt) {
 			e.mu.Unlock()
 			return nil, errors.New("this Loop's end time has passed; create a new Loop to run more")
+		}
+		// Resuming after the limit is the user's go-ahead for the same amount again.
+		if job.OverUsage() {
+			job.TokensUsed = 0
 		}
 	} else {
 		job.Status, job.NextRunAt, job.LastError = "paused", time.Time{}, "Stopped by user."
@@ -434,6 +442,17 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 		}
 	}
 	job.LastTaskID, job.LastOutcome, job.CurrentTaskID = task.ID, outcome, ""
+	// Stopped and failed iterations spent their tokens too. Usage is read once per
+	// iteration, and only for plans that set a limit.
+	if job.MaxTokens > 0 {
+		usage, err := e.store.TurnUsage(ctx, task.ID)
+		if err != nil {
+			return err
+		}
+		if usage.Tokens != nil {
+			job.TokensUsed = min(job.TokensUsed+usage.Tokens.Total, core.MaxLoopTokens)
+		}
+	}
 	if task.Status != core.TaskCompleted || outcome != "COMPLETE" && outcome != "CONTINUE" {
 		if outcome == "BLOCKED" && job.Status == "active" {
 			job.AttentionTaskID = task.ID
@@ -452,6 +471,9 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 			job.Status, job.NextRunAt = "completed", time.Time{}
 		case job.Mode == "count" && job.Runs >= job.MaxRuns:
 			job.Status, job.NextRunAt = "exhausted", time.Time{}
+		case job.OverUsage():
+			job.Status, job.NextRunAt, job.LastError = "paused", time.Time{}, loopUsageLimitReached
+			job.AttentionTaskID = task.ID
 		case job.Mode == "count":
 			job.NextRunAt = now
 		default:

@@ -114,6 +114,8 @@ APK 与桌面端分开升级，已安装的手机会继续读取旧字段。`int
 - **流式渲染**：正文每帧都会变，单帧开销不能随回复变长。`web/markdown-dom.js` 复用源文本没变的 Markdown 块，只构建变化的部分；含引用式链接定义时整条重建。样式上不要在消息区的祖先元素上用 `:has()`，也不要写左侧只有标签名的相邻选择器（如 `span + span`），两者都会让浏览器每帧重算整段正文（`streaming-style-cost` 检查）。
 - **打开页面**：`internal/api/static_assets.go` 对内嵌前端文件做 gzip 并带 ETag，浏览器可保留文件、每次只确认是否过期（未变返回 304），Chromium 也能复用已编译的脚本。登录检查在它之前；API 响应仍是 `no-store`。
 
+PR 与检查状态由 `internal/ghpr` 调用用户本机的 `gh` 读取：只在点击时执行，只读，不轮询、不落库；BotsTeam 的令牌和 Git 环境变量不会传给它。会话对应哪个 PR 由 `store.ChatPullRequest` 判断：先看本会话 Bot 用 `gh pr create` 建的，再看本会话转成的分支，最后看目录当前分支。
+
 Run 自身不访问外网：Pi 以 `PI_OFFLINE=1` 启动，不查询 `pi.dev`，只连所选模型。macOS 上有任务在执行时，`internal/keepawake` 用系统自带的 `caffeinate` 阻止空闲睡眠；等待用户、等待下一次 Loop 时不阻止，合盖和手动睡眠不受影响。`BOTSTEAM_KEEP_AWAKE=0` 可关闭。
 
 ## 接入检查

@@ -52,6 +52,7 @@
       this.el("btn-composer-permission").disabled=!hasWorkspace||workspaceBusy||missing;
       this.el("btn-composer-permission").setAttribute("aria-busy",String(!!manager?.busy));
       this.el("btn-composer-permission").hidden=!hasWorkspace;
+      this.el("btn-pull-request").hidden=!hasWorkspace||missing||window.BotsTeamWorkspace.isRemote(project);
       const root=window.BotsTeamWorkspace.root(project)||"",leaf=root.split(/[\\/]/).filter(Boolean).at(-1)||root,name=root?(window.BotsTeamWorkspace.isRemote(project)?`SSH · ${leaf}`:leaf):this.text("添加工作目录","Add workspace");
       const session=this.sessionWorkspace(),sessionLabel=!missing&&session?.applies()?session.composerLabel():"";
       this.el("composer-workspace-label").textContent=missing?`${name} · ${this.text("不存在","missing")}`:sessionLabel?`${name} · ${sessionLabel}`:name;

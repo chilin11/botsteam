@@ -32,3 +32,15 @@ button.conversation-workspace-tag { border: 1px solid var(--border-subtle); back
 button.conversation-workspace-tag:hover { background: var(--bg-active); color: var(--text-main); }
 button.conversation-workspace-tag:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 #btn-composer-workspace.is-isolated #composer-workspace-label { color: var(--accent-emerald); }
+
+/* Pull request and check status (pull-request.js). */
+.pr-title { display: block; margin: 0 0 4px; color: var(--text-main); font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.pr-detail { margin: 0 0 6px; color: var(--text-dim); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+.pr-summary { margin: 10px 0 6px; color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.pr-checks { max-height: 40vh; gap: 5px; }
+.pr-check { flex-wrap: nowrap; align-items: baseline; }
+.pr-check-state { flex: 0 0 68px; color: var(--text-dim); }
+.pr-check a { color: var(--text-main); }
+:is(.pr-summary, .pr-check)[data-state="fail"], .pr-check[data-state="fail"] .pr-check-state { color: var(--accent-rose); }
+.pr-summary[data-state="pending"], .pr-check[data-state="pending"] .pr-check-state { color: var(--accent-amber); }
+.pr-summary[data-state="pass"], .pr-check[data-state="pass"] .pr-check-state { color: var(--accent-emerald); }

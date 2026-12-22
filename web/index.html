@@ -148,6 +148,7 @@
           <select id="bot-workspace-select" hidden aria-label="单聊工作区 / Direct conversation workspace"></select>
           <button type="button" class="composer-workspace-button" id="btn-composer-workspace" data-composer-control aria-controls="composer-popover" aria-expanded="false"><span data-icon="folder" data-icon-size="14"></span><span id="composer-workspace-label">添加工作目录</span></button>
           <button type="button" class="icon-btn composer-add-folder" id="btn-bot-workspace-folder" aria-label="添加工作目录 / Add workspace" title="添加工作目录 / Add workspace"><span data-icon="plus" data-icon-size="15"></span></button>
+          <button type="button" class="icon-btn composer-pull-request" id="btn-pull-request" aria-label="Pull Request 与检查 / Pull request and checks" title="Pull Request 与检查 / Pull request and checks" hidden><span data-icon="pull-request" data-icon-size="15"></span></button>
           <button type="button" class="composer-chip composer-permission-chip" id="btn-composer-permission" data-composer-control aria-controls="composer-popover" aria-expanded="false" aria-label="权限模式 / Permission mode" hidden><span data-icon="shield" data-icon-size="14"></span><span id="composer-permission-label">读取权限…</span></button>
           <section class="main-context" id="main-context" aria-label="主会话上下文 / Main-chat context" hidden>
             <div class="main-context-meter">
@@ -217,6 +218,7 @@
         <div class="grok-form-group" id="loop-task-count-group"><label for="loop-task-rounds" id="loop-task-rounds-label" data-i18n-pair>运行次数 / Runs</label><input class="grok-input" id="loop-task-rounds" type="number" min="1" step="1" value="3" required aria-describedby="loop-task-schedule-hint"></div>
         <div class="grok-form-group" id="loop-task-interval-group" hidden><label for="loop-task-minutes" data-i18n-pair>每隔多少分钟 / Interval in minutes</label><input class="grok-input" id="loop-task-minutes" type="number" min="1" step="1" value="5" disabled aria-describedby="loop-task-schedule-hint"></div>
         <div class="grok-form-group" id="loop-task-ends-group"><label for="loop-task-ends" id="loop-task-ends-label" data-i18n-pair>结束时间（可选）/ End time (optional)</label><input class="grok-input" id="loop-task-ends" type="datetime-local" aria-describedby="loop-task-schedule-hint"></div>
+        <div class="grok-form-group"><label for="loop-task-usage" id="loop-task-usage-label" data-i18n-pair>用量上限（可选，百万 Token）/ Usage limit (optional, million tokens)</label><input class="grok-input" id="loop-task-usage" type="number" min="0.01" step="any" inputmode="decimal" aria-describedby="loop-task-usage-hint"><p class="field-hint" id="loop-task-usage-hint"></p></div>
         <p class="field-hint" id="loop-task-schedule-hint"></p>
         <details class="loop-form-advanced" id="loop-task-advanced">
           <summary id="loop-task-advanced-label">高级设置（可选）/ Advanced settings (optional)</summary>
@@ -576,6 +578,7 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="turn-restore.js"></script>
   <script src="turn-review.js"></script>
   <script src="session-workspace.js"></script>
+  <script src="pull-request.js"></script>
   <script src="conversations.js"></script>
   <script src="project-history.js"></script>
   <script src="task-window.js"></script>

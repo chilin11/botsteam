@@ -143,3 +143,91 @@ func TestLoopScheduleWaitsForContextMaintenance(t *testing.T) {
 		t.Fatalf("maintenance consumed an iteration: %+v", latest)
 	}
 }
+
+func TestLoopUsageLimitCountsSettledIterationsOnly(t *testing.T) {
+	ctx := context.Background()
+	e, s := loopToolEngine(t)
+	settle := func(maxTokens int64, status core.TaskStatus, outcome, usage string, runs int) *core.LoopJob {
+		t.Helper()
+		p, _ := s.GetProject(ctx, "proj_botsteam")
+		job := &core.LoopJob{ProjectID: p.ID, Goal: "fixture", EmployeeID: "bot_frontend", RunMode: core.ModeDirect, Mode: "count", MaxRuns: runs, MaxTokens: maxTokens, Status: "active", NextRunAt: time.Now().Add(-time.Minute), RootPath: p.RootPath}
+		if err := s.CreateLoopJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		task := &core.Task{ID: core.NewID("task")}
+		if err := s.StartLoopIteration(ctx, job, task, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		run := &core.Run{ID: core.NewID("run"), TaskID: task.ID, EmployeeID: "bot_frontend", ModelID: "m", Status: core.RunStarting}
+		if err := s.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		for kind, payload := range map[string]string{"context_usage": usage, "loop_outcome": outcome} {
+			if _, err := s.RecordEvent(ctx, task.ID, run.ID, kind, payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.FinishRun(ctx, run.ID, core.RunSettled, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateTaskStatus(ctx, task.ID, status); err != nil {
+			t.Fatal(err)
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if err := e.settleLoopIterationLocked(ctx, job, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		job, err := s.GetLoopJob(ctx, job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	const used = `{"usage_scope":"run","usage_final":true,"tokens":{"input":10,"output":20,"cacheRead":30,"cacheWrite":40}}`
+	for _, c := range []struct {
+		name       string
+		max, spent int64
+		status     core.TaskStatus
+		outcome    string
+		usage      string
+		runs       int
+		want, note string
+	}{
+		{"below", 101, 100, core.TaskCompleted, "CONTINUE", used, 3, "active", ""},
+		{"reached", 100, 100, core.TaskCompleted, "CONTINUE", used, 3, "paused", loopUsageLimitReached},
+		{"no limit", 0, 0, core.TaskCompleted, "CONTINUE", used, 3, "active", ""},
+		{"unreported", 1, 0, core.TaskCompleted, "CONTINUE", `{}`, 3, "active", ""},
+		{"last run", 1, 100, core.TaskCompleted, "CONTINUE", used, 1, "exhausted", ""},
+	} {
+		job := settle(c.max, c.status, c.outcome, c.usage, c.runs)
+		if job.Status != c.want || job.TokensUsed != c.spent || job.LastError != c.note {
+			t.Errorf("%s: status=%s used=%d error=%q", c.name, job.Status, job.TokensUsed, job.LastError)
+		}
+	}
+	// A blocked iteration keeps its own reason; its tokens still count.
+	job := settle(1, core.TaskCompleted, "BLOCKED", used, 3)
+	if job.Status != "paused" || job.LastError == loopUsageLimitReached || job.TokensUsed != 100 {
+		t.Fatalf("blocked: %+v", job)
+	}
+	if job, err := e.SetLoopJobActive(ctx, job.ID, job.Revision, true); err != nil || job.TokensUsed != 0 {
+		t.Fatalf("resume after the limit: %+v %v", job, err)
+	}
+	// Resuming before the limit keeps what was already used.
+	job = settle(500, core.TaskCompleted, "BLOCKED", used, 3)
+	if job, err := e.SetLoopJobActive(ctx, job.ID, job.Revision, true); err != nil || job.TokensUsed != 100 {
+		t.Fatalf("resume below the limit: %+v %v", job, err)
+	}
+	req := CreateLoopJobRequest{RequestID: "12345678-1234-1234-1234-123456789abd", ProjectID: "proj_botsteam", Goal: "g", AssignedEmployeeID: "bot_frontend", Mode: "interval", IntervalSeconds: 60, MaxTokens: 5}
+	if _, err := e.CreateLoopJob(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	req.MaxTokens = 6
+	if _, err := e.CreateLoopJob(ctx, req); !errors.Is(err, store.ErrLoopConflict) {
+		t.Fatalf("replay with another limit: %v", err)
+	}
+	req.RequestID, req.MaxTokens = "", -1
+	if _, err := e.CreateLoopJob(ctx, req); err == nil {
+		t.Fatal("negative limit accepted")
+	}
+}

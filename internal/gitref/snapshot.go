@@ -364,6 +364,17 @@ func DefaultBaseBranch(ctx context.Context, dir string) string {
 	return ""
 }
 
+// HasRemoteHost reports whether repo ("host/owner/name") is on github.com or on a
+// host one of dir's own remotes uses, so a login is never offered to another host.
+func HasRemoteHost(ctx context.Context, dir, repo string) bool {
+	host, _, _ := strings.Cut(repo, "/")
+	if host == "github.com" {
+		return true
+	}
+	out, err := runGit(ctx, dir, nil, 64<<10, "remote", "-v")
+	return err == nil && host != "" && (strings.Contains(string(out), "//"+host+"/") || strings.Contains(string(out), "@"+host+":") || strings.Contains(string(out), "@"+host+"/"))
+}
+
 // Overview collects multi-source diff metadata (Uncommitted, Turn, Branch vs Base, Recent Commits).
 func Overview(ctx context.Context, dir, taskID string) (*SourcesOverview, error) {
 	ov := &SourcesOverview{

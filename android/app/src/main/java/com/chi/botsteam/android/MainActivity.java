@@ -6638,7 +6638,7 @@ public final class MainActivity extends Activity {
         facts.add(new String[]{t("执行者", "Runs with"), !s(job, "workflow_id").isEmpty() ? t("工作流", "Workflow") + " · " + (flow == null ? s(job, "workflow_id") : s(flow, "name")) : name(s(job, "employee_id"))});
         String next = s(job, "next_run_at");
         if (status.equals("active") && !running && !next.isEmpty() && !next.startsWith("0001")) facts.add(new String[]{t("下一次", "Next run"), clock(next)});
-        if (!endsAt.isEmpty()) facts.add(new String[]{t("结束时间", "End time"), clock(endsAt)});
+        if (!endsAt.isEmpty()) facts.add(new String[]{t("结束时间", "End time"), clock(endsAt)}); if (job.optLong("max_tokens") > 0) facts.add(new String[]{t("用量上限", "Usage limit"), LoopViews.usage(job.optLong("tokens_used"), job.optLong("max_tokens"), zh())});
         if (!s(job, "created_by_task_id").isEmpty()) facts.add(new String[]{t("创建方式", "Created by"), t("Bot 在对话中创建", "A Bot, from a chat")});
         StringBuilder spoken = new StringBuilder(title.getText()).append(" · ").append(label);
         for (String[] fact : facts) {

@@ -13,6 +13,7 @@ import (
 func (s *Server) registerEnhancementRoutes() {
 	s.mux.HandleFunc("GET /api/diff/sources", s.handleDiffSources)
 	s.mux.HandleFunc("GET /api/diff/commit", s.handleDiffCommitFiles)
+	s.mux.HandleFunc("GET /api/pull-request", s.handlePullRequest)
 	s.mux.HandleFunc("GET /api/projects/{id}/workspace-safety", s.handleWorkspaceSafety)
 	s.mux.HandleFunc("GET /api/settings/idle-compaction", s.handleGetIdleCompaction)
 	s.mux.HandleFunc("PUT /api/settings/idle-compaction", s.handleSetIdleCompaction)

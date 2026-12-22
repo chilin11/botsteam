@@ -832,6 +832,7 @@ input[type="range"] { width: 100%; margin: 8px 0; accent-color: var(--text-muted
 .composer-workspace-button > :first-child, .composer-workspace-footer > .icon-btn { flex-shrink: 0; }
 #composer-workspace-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-add-folder { width: 27px; height: 27px; margin-inline-end: auto; }
+.composer-pull-request { width: 27px; height: 27px; }
 .composer-workspace-footer .main-context-popover { max-width: 100%; }
 .composer-popover { position: absolute; bottom: calc(100% + 8px); left: 0; width: min(420px, 100%); max-height: min(380px, calc(100dvh - 230px)); display: flex; flex-direction: column; z-index: 60; padding: 10px; border: 1px solid var(--border-medium); border-radius: 12px; background: var(--bg-card); box-shadow: 0 12px 40px rgb(0 0 0 / 20%); }
 .composer-popover > header { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 8px; padding: 0 3px 7px 7px; }

@@ -2585,3 +2585,19 @@ test('page-element chips ride along with an ordinary send and a Steer; only sent
   // Turn review sends code comments only: with nothing but page elements there is nothing to send.
   await assert.rejects(g.sendTurnReview('task'), /No comments to send/);
 });
+
+test('failed checks steer a running turn, and otherwise start one with the same single Bot; review comments stay', async () => {
+  const f = fixture(), comments = f.installReviewComments(), calls = [], at = '2026-01-01T00:00:00Z';
+  comments.addElement({tag:'button', selector:'main > button', text:'Save', page_url:'http://localhost/', rect:{x:1,y:1,width:1,height:1}, viewport:{width:9,height:9}});
+  f.filterAndRenderTimeline([{...task('running'), project_id:'A', phase:'running', created_at:at}]);
+  f.setFetch(async (url, options) => { calls.push({url, body:JSON.parse(options.body)}); return {ok:true, json:async () => ({id:'s', status:'queued'})}; });
+  assert.equal((await f.sendTurnReview('task', 'CI failed')).mode, 'steer');
+  assert.equal(calls.length, 1); assert.equal(calls[0].url, '/api/tasks/task/steer'); assert.equal(calls[0].body.message, 'CI failed');
+  assert.equal(comments.elements().length, 1);
+  const done = {...task('completed'), project_id:'A', created_at:at};
+  f.filterAndRenderTimeline([done]); calls.length = 0;
+  f.setFetch(async (url, options) => { const body = JSON.parse(options.body); calls.push({url, body}); return {ok:true, json:async () => ({...done, id:'next', status:'pending', assigned_employee_id:body.assigned_employee_id, conversation_id:body.conversation_id})}; });
+  assert.equal((await f.sendTurnReview('task', 'CI failed')).mode, 'turn');
+  assert.equal(calls[0].url, '/api/tasks'); assert.equal(calls[0].body.assigned_employee_id, done.assigned_employee_id, 'the Bot that wrote it, not the coordinator');
+  assert.equal(calls[0].body.description, 'CI failed'); assert.equal(calls[0].body.mode, 'direct');
+});

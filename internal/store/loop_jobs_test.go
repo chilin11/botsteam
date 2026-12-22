@@ -653,3 +653,20 @@ func TestLoopJobIntervalKeepsRunningAfterComplete(t *testing.T) {
 		now = j.NextRunAt
 	}
 }
+
+func TestLoopJobsGainUsageColumnInExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	s, path := loopJobStore(t)
+	job := loopJobCreate(t, s, loopJobPlan())
+	loopJobSQL(t, s, `ALTER TABLE loop_jobs DROP COLUMN tokens_used`)
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	old, err := s.GetLoopJob(ctx, job.ID)
+	if err != nil || old == nil || old.Status != "active" || old.MaxTokens != 0 || old.TokensUsed != 0 || old.OverUsage() {
+		t.Fatalf("upgraded plan: %+v %v", old, err)
+	}
+}

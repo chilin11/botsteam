@@ -38,6 +38,7 @@ final class LoopViews {
         String key = raw.replace("Leader", "coordinator"), cn;
         switch (key) {
             case "Stopped by user.": cn = "用户已停止计划。"; break;
+            case "Usage limit reached. Resuming allows the same amount again.": cn = "已达到用量上限。恢复后可再用同样的额度。"; break;
             case "Project workspace or coordinator changed; create a new Loop for the new target.": cn = "项目工作区或协调员已更换，请为新目标创建 Loop 计划。"; break;
             case "Saved workflow has unavailable members; create a corrected Loop.": cn = "工作流中有成员不可用，请修正后创建新的 Loop 计划。"; break;
             case "Workspace unavailable; inspect the project before resuming.": cn = "工作区不可用，请检查项目后再恢复。"; break;
@@ -63,6 +64,11 @@ final class LoopViews {
         }
         if (hasCriteria) return zh ? "按次数 · 达标可提前结束" : "By count · can finish early";
         return zh ? "按次数 · 跑满设定次数" : "By count · run all scheduled runs";
+    }
+
+    /** "1.2M of 5M tokens used": the plan's optional usage limit, same figures as desktop. */
+    static String usage(long used, long max, boolean zh) {
+        return zh ? "已用 " + Formats.tokens(used) + " / " + Formats.tokens(max) + " Token" : Formats.tokens(used) + " of " + Formats.tokens(max) + " tokens used";
     }
 
     private static String minutes(int seconds, boolean zh) {

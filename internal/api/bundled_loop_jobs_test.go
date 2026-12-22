@@ -62,6 +62,7 @@ func (m scheduledModelRequest) text() (system, user, last string) {
 type scheduledReply struct {
 	Text, Tool string
 	Args       any
+	Tokens     int // reported usage, split evenly between input and output
 }
 type scheduledFixture struct {
 	eng      *engine.Engine
@@ -111,6 +112,9 @@ func newScheduledFixture(t *testing.T, reply func(scheduledModelRequest, int) sc
 		} else {
 			emit(map[string]any{"role": "assistant", "content": result.Text}, nil)
 			emit(map[string]any{}, "stop")
+		}
+		if result.Tokens > 0 {
+			fmt.Fprintf(w, `data: {"id":"scheduled-offline","object":"chat.completion.chunk","created":1,"model":"fixture","choices":[],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}}`+"\n\n", result.Tokens/2, result.Tokens-result.Tokens/2, result.Tokens)
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
@@ -541,5 +545,38 @@ func TestBundledScheduledLoopRealOneMinuteTimer(t *testing.T) {
 	}
 	if _, err := f.eng.SetLoopJobActive(f.ctx, job.ID, job.Revision, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The limit counts what the real engine reports, lets the iteration that crosses
+// it finish, then pauses with a notification instead of starting another.
+func TestBundledScheduledLoopPausesAtUsageLimit(t *testing.T) {
+	f := newScheduledFixture(t, func(_ scheduledModelRequest, n int) scheduledReply {
+		return scheduledReply{Text: fmt.Sprintf("Pass %d\nLOOP_STATUS: CONTINUE", n), Tokens: 1000}
+	})
+	job, err := f.eng.CreateLoopJob(f.ctx, engine.CreateLoopJobRequest{ProjectID: "proj_botsteam", Goal: "tick", AssignedEmployeeID: "bot_frontend", Mode: "count", MaxRuns: 5, MaxTokens: 1500})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := func(j *core.LoopJob) bool { return j.Status != "active" && j.CurrentTaskID == "" }
+	job = f.wait(t, job.ID, settled)
+	if job.Status != "paused" || job.Runs != 2 || job.TokensUsed != 2000 || !strings.HasPrefix(job.LastError, "Usage limit reached.") {
+		t.Fatalf("limit: %+v", job)
+	}
+	if _, waiting, err := f.db.NotificationTargets(f.ctx, nil); err != nil || len(waiting) != 1 || waiting[0].LoopID != job.ID {
+		t.Fatalf("no notification for the reached limit: %+v %v", waiting, err)
+	}
+	if _, err = f.eng.SetLoopJobActive(f.ctx, job.ID, job.Revision, true); err != nil {
+		t.Fatal(err)
+	}
+	job = f.wait(t, job.ID, func(j *core.LoopJob) bool { return settled(j) && j.Runs > 2 })
+	if job.Status != "paused" || job.Runs != 4 || job.TokensUsed != 2000 {
+		t.Fatalf("resume did not allow the same amount again: %+v", job)
+	}
+	if _, err = f.eng.SetLoopJobActive(f.ctx, job.ID, job.Revision, true); err != nil {
+		t.Fatal(err)
+	}
+	if job = f.wait(t, job.ID, settled); job.Status != "exhausted" || job.Runs != 5 || f.requests.Load() != 5 {
+		t.Fatalf("remaining run: %+v requests=%d", job, f.requests.Load())
 	}
 }

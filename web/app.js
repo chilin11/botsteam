@@ -1298,20 +1298,19 @@
     return `${currentLang === "en" ? `Turn ${number}` : `第 ${number} 轮`}${title ? ` · ${title}` : ""}`;
   }
 
-  // Turn review "send back": the draft review comments go through the
-  // coordinator. A running turn gets exactly one Steer; an ended turn gets one
-  // new Leader turn in the same conversation. Comments are cleared only after
-  // a confirmed receipt, so any failure keeps all of them.
-  async function sendTurnReview(rootID) {
+  // Turn review "send back": the draft review comments go through the coordinator. A running turn gets exactly
+  // one Steer; an ended turn gets one new Leader turn in the same conversation. Comments are cleared only after a
+  // confirmed receipt. prompt (failed PR checks) is sent instead of comments; a single-Bot turn keeps its own Bot.
+  async function sendTurnReview(rootID, prompt = "") {
     const T = (zh, en) => currentLang === "en" ? en : zh;
-    const snap = reviewComments?.capture();
-    if (!snap?.items?.length) throw new Error(T("没有可发送的批注。", "No comments to send."));
+    const snap = prompt ? null : reviewComments?.capture();
+    if (!prompt && !snap?.items?.length) throw new Error(T("没有可发送的批注。", "No comments to send."));
     if (!currentProject || dispatchBusy || workspaceAttachBusy || historyMutationBusy() || mainContext?.isBusy() || isLoopConversation()) throw new Error(T("当前正在处理其他发送或操作，请稍后再试。", "Another send or action is in progress; try again shortly."));
     const project = currentProject, scope = draftKey(), navigation = chatNavigation;
     const root = lastLoadedTasks.find(task => task.id === rootID && !task.parent_id && task.project_id === project.id);
     if (!root || !taskInCurrentView(root)) throw new Error(T("这一轮不在当前会话中，请回到该会话后再发送。", "This turn is not in the current conversation; open it there to send."));
     if (cleanupPendingTask(root)) throw new Error(T("这一轮的远端清理待核验，请先检查 SSH。", "Remote cleanup for this turn is unconfirmed; check SSH first."));
-    const message = reviewComments.formatForPrompt(T("以下是对本轮改动的审阅批注（作者提示供协调员分派参考）。", "Review comments on this turn's changes (author hints help the coordinator route them)."), snap);
+    const message = prompt || reviewComments.formatForPrompt(T("以下是对本轮改动的审阅批注（作者提示供协调员分派参考）。", "Review comments on this turn's changes (author hints help the coordinator route them)."), snap);
     const running = ["pending", "running"].includes(root.status);
     const current = () => project.id === currentProject?.id && scope === draftKey() && navigation === chatNavigation;
     dispatchBusy = true; updateSendStopButton();
@@ -1321,12 +1320,12 @@
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         if (!data || typeof data.id !== "string" || !data.id || data.status !== "queued") throw new Error(T("未确认补充回执，请先查看会话再决定是否重发。", "Steer receipt not confirmed; check the conversation before resending."));
-        reviewComments.sent(snap);
+        if (snap) reviewComments.sent(snap);
         return {mode:"steer"};
       }
       // Ended (or an ACP turn that cannot be steered): one new turn via the coordinator.
       const direct = root.channel === "direct";
-      const leader = direct ? null : root.mode === "leader" ? employees.find(e => e.id === root.assigned_employee_id) || teamEmployee() : dispatchAvailable("team") ? teamEmployee() : null;
+      const leader = direct ? null : root.mode === "leader" ? employees.find(e => e.id === root.assigned_employee_id) || teamEmployee() : !prompt && dispatchAvailable("team") ? teamEmployee() : null;
       const target = direct ? employees.find(e => e.id === root.assigned_employee_id) : leader || employees.find(e => e.id === root.assigned_employee_id);
       if (!target) throw new Error(T("找不到协调员，请检查团队配置。", "Coordinator not found; check the team setup."));
       const mode = direct || !leader ? "direct" : "leader";
@@ -1335,7 +1334,7 @@
       const created = await response.json();
       if (!response.ok) throw new Error(created?.error || `HTTP ${response.status}`);
       if (!created?.id || created.project_id !== project.id || created.assigned_employee_id !== target.id || (!direct && root.conversation_id && created.conversation_id !== root.conversation_id)) throw new Error(T("未确认新一轮回执，请先查看会话再决定是否重发。", "New-turn receipt not confirmed; check the conversation before resending."));
-      reviewComments.sent(snap);
+      if (snap) reviewComments.sent(snap);
       if (current() && !lastLoadedTasks.some(task => task.id === created.id)) { lastLoadedTasks.push(created); filterAndRenderTimeline(); setupTimelineScroll().resume(); }
       return {mode:running ? "queued" : "turn"};
     } finally {
@@ -2742,6 +2741,7 @@
       onViewChange: workspaceViewChanged, onChange: workspaceStateChanged,
       openPicker: () => { if (!document.getElementById("btn-composer-workspace").disabled && composerControls?.kind !== "workspace") composerControls?.toggle("workspace"); }
     });
+    window.BotsTeamPullRequest?.install({api: apiFetch, language: () => currentLang, notice: showNotice, workspace: sessionWorkspace, project: () => currentProject, view: () => currentView, conversation: () => currentConversationId, navigation: () => `${draftKey()}:${chatNavigation}`, tasks: () => lastLoadedTasks.filter(taskInCurrentView), running: currentSteerRoot, loop: isLoopConversation, canSend: canSendFromComposer, sendTurn: sendTurnReview});
     workbench = new window.BotsTeamWorkbench({
       api: apiFetch, project: () => currentProject, workspace: () => currentView.type === "project" ? sessionWorkspace : null, language: () => currentLang, refreshFiles: loadFiles, openFile, openTurn, reviewTurn: turnReviewUI ? reviewTurn : null, notice: showNotice, layout: workspaceLayout,
       download: (path, source) => downloadRemote(path, false, false, source),

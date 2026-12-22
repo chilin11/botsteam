@@ -61,6 +61,14 @@ CREATE TABLE IF NOT EXISTS loop_job_runs (
 			return err
 		}
 	}
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('loop_jobs') WHERE name='tokens_used'`).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		if _, err := tx.Exec(`ALTER TABLE loop_jobs ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -93,6 +101,9 @@ func ValidateLoopJob(j *core.LoopJob) error {
 	if j.EndsAt != nil && j.EndsAt.IsZero() || len(j.CreatedByTaskID) > 128 {
 		return errors.New("invalid loop end time or creator")
 	}
+	if j.MaxTokens < 0 || j.MaxTokens > core.MaxLoopTokens {
+		return errors.New("loop usage limit must be a positive number of tokens, or 0 for none")
+	}
 	if j.Status != "" && !validLoopStatus(j.Status) {
 		return errors.New("invalid loop status")
 	}
@@ -114,12 +125,12 @@ func ValidateLoopJob(j *core.LoopJob) error {
 	return j.Workspace.Validate()
 }
 
-const loopJobColumns = `id,project_id,conversation_id,config_json,status,runs,current_task_id,last_task_id,last_outcome,last_error,attention_task_id,next_run_at,created_at,updated_at,revision`
+const loopJobColumns = `id,project_id,conversation_id,config_json,status,runs,current_task_id,last_task_id,last_outcome,last_error,attention_task_id,next_run_at,created_at,updated_at,revision,tokens_used`
 
 func scanLoopJob(row scanner) (*core.LoopJob, error) {
 	var j, config core.LoopJob
 	var raw string
-	if err := row.Scan(&j.ID, &j.ProjectID, &j.ConversationID, &raw, &j.Status, &j.Runs, &j.CurrentTaskID, &j.LastTaskID, &j.LastOutcome, &j.LastError, &j.AttentionTaskID, &j.NextRunAt, &j.CreatedAt, &j.UpdatedAt, &j.Revision); err != nil {
+	if err := row.Scan(&j.ID, &j.ProjectID, &j.ConversationID, &raw, &j.Status, &j.Runs, &j.CurrentTaskID, &j.LastTaskID, &j.LastOutcome, &j.LastError, &j.AttentionTaskID, &j.NextRunAt, &j.CreatedAt, &j.UpdatedAt, &j.Revision, &j.TokensUsed); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
@@ -131,7 +142,7 @@ func scanLoopJob(row scanner) (*core.LoopJob, error) {
 	j.RunMode, j.Mode, j.MaxRuns, j.IntervalSeconds = config.RunMode, config.Mode, config.MaxRuns, config.IntervalSeconds
 	j.RootPath, j.Workspace = config.RootPath, config.Workspace
 	j.WorkflowID, j.Workflow = config.WorkflowID, config.Workflow
-	j.EndsAt, j.CreatedByTaskID = config.EndsAt, config.CreatedByTaskID
+	j.EndsAt, j.MaxTokens, j.CreatedByTaskID = config.EndsAt, config.MaxTokens, config.CreatedByTaskID
 	return &j, nil
 }
 
@@ -164,7 +175,7 @@ func (s *Store) CreateLoopJob(ctx context.Context, job *core.LoopJob) error {
 		j.WorkflowID = j.Workflow.ID
 	}
 	j.CreatedAt = time.Now().UTC()
-	j.UpdatedAt, j.Revision, j.Runs = j.CreatedAt, 1, 0
+	j.UpdatedAt, j.Revision, j.Runs, j.TokensUsed = j.CreatedAt, 1, 0, 0
 	j.CurrentTaskID, j.LastTaskID, j.LastOutcome, j.LastError, j.AttentionTaskID = "", "", "", "", ""
 
 	s.mu.Lock()
@@ -198,7 +209,7 @@ func (s *Store) CreateLoopJob(ctx context.Context, job *core.LoopJob) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO loop_jobs (`+loopJobColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, j.ID, j.ProjectID, j.ConversationID, string(raw), j.Status, j.Runs, j.CurrentTaskID, j.LastTaskID, j.LastOutcome, j.LastError, j.AttentionTaskID, j.NextRunAt, j.CreatedAt, j.UpdatedAt, j.Revision); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO loop_jobs (`+loopJobColumns+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, j.ID, j.ProjectID, j.ConversationID, string(raw), j.Status, j.Runs, j.CurrentTaskID, j.LastTaskID, j.LastOutcome, j.LastError, j.AttentionTaskID, j.NextRunAt, j.CreatedAt, j.UpdatedAt, j.Revision, j.TokensUsed); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -286,7 +297,7 @@ func (s *Store) UpdateLoopJob(ctx context.Context, job *core.LoopJob) error {
 		attention = ""
 	}
 	now := time.Now().UTC()
-	res, err := tx.ExecContext(ctx, `UPDATE loop_jobs SET status=?,current_task_id=?,last_task_id=?,last_outcome=?,last_error=?,attention_task_id=?,next_run_at=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=?`, job.Status, job.CurrentTaskID, job.LastTaskID, job.LastOutcome, job.LastError, attention, job.NextRunAt, now, job.ID, job.Revision)
+	res, err := tx.ExecContext(ctx, `UPDATE loop_jobs SET status=?,current_task_id=?,last_task_id=?,last_outcome=?,last_error=?,attention_task_id=?,next_run_at=?,tokens_used=?,updated_at=?,revision=revision+1 WHERE id=? AND revision=?`, job.Status, job.CurrentTaskID, job.LastTaskID, job.LastOutcome, job.LastError, attention, job.NextRunAt, job.TokensUsed, now, job.ID, job.Revision)
 	if err != nil {
 		return err
 	}
