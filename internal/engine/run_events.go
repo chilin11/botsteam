@@ -18,7 +18,7 @@ import (
 const maxRunThinkingBytes = 256 * 1024
 
 // streamEvents owns the reliable event pump, WIP text and coalesced stats worker.
-// The caller in lifecycle.go owns shutdown ordering: stop refreshes before final
+// The caller in attempt_teardown.go owns shutdown ordering: stop refreshes before final
 // stats, close the client, then join/drain the pump before terminal persistence.
 // Deltas never feed finalText; SQLite events are the replayable history.
 func (e *Engine) streamEvents(client *piruntime.Client, task *core.Task, runID string, emp *core.Employee, observed *observedChanges, detector *StuckDetector) (func() (string, error), func(), func(context.Context, int, int) error) {

@@ -72,7 +72,7 @@ func sessionAffinity(t *core.Task, emp *core.Employee, system string, plan sessi
 }
 
 // applyRunCacheEnv populates cache-routing and task-mode environment variables
-// for one Pi run. Keeping this out of lifecycle.go preserves file-size bounds.
+// for one Pi run. Called by attemptRun.configureRuntime.
 func applyRunCacheEnv(env map[string]string, t *core.Task, emp *core.Employee, system string, plan sessionPlan, remote bool, runID string) {
 	env["BOTSTEAM_CACHE_KEY"] = runCacheKey(emp, system, t, remote)
 	env["BOTSTEAM_SESSION_AFFINITY"] = sessionAffinity(t, emp, system, plan, remote, runID)
