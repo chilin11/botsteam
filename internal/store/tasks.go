@@ -512,49 +512,6 @@ func BoundText(s string, max int) string {
 	}
 	return s[:end] + marker
 }
-func (s *Store) ListEventsForProject(ctx context.Context, projectID string, afterID int64, limit int) ([]core.Event, error) {
-	return s.ListConversationEvents(ctx, projectID, "", afterID, limit)
-}
-
-func (s *Store) ListConversationEvents(ctx context.Context, projectID, conversationID string, afterID int64, limit int) ([]core.Event, error) {
-	if projectID == "" {
-		return nil, errors.New("project_id required")
-	}
-	if limit <= 0 || limit > 1000 {
-		limit = 1000
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	where, args := historyScope(projectID, conversationID)
-	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.task_id,e.run_id,e.type,e.payload,e.created_at FROM events e JOIN tasks t ON t.id=e.task_id WHERE `+where+` AND e.id>? ORDER BY e.id LIMIT ?`, append(args, afterID, limit)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []core.Event{}
-	for rows.Next() {
-		var e core.Event
-		if err = rows.Scan(&e.ID, &e.TaskID, &e.RunID, &e.Type, &e.Payload, &e.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
-}
-
-// LatestEventIDForProject fixes a replay boundary while new events keep arriving.
-func (s *Store) LatestEventIDForProject(ctx context.Context, projectID string) (int64, error) {
-	return s.LatestConversationEventID(ctx, projectID, "")
-}
-
-func (s *Store) LatestConversationEventID(ctx context.Context, projectID, conversationID string) (int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var id int64
-	where, args := historyScope(projectID, conversationID)
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id),0) FROM events e JOIN tasks t ON t.id=e.task_id WHERE `+where, args...).Scan(&id)
-	return id, err
-}
 
 // TurnChange is one direct child's persisted delivery file list for a turn summary.
 type TurnChange struct {

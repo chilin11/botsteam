@@ -124,3 +124,13 @@ func (s *Server) handleUpsertProject(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, p)
 }
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projects, revisions, err := s.store.ListProjectsWithBindings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	visible := listProjectBindings(projects, revisions)
+	writeJSON(w, http.StatusOK, visible)
+}
