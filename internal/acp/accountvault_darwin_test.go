@@ -277,7 +277,7 @@ printf '%s' "$message"`
 	for _, kv := range profileCmd.Env {
 		got[kv]++
 	}
-	if got["GEMINI_HOME="+filepath.Join(home, "profile")] != 1 || got["SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0"] != 1 || got["GEMINI_HOME=/elsewhere"] != 0 || got["SSH_CONNECTION=10.0.0.1 1 10.0.0.2 22"] != 0 {
+	if got["GEMINI_HOME="+filepath.Join(home, "profile")] != 1 || got["SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0"] != 1 || got["AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"] != 1 || got["GEMINI_HOME=/elsewhere"] != 0 || got["SSH_CONNECTION=10.0.0.1 1 10.0.0.2 22"] != 0 {
 		t.Fatalf("storage hints not applied: %v", profileCmd.Env)
 	}
 	if isolateAccountCommand(exec.Command("/bin/true", "acp", "--gemini-dir", filepath.Join(other, "profile")), home) == nil {

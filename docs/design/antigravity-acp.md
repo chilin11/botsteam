@@ -13,7 +13,7 @@
 - 只运行官方、未修改的 `agy` 二进制，版本 ≥ 1.5.1。
 - 安装来源：官方 manifest `antigravity-cli-auto-updater-…run.app/manifests/<os_arch>.json`。下载 URL 必须以 `https://storage.googleapis.com/antigravity-public/antigravity-cli/` 开头，并校验 SHA-512 和大小上限。
 - `initialize` 时用 `clientInfo: botsteam` 表明身份。不冒充 zed、T3 或 Antigravity，不伪造 UA。
-- BotsTeam 不解析、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。额度检查仅由同账号的官方 CLI 直接使用原生登录，不读取、暂存或复制旧版登录文件。
+- BotsTeam 不解析、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。额度检查仅由同账号的官方 CLI 直接使用该账号的登录，BotsTeam 不读取、不复制登录文件。
 - BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口。模型列表来自 agy 的 `session/new`，订阅额度来自官方 `agy usage --json`（≥ 1.5.22）。
 - 子进程环境会去掉 `GOOGLE_*`、`GEMINI_*` 和 `BOTSTEAM_*`。同时设置 `AGY_CLI_DISABLE_AUTO_UPDATE`，并给它独立的 `TMPDIR`。
 - 准入按 provider `antigravity-acp` 判断，与模型名是否叫 Gemini 无关。
@@ -73,12 +73,13 @@
 ### 订阅额度（本机按需）
 
 - 参考 [T3 Code `2674f6d` / PR #47750](https://github.com/pingdotgg/t3code/pull/47750) 的官方命令路径：`agy usage --json` 不消耗模型 Token，忽略 `--gemini-dir`、`--app-data-dir` 和 `GEMINI_HOME`。BotsTeam 不使用 T3 已移除的 Google 内部接口方案。
-- 现有隔离配置暂停内嵌额度查询，不读取或复制旧登录文件。Windows 的本机默认登录须明确同意，额度由官方 CLI 使用其自己的登录。Mac 验证了共同隔离 HOME 的官方原生登录可同时供 ACP 和额度命令使用；它还没有接入旧配置，也没有迁移凭据。
+- macOS 旧布局账号（`profile/antigravity-acp`）的额度：`agy usage` 只认 `HOME` 下的原生目录，因此在一次性的 `tmp/usage-*/.gemini/antigravity-cli/` 里为三个登录文件名（`antigravity-oauth-token`、`-unified`、`-unified-session`）建符号链接，由官方 CLI 自己选择并读取当前登录；BotsTeam 不打开、不复制凭据，登录文件本身是链接时拒绝查询。Seatbelt 对账号目录只放行这三个文件的读取，禁止任何写入。只链接文件、不链接目录：新的 agy 进程会把设置迁出应用目录，刷新 token 时还会删除 `-unified-session` 标记。agy 刷新出的 token 会替换临时目录里的链接，随目录一起删除，账号原文件不变。T3 Code 用的是复制到临时 HOME 的做法。
+- Windows 旧布局的隔离账号仍不能内嵌查询额度。Windows 的本机默认登录须明确同意，额度由官方 CLI 使用其自己的登录。Mac 验证了共同隔离 HOME 的官方原生登录可同时供 ACP 和额度命令使用；旧配置不迁移凭据。
 - 不定时轮询或批量探测，额度不参与被动换号。每账号同一时刻只有一次检查；非强制请求复用 5 分钟内的结果，强制请求也有 20 秒防抖。探测限时 30 秒；监督器确认进程树退出后清理整个临时目录，若无法确认退出则保留隔离租约并阻断新的启动。登录、登出、删号及撤销同意取消同账号正在执行的检查；开始登录、成功登出、删除账号或撤销同意时移除缓存。不记录 stdout/stderr 原文。
 - 额度是订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时 429 限流。`disabled` 桶显示为 0 且不含重置时间；无效或 epoch ≤ 0 的时间省略。支持企业版 `All Models` 和无窗口的桶。
 - `GET /api/antigravity` 在当前账号及各 `accounts[]` 项中返回可选 `quota`；只读各账号持久化的私有 `quota.json`，不为额度启动进程或挂载。撤销 Windows 本机默认账号同意后，响应不再包含该账号的额度。`POST /api/antigravity/refresh` 成功且版本满足门槛时尝试一次非强制额度检查；额度失败不改变模型检查的结果。
 - `POST /api/antigravity/quota` 仅本机可用，沿用认证与 CSRF；必须携带 `X-BotsTeam-ACP-Account: <当前账号 ID>`。请求体为空或为 `{ "force": true }`（默认），可传 `false` 遵循 5 分钟节流。HTTP 200 返回 `{ "account_id": "…", "quota": { … } }`；无效请求 400，鉴权/CSRF 或远端访问不放行，账号已切换、缺少同意、隔离/运行时未就绪或账号操作冲突返回 409，未配置服务返回 503。
-- 额度快照包含 `status`（`ok`、`unsupported`、`unavailable`、`error`）、`version`、`checked_at`、`last_attempt_at`，以及可选 `reason_code`、`message`、`groups`、`last_error`。探测结果通过 HTTP 200 返回，包括旧版本 `unsupported/runtime_too_old`（不启进程或挂载，也不覆写历史缓存）、`unavailable/not_signed_in`、`error/probe_failed` 与 `error/timeout`。查询期间切换到其他账号时，迟到的额度结果不再发布。确认退出登录或模型检查发现身份改变时清除旧额度。如果此账号已有成功缓存，临时失败只更新 `last_attempt_at` 和 `last_error: {status, reason_code, message}`，保留 `ok`、`checked_at`、`version` 和旧 `groups`。每组是 `{name, buckets}`；桶有 `id`、`remaining_percent`（0–100）及可选的 `name`、`window`、`window_mins`、`disabled`、`resets_at`、`description`。
+- 额度快照包含 `status`（`ok`、`unsupported`、`unavailable`、`error`）、`version`、`checked_at`、`last_attempt_at`，以及可选 `reason_code`、`message`、`groups`、`last_error`。探测结果通过 HTTP 200 返回，包括旧版本 `unsupported/runtime_too_old`（不启进程或挂载，也不覆写历史缓存）、`unavailable/not_signed_in`、`unavailable/no_metered_quota`（套餐没有计量额度）、`error/network`（连不上 Google）、`error/unexpected_output`（输出格式不认识）、`error/probe_failed` 与 `error/timeout`。查询期间切换到其他账号时，迟到的额度结果不再发布。确认退出登录或模型检查发现身份改变时清除旧额度。如果此账号已有成功缓存，临时失败只更新 `last_attempt_at` 和 `last_error: {status, reason_code, message}`，保留 `ok`、`checked_at`、`version` 和旧 `groups`。每组是 `{name, buckets}`；桶有 `id`、`remaining_percent`（0–100）及可选的 `name`、`window`、`window_mins`、`disabled`、`resets_at`、`description`。
 - 额度最低版本与 SSH ACP 能力检查各自独立，不改变 Windows 的 SHA-512 批准表。尚未用生产 Google 账号验证新版本的 macOS SSH 工具策略和两平台凭据隔离；不要把版本识别或 ACP 能力握手当成实机隔离验证。
 
 ## 5. 架构
@@ -144,6 +145,6 @@
 - Headless 本机验收：隔离源代码后端、官方 AGY 1.5.18、Chrome 158、Chrome DevTools MCP 1.14.0。冷启动只检查登录（没有 MCP 安装或开关），「调研」Bot 首轮收到 `/browser` 后自动准备官方包并读回点击结果；同一 ACP 会话用自然语言续接，复用官方包并读回另一随机验证码。两轮均核对 HeadlessChrome 请求、官方 MCP 点击事件和结束后的临时进程/档案清理，正式 App 和配置未改。
 
 ### 同一独立登录的额度查询（Mac / Windows）
-新增独立账号使用 agy 原生目录；ACP 登录和 `agy usage --json` 使用同一个账号目录和租约。正式版不从共享钥匙串读取独立账号的登录，不复制凭据、不轮询，也不改动自动换号规则。旧登录和历史不迁移；需要查额度时，用「添加 Google 账号」重新走官方登录，可以授权同一个 Google 账号。
+新增独立账号使用 agy 原生目录；ACP 登录和 `agy usage --json` 使用同一个账号目录和租约。正式版不从共享钥匙串读取独立账号的登录，不复制凭据、不轮询，也不改动自动换号规则。旧登录和历史不迁移；macOS 旧账号可直接查额度（见「订阅额度」），Windows 旧账号需要用「添加 Google 账号」重新走官方登录，可以授权同一个 Google 账号。
 
 macOS 在 agy 1.5.27 起为新账号启用这一布局，沿用原加密卷和 Seatbelt。Windows x64 的“安装兼容版”只安装通过现有隔离检查的官方版本（当前 1.5.25，双重校验归档与可执行文件），不自动替换当前版本，不更改系统上的 agy。Windows 仍只分离登录目录，不是不同 Windows 用户或进程沙箱。Windows 真实双账号验收仍需本机 A → B → A 测试。

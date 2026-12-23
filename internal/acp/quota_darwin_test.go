@@ -76,6 +76,20 @@ func checkQuotaSandboxDarwin(t *testing.T, home, scratch string) {
 	if err := os.WriteFile(outside, []byte("synthetic account sentinel"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	signIn := filepath.Join(home, "profile", acpAppDataDir, quotaSignInFiles[0])
+	history := filepath.Join(filepath.Dir(signIn), "history-fixture")
+	if err := os.MkdirAll(filepath.Dir(signIn), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{signIn, history} {
+		if err := os.WriteFile(path, []byte("synthetic sign-in"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(path) })
+	}
+	if err := linkQuotaSignIn(home, usage); err != nil {
+		t.Fatal(err)
+	}
 	fixture := filepath.Join(scratch, "usage-fixture")
 	const script = `#!/bin/sh
 set -eu
@@ -84,6 +98,11 @@ set -eu
 [ "$TMPDIR" = "$HOME/tmp" ] && [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 ]
 if /bin/cat "$DENIED_FILE" >/dev/null 2>&1; then echo unexpected-read; exit 41; fi
 if ( : >> "$DENIED_FILE" ) 2>/dev/null; then echo unexpected-write; exit 42; fi
+if /bin/cat "$DENIED_HISTORY" >/dev/null 2>&1; then echo unexpected-history-read; exit 43; fi
+link="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+[ "$(/bin/cat "$link")" = "synthetic sign-in" ] || { echo sign-in-unreadable; exit 44; }
+if ( : >> "$link" ) 2>/dev/null; then echo unexpected-sign-in-write; exit 45; fi
+printf refreshed > "$link.tmp" && /bin/mv "$link.tmp" "$link"
 printf ok > "$TMPDIR/inside"
 /bin/cat "$TMPDIR/inside"
 `
@@ -93,7 +112,7 @@ printf ok > "$TMPDIR/inside"
 	cmd := exec.Command(fixture, "usage", "--json")
 	cmd.Dir = usage
 	cmd.Env = []string{"HOME=/ambient", "USERPROFILE=/ambient", "CFFIXED_USER_HOME=/ambient", "TMPDIR=/ambient", "TMP=/ambient", "TEMP=/ambient",
-		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0", "AGY_ACP_FORCE_FILE_STORAGE=0", "AGY_CLI_DISABLE_AUTO_UPDATE=false", "SSH_CONNECTION=ambient", "XDG_CONFIG_HOME=/ambient", "XDG_TEST=/ambient", "DENIED_FILE=" + outside}
+		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0", "AGY_ACP_FORCE_FILE_STORAGE=0", "AGY_CLI_DISABLE_AUTO_UPDATE=false", "SSH_CONNECTION=ambient", "XDG_CONFIG_HOME=/ambient", "XDG_TEST=/ambient", "DENIED_FILE=" + outside, "DENIED_HISTORY=" + history}
 	if err := isolateUsageCommand(cmd, home, usage); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +131,7 @@ printf ok > "$TMPDIR/inside"
 		t.Fatal("missing usage or Keychain restriction")
 	}
 	wanted := map[string]string{"HOME": usage, "CFFIXED_USER_HOME": usage, "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp,
-		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "XDG_CONFIG_HOME": filepath.Join(usage, ".config"),
+		"SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 0", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true", "XDG_CONFIG_HOME": filepath.Join(usage, ".config"),
 		"XDG_DATA_HOME": filepath.Join(usage, ".local/share"), "XDG_CACHE_HOME": filepath.Join(usage, ".cache"), "XDG_STATE_HOME": filepath.Join(usage, ".local/state")}
 	for _, entry := range cmd.Env {
 		key, val, _ := strings.Cut(entry, "=")
@@ -130,6 +149,9 @@ printf ok > "$TMPDIR/inside"
 	}
 	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ok" {
 		t.Fatalf("compiled usage Seatbelt policy failed: %v: %s", err, out)
+	}
+	if raw, err := os.ReadFile(signIn); err != nil || string(raw) != "synthetic sign-in" {
+		t.Fatalf("usage changed the account's sign-in: %q %v", raw, err)
 	}
 }
 
@@ -156,7 +178,7 @@ func TestDarwinNativeQuotaProfileKeepsOldAccountsSeparate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if h.ManagedNativeQuota() != tc.native {
+		if h.ManagedNativeQuota() != tc.native || !h.ManagedQuota() {
 			t.Fatal("wrong account layout")
 		}
 		args := h.agyArgs(nil, "--login")

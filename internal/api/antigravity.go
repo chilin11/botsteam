@@ -110,7 +110,7 @@ func (s *Server) writeAntigravityStatusSnapshot(w http.ResponseWriter, m *acp.Ma
 		NativeQuota            bool                 `json:"native_quota"`
 		NativeQuotaNewAccounts bool                 `json:"native_quota_new_accounts,omitempty"`
 		CompatibleRuntime      string               `json:"compatible_runtime,omitempty"`
-	}{status, accounts, active, m.AutoRotate(), scoped.ManagedNativeQuota() || (active == "local" && status.Capabilities.LocalAccountConsent), m.NativeQuotaForNewAccounts(), m.CompatibleWindowsRuntimeVersion()})
+	}{status, accounts, active, m.AutoRotate(), scoped.ManagedQuota() || (active == "local" && status.Capabilities.LocalAccountConsent), m.NativeQuotaForNewAccounts(), m.CompatibleWindowsRuntimeVersion()})
 }
 
 // The account list can precede a concurrent consent revocation. Use the

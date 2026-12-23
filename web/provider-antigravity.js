@@ -160,6 +160,9 @@
         case "runtime_too_old": return this.text(`查询订阅额度需要 Antigravity ${MIN_QUOTA_VERSION} 或更新版本${version ? `（当前 ${version}）` : ""}，请点「更新」。`, `Checking subscription quota needs Antigravity ${MIN_QUOTA_VERSION} or newer${version ? ` (now ${version})` : ""}; click Update.`);
         case "not_signed_in": return this.text("请先登录这个 Google 账号，再查询订阅额度。", "Sign in to this Google account first, then check its quota.");
         case "native_profile_required": return this.text("暂不能直接查询这个隔离登录。请在官方 Antigravity CLI 用同一个账号运行 agy usage。", "This isolated sign-in cannot be checked directly yet. Use agy usage in the official Antigravity CLI with the same account.");
+        case "network": return this.text("agy 连不上 Google，请检查网络或代理后重试。", "agy could not reach Google. Check your network or proxy, then try again.");
+        case "no_metered_quota": return this.text("Google 没有返回这个账号的计量额度（部分套餐没有）。", "Google reported no metered quota for this account; some plans have none.");
+        case "unexpected_output": return this.text("BotsTeam 无法识别这个 Antigravity 版本返回的额度格式。", "BotsTeam does not recognize the quota format from this Antigravity version.");
         case "probe_failed": return this.text("Antigravity 没有返回订阅额度，请稍后重试。", "Antigravity did not report the subscription quota. Try again later.");
         case "timeout": return this.text("查询订阅额度超时，请稍后重试。", "The quota check timed out. Try again later.");
       }

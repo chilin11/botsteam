@@ -65,11 +65,16 @@ var (
 	quotaSignedOut             = QuotaError{"unavailable", "not_signed_in", "Sign in to Antigravity to check subscription quota."}
 	quotaNativeRuntimeOld      = QuotaError{"unsupported", "runtime_too_old", "Update Antigravity to " + minDarwinNativeQuotaVersion + " or newer to check this account's subscription quota."}
 	quotaNativeProfileRequired = QuotaError{"unavailable", "native_profile_required", "This isolated login cannot yet be queried directly. Use the official Antigravity CLI with the same account."}
+	quotaNetwork               = QuotaError{"error", "network", "Antigravity could not reach Google to check subscription quota."}
+	quotaUnreadable            = QuotaError{"error", "unexpected_output", "Antigravity returned subscription quota in a format BotsTeam does not recognize."}
+	quotaNotMetered            = QuotaError{"unavailable", "no_metered_quota", "Google reported no metered subscription quota for this account."}
 	quotaFailed                = QuotaError{"error", "probe_failed", "Antigravity could not report subscription quota."}
 	quotaTimedOut              = QuotaError{"error", "timeout", "The Antigravity subscription quota check timed out."}
 	errQuotaCache              = errors.New("could not update the Antigravity subscription quota cache")
 )
 
+// parseQuotaUsage reports false for output it does not recognize. A recognized
+// answer can still have no groups: some plans have no metered quota.
 func parseQuotaUsage(raw []byte) ([]QuotaGroup, bool) {
 	var usage struct {
 		Status  string `json:"status"`
@@ -96,10 +101,7 @@ func parseQuotaUsage(raw []byte) ([]QuotaGroup, bool) {
 	}
 	var groups []QuotaGroup
 	for _, g := range usage.Command.Data.Groups {
-		if strings.TrimSpace(g.Name) == "" {
-			continue
-		}
-		group := QuotaGroup{Name: g.Name}
+		group := QuotaGroup{Name: strings.TrimSpace(g.Name)}
 		for _, b := range g.Buckets {
 			if strings.TrimSpace(b.ID) == "" || (!b.Disabled && (b.Fraction == nil || *b.Fraction < 0 || *b.Fraction > 1)) {
 				continue
@@ -121,6 +123,16 @@ func parseQuotaUsage(raw []byte) ([]QuotaGroup, bool) {
 			group.Buckets = append(group.Buckets, bucket)
 		}
 		if len(group.Buckets) != 0 {
+			if group.Name == "" { // the group name is optional in agy's output
+				switch id := group.Buckets[0].ID; {
+				case strings.HasPrefix(id, "gemini-"):
+					group.Name = "Gemini Models"
+				case strings.HasPrefix(id, "3p-"):
+					group.Name = "Claude and GPT models"
+				default:
+					group.Name = "Antigravity"
+				}
+			}
 			sort.SliceStable(group.Buckets, func(i, j int) bool {
 				return quotaOrder(group.Buckets[i].Window, "5h", "weekly") < quotaOrder(group.Buckets[j].Window, "5h", "weekly")
 			})
@@ -130,7 +142,7 @@ func parseQuotaUsage(raw []byte) ([]QuotaGroup, bool) {
 	sort.SliceStable(groups, func(i, j int) bool {
 		return quotaOrder(groups[i].Name, "Gemini Models", "Claude and GPT models") < quotaOrder(groups[j].Name, "Gemini Models", "Claude and GPT models")
 	})
-	return groups, len(groups) != 0
+	return groups, true
 }
 
 func quotaOrder(value, first, second string) int {
@@ -211,7 +223,7 @@ func (m *Manager) RefreshQuota(ctx context.Context, force bool) (QuotaSnapshot, 
 }
 
 // RefreshNativeQuota is the app boundary. Never read or copy an isolated OAuth
-// file. The consented Windows default profile uses the official CLI directly.
+// file; older macOS accounts are linked for the official CLI (linkQuotaSignIn). The consented Windows default profile uses the official CLI directly.
 func (m *Manager) RefreshNativeQuota(ctx context.Context, force bool) (QuotaSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return QuotaSnapshot{}, err
@@ -275,7 +287,7 @@ func (m *Manager) startQuotaLocked(force bool) (*Manager, *quotaFlight, QuotaSna
 	if h.darwinNativeProfile() && !versionAtLeast(version, minDarwinNativeQuotaVersion) {
 		return nil, nil, quotaSnapshot(version, nil, &quotaNativeRuntimeOld), nil
 	}
-	if h.managed() && !h.ManagedNativeQuota() && r.pool.isolateUsage == nil {
+	if h.managed() && !h.ManagedQuota() && r.pool.isolateUsage == nil {
 		// Select and pin the policy under the same lock as quota admission.
 		// Never let a concurrent account switch choose a legacy token path.
 		return nil, nil, quotaSnapshot(version, nil, &quotaNativeProfileRequired), nil

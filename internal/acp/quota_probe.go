@@ -40,7 +40,9 @@ func quotaEnv(base []string, tmp string, isolated bool) []string {
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
 		key = strings.ToUpper(key)
-		if strings.HasPrefix(key, "AGY_") || strings.HasPrefix(key, "XDG_") {
+		// AGY_UNIFIED_LOGIN decides which stored sign-in is active; chats inherit
+		// it, so the quota check must too or it could report another account.
+		if (strings.HasPrefix(key, "AGY_") && key != "AGY_UNIFIED_LOGIN") || strings.HasPrefix(key, "XDG_") {
 			continue
 		}
 		switch key {
@@ -54,6 +56,45 @@ func quotaEnv(base []string, tmp string, isolated bool) []string {
 		env = append(env, entry)
 	}
 	return append(env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp, "NO_COLOR=1")
+}
+
+// agy 1.5.30+ can hold two sign-ins; the empty session marker selects the
+// unified one. The CLI makes that choice itself from these names.
+var quotaSignInFiles = []string{"antigravity-oauth-token", "antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"}
+
+// linkQuotaSignIn lets `agy usage` (which ignores --gemini-dir and
+// --app-data-dir) find the sign-in of an account in the older layout.
+// BotsTeam only creates links: it never opens or copies a credential. Link the
+// files, never their directory: a new agy process migrates settings out of its
+// app directory, and a token refresh there removes the unified-session marker.
+// A refreshed token replaces the link inside usageHome and is deleted with it.
+func linkQuotaSignIn(home, usageHome string) error {
+	from := filepath.Join(home, "profile", acpAppDataDir)
+	to := filepath.Join(usageHome, ".gemini", nativeQuotaAppDir)
+	for _, dir := range []string{filepath.Dir(from), from} {
+		if st, err := os.Lstat(dir); err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && !st.IsDir() {
+			return errQuotaIsolation
+		}
+	}
+	for _, dir := range []string{filepath.Dir(to), to} {
+		if err := safefile.CreatePrivateNamedDir(dir); err != nil {
+			return err
+		}
+	}
+	for _, name := range quotaSignInFiles {
+		target := filepath.Join(from, name)
+		st, err := os.Lstat(target)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !st.Mode().IsRegular() {
+			return errQuotaIsolation
+		}
+		if err := os.Symlink(target, filepath.Join(to, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type quotaOutput struct {
@@ -125,6 +166,14 @@ func (h *Manager) probeQuota(ctx context.Context, path string) (groups []QuotaGr
 		if err := configureWindowsNativeUsage(cmd, home, usageHome); err != nil {
 			return nil, &quotaFailed, nil
 		}
+	} else if h.darwinLinkedQuota() {
+		isolate := isolateUsageCommand
+		if fixture := h.root().pool.isolateUsage; fixture != nil {
+			isolate = fixture
+		}
+		if isolate(cmd, home, usageHome) != nil || linkQuotaSignIn(home, usageHome) != nil {
+			return nil, &quotaFailed, nil
+		}
 	} else if h.managed() {
 		// Only fixture processes can emulate a native profile on another OS.
 		// Never stage a legacy login or fall back to the user's default profile.
@@ -179,14 +228,21 @@ func (h *Manager) probeQuota(ctx context.Context, path string) (groups []QuotaGr
 			return nil, &quotaSignedOut, nil
 		case strings.Contains(diagnostic, `unexpected argument "usage"`), strings.Contains(diagnostic, "unexpected argument 'usage'"):
 			return nil, &quotaOldRuntime, nil
+		case strings.Contains(diagnostic, "dial tcp"), strings.Contains(diagnostic, "proxyconnect"), strings.Contains(diagnostic, "tls: "), strings.Contains(diagnostic, "x509: "):
+			return nil, &quotaNetwork, nil
 		default:
 			return nil, &quotaFailed, nil
 		}
 	}
-	if !stdout.full {
-		if groups, ok := parseQuotaUsage(stdout.data.Bytes()); ok {
-			return groups, nil, nil
-		}
+	if stdout.full {
+		return nil, &quotaUnreadable, nil
 	}
-	return nil, &quotaFailed, nil
+	groups, ok := parseQuotaUsage(stdout.data.Bytes())
+	switch {
+	case !ok:
+		return nil, &quotaUnreadable, nil
+	case len(groups) == 0:
+		return nil, &quotaNotMetered, nil
+	}
+	return groups, nil, nil
 }

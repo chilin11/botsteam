@@ -80,6 +80,17 @@ func (m *Manager) ManagedNativeQuota() bool {
 	return m.windowsNativeProfile() || m.darwinNativeProfile()
 }
 
+// darwinLinkedQuota: a macOS account in the older profile layout, whose
+// sign-in is linked into a temporary home for the official usage command.
+func (m *Manager) darwinLinkedQuota() bool {
+	return m.managed() && m.host() == "darwin" && m.profileLayout != darwinNativeProfileLayout
+}
+
+// ManagedQuota reports whether this isolated account's quota can be checked.
+func (m *Manager) ManagedQuota() bool {
+	return m.ManagedNativeQuota() || m.darwinLinkedQuota()
+}
+
 var configureDarwinNativeUsage = func(*exec.Cmd, string, string) error { return errQuotaIsolation }
 var protectDarwinNativeAccount = func(*exec.Cmd, string) error { return errQuotaIsolation }
 

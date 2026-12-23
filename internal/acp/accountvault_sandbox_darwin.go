@@ -109,13 +109,21 @@ func isolateUsageCommand(cmd *exec.Cmd, home, usageHome string) error {
 	if err != nil {
 		return err
 	}
-	// Unlike ACP, usage needs no access to the long-lived account profile.
-	// Allow ancestor metadata for traversal, not reads or writes of its data.
+	// Unlike ACP, usage needs only the account's sign-in from the long-lived
+	// profile, read-only (see linkQuotaSignIn). Allow ancestor metadata for
+	// traversal, not reads or writes of any other account data.
 	profile += `(deny file-read-data file-write*
   (require-all (subpath (param "OWN_HOME")) (require-not (subpath (param "USAGE_HOME")))))` + "\n"
-	args = append(args, "-D", "USAGE_HOME="+usageHome, "-p", profile, cmd.Path)
+	args = append(args, "-D", "USAGE_HOME="+usageHome)
+	for i, name := range quotaSignInFiles {
+		param := fmt.Sprintf("SIGN_IN%d", i)
+		args = append(args, "-D", param+"="+filepath.Join(home, "profile", acpAppDataDir, name))
+		profile += fmt.Sprintf("(allow file-read-data (literal (param %q)))\n", param)
+	}
+	args = append(args, "-p", profile, cmd.Path)
 	args = append(args, cmd.Args[1:]...)
-	cmd.Env = append(quotaEnv(cmd.Environ(), tmp, true), quotaFileTokenEnv+"=1",
+	// Older 1.5 releases need the SSH hint for file storage; later ones the flag.
+	cmd.Env = append(quotaEnv(cmd.Environ(), tmp, true), quotaFileTokenEnv+"=1", "SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0",
 		"HOME="+usageHome, "CFFIXED_USER_HOME="+usageHome,
 		"XDG_CONFIG_HOME="+filepath.Join(usageHome, ".config"), "XDG_DATA_HOME="+filepath.Join(usageHome, ".local/share"),
 		"XDG_CACHE_HOME="+filepath.Join(usageHome, ".cache"), "XDG_STATE_HOME="+filepath.Join(usageHome, ".local/state"))
@@ -205,9 +213,8 @@ func isolateDarwinAccountCommand(cmd *exec.Cmd, home string, native bool) error 
 	cmd.Env = append(cmd.Env, "HOME="+home, "CFFIXED_USER_HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local/share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "XDG_STATE_HOME="+filepath.Join(home, ".local/state"), "AGY_CLI_DISABLE_AUTO_UPDATE=true")
 	// A persistent Gradle daemon holds the vault's caches open after the run.
 	cmd.Env = append(cmd.Env, "GRADLE_OPTS="+strings.TrimSpace(gradleOpts+" -Dorg.gradle.daemon=false"))
-	if native {
-		cmd.Env = append(cmd.Env, quotaFileTokenEnv+"=1")
-	} else {
+	cmd.Env = append(cmd.Env, quotaFileTokenEnv+"=1")
+	if !native {
 		cmd.Env = append(cmd.Env, "AGY_ACP_FORCE_FILE_STORAGE=1", "SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0")
 	}
 	if gemini != "" {

@@ -257,6 +257,14 @@ test('a legacy profile kept after upgrade offers a new official login, not its c
   assert.deepEqual(f.calls, []);
 });
 
+test('fixed failure reasons have their own text and keep Retry', async () => {
+  for (const [reason_code, text] of [['network', /could not reach Google/], ['no_metered_quota', /no metered quota/], ['unexpected_output', /does not recognize the quota format/]]) {
+    const f = panel({ quota: { status: 'error', reason_code, message: 'fallback', last_attempt_at: iso(0) } });
+    assert.ok(f.texts().some(t => text.test(t)), reason_code);
+    assert.ok(f.byText('Retry'), reason_code);
+  }
+});
+
 test('Windows exposes the verified compatible installer version without changing a profile on render', () => {
   const f = panel({ compatible_runtime: '1.5.25', version: '1.5.27' });
   assert.ok(f.byText('Install compatible build 1.5.25'));

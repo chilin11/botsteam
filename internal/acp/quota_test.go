@@ -43,11 +43,27 @@ func TestParseQuotaUsage(t *testing.T) {
 		strings.Replace(quotaFixture, `"SUCCESS"`, `"ERROR"`, 1),
 		strings.Replace(quotaFixture, `"usage"`, `"help"`, 1),
 		quotaFixture + `{}`,
-		`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"All Models","buckets":[{"id":"bad"}]}]}}}`,
 	} {
 		if parsed, ok := parseQuotaUsage([]byte(invalid)); ok || len(parsed) != 0 {
 			t.Fatal("invalid usage accepted")
 		}
+	}
+}
+
+// agy omits the fraction when Google sent none, may omit a group's name, and
+// lists only informational groups for plans without metered quota.
+func TestParseQuotaUsageOptionalFields(t *testing.T) {
+	usage := func(groups string) []byte {
+		return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[` + groups + `]}}}`)
+	}
+	for _, empty := range []string{``, `{"name":"Shared pool"}`, `{"name":"All Models","buckets":[{"id":"no-data"}]}`} {
+		if groups, ok := parseQuotaUsage(usage(empty)); !ok || len(groups) != 0 {
+			t.Fatalf("%q: %+v %v", empty, groups, ok)
+		}
+	}
+	groups, ok := parseQuotaUsage(usage(`{"buckets":[{"id":"other","remaining_fraction":1}]},{"buckets":[{"id":"3p-5h","remaining_fraction":1}]},{"name":" ","buckets":[{"id":"gemini-5h","remaining_fraction":1}]}`))
+	if !ok || len(groups) != 3 || groups[0].Name != "Gemini Models" || groups[1].Name != "Claude and GPT models" || groups[2].Name != "Antigravity" {
+		t.Fatalf("unnamed groups: %+v", groups)
 	}
 }
 
@@ -56,8 +72,22 @@ func TestQuotaChildProcess(t *testing.T) {
 		return
 	}
 	switch os.Args[len(os.Args)-1] {
-	case "unstaged":
-		if _, err := os.Lstat(filepath.Join(os.Getenv("HOME"), ".gemini")); !errors.Is(err, os.ErrNotExist) {
+	case "linked":
+		app := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+		entries, err := os.ReadDir(app)
+		if err != nil || len(entries) != 3 {
+			os.Exit(1)
+		}
+		for _, entry := range entries {
+			raw, err := os.ReadFile(filepath.Join(app, entry.Name()))
+			if entry.Type() != os.ModeSymlink || err != nil || string(raw) != "sign-in "+entry.Name() {
+				os.Exit(1)
+			}
+		}
+		// What agy does after a token refresh: replace one name, drop the marker.
+		if os.WriteFile(filepath.Join(app, "new"), []byte("refreshed"), 0600) != nil ||
+			os.Rename(filepath.Join(app, "new"), filepath.Join(app, "antigravity-oauth-token")) != nil ||
+			os.Remove(filepath.Join(app, "antigravity-oauth-token-unified-session")) != nil {
 			os.Exit(1)
 		}
 		fallthrough
@@ -68,6 +98,12 @@ func TestQuotaChildProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "private CLI diagnostic that must not be returned")
 		fmt.Fprintln(os.Stdout, "private CLI output that must not be returned")
 		os.Exit(1)
+	case "offline":
+		fmt.Fprintln(os.Stderr, "Error: retrieving quota summary: private detail: dial tcp: lookup host: no such host")
+		os.Exit(1)
+	case "unmetered":
+		fmt.Fprintln(os.Stdout, `{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}`)
+		os.Exit(0)
 	case "signed-out":
 		fmt.Fprintln(os.Stderr, "please sign in")
 		os.Exit(1)
@@ -137,8 +173,10 @@ func quotaAccount(t *testing.T, version string) (*Manager, *Manager, string) {
 			t.Fatal(err)
 		}
 	}
-	if err := safefile.CreatePrivateFile(filepath.Join(home, "profile", acpAppDataDir, "login-fixture"), []byte("opaque fixture")); err != nil {
-		t.Fatal(err)
+	for _, name := range quotaSignInFiles {
+		if err := safefile.CreatePrivateFile(filepath.Join(home, "profile", acpAppDataDir, name), []byte("sign-in "+name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return m, h, home
 }
@@ -163,7 +201,7 @@ func TestQuotaSharedLeaseSingleFlightAndFailureKeepsSuccess(t *testing.T) {
 	var usageHome string
 	m.pool.isolateUsage = func(cmd *exec.Cmd, leased, staged string) error {
 		usageHome = staged
-		path := filepath.Join(staged, ".gemini", "antigravity-cli", "login-fixture")
+		path := filepath.Join(staged, ".gemini")
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) || leased != home || filepath.Dir(staged) != filepath.Join(home, "tmp") {
 			return errors.New("credential staged before platform guard or in wrong directory")
 		}
@@ -182,7 +220,7 @@ func TestQuotaSharedLeaseSingleFlightAndFailureKeepsSuccess(t *testing.T) {
 		}
 		close(start)
 		<-unblock
-		return quotaCommand("unstaged")
+		return quotaCommand("linked")
 	}
 	results := make(chan QuotaSnapshot, 2)
 	errs := make(chan error, 2)
@@ -206,6 +244,11 @@ func TestQuotaSharedLeaseSingleFlightAndFailureKeepsSuccess(t *testing.T) {
 	if _, err := os.Lstat(usageHome); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("usage home not retired: %v", err)
 	}
+	for _, name := range quotaSignInFiles {
+		if raw, err := os.ReadFile(filepath.Join(home, "profile", acpAppDataDir, name)); err != nil || string(raw) != "sign-in "+name {
+			t.Fatalf("the quota check changed the account's sign-in: %q %v", raw, err)
+		}
+	}
 	accounts, _, err := m.AccountSummaries()
 	if err != nil || len(accounts) != 2 || accounts[0].Quota != nil || accounts[1].Quota == nil || h.Status().Quota == nil {
 		t.Fatalf("missing or cross-account cache: %v", err)
@@ -225,7 +268,7 @@ func TestQuotaSharedLeaseSingleFlightAndFailureKeepsSuccess(t *testing.T) {
 	}
 	m.testCommand = func(...string) *exec.Cmd { return quotaCommand("oversize") }
 	stale, err := h.RefreshQuota(t.Context(), true)
-	if err != nil || stale.Status != "ok" || stale.CheckedAt != q.CheckedAt || stale.LastError == nil || stale.LastError.ReasonCode != "probe_failed" || !stale.LastAttemptAt.After(q.LastAttemptAt) {
+	if err != nil || stale.Status != "ok" || stale.CheckedAt != q.CheckedAt || stale.LastError == nil || stale.LastError.ReasonCode != "unexpected_output" || !stale.LastAttemptAt.After(q.LastAttemptAt) {
 		t.Fatalf("failed probe replaced previous data: %+v %v", stale, err)
 	}
 	restarted := NewManager(filepath.Dir(m.dir))
@@ -334,22 +377,25 @@ func TestQuotaConsentRevocationCancelsAndClears(t *testing.T) {
 
 func TestQuotaRejectsLinkedCredential(t *testing.T) {
 	m, h, home := quotaAccount(t, "1.5.22")
-	token := filepath.Join(home, "profile", acpAppDataDir, "login-fixture")
+	token := filepath.Join(home, "profile", acpAppDataDir, quotaSignInFiles[0])
 	if err := os.Rename(token, token+".real"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(token+".real", token); err != nil {
 		t.Skipf("host cannot create a test symlink: %v", err)
 	}
-	m.testCommand = func(...string) *exec.Cmd { panic("linked login must never be staged") }
+	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
+	m.testCommand = func(...string) *exec.Cmd { return quotaCommand("ok") }
+	m.testQuotaProcess = func(*exec.Cmd) (quotaProcess, error) { panic("a linked sign-in must never be used") }
 	q, err := h.RefreshQuota(t.Context(), true)
-	if err != nil || q.ReasonCode != "native_profile_required" {
+	if err != nil || q.ReasonCode != "probe_failed" {
 		t.Fatalf("linked credential accepted or leaked: %+v %v", q, err)
 	}
 }
 
 func TestNativeQuotaNeverLaunchesWithLegacyManagedCredentials(t *testing.T) {
 	m, h, _ := quotaAccount(t, "1.5.27")
+	m.hostOS = "windows" // macOS links the older sign-in instead
 	m.testCommand = func(...string) *exec.Cmd {
 		panic("native-only quota must not launch for a legacy managed login")
 	}
@@ -358,6 +404,25 @@ func TestNativeQuotaNeverLaunchesWithLegacyManagedCredentials(t *testing.T) {
 		if err != nil || s.ReasonCode != "native_profile_required" || len(s.Groups) != 0 {
 			t.Fatalf("native quota: %+v %v", s, err)
 		}
+	}
+}
+
+func TestQuotaFailureReasons(t *testing.T) {
+	for mode, want := range map[string]string{"offline": "network", "unmetered": "no_metered_quota", "oversize": "unexpected_output", "signed-out": "not_signed_in", "failure": "probe_failed"} {
+		m, h, _ := quotaAccount(t, "1.6.3")
+		m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
+		m.testCommand = func(...string) *exec.Cmd { return quotaCommand(mode) }
+		q, err := h.RefreshQuota(t.Context(), true)
+		if err != nil || q.ReasonCode != want || strings.Contains(q.Message, "private") {
+			t.Errorf("%s: %+v %v", mode, q, err)
+		}
+	}
+}
+
+func TestQuotaKeepsUnifiedSignInChoice(t *testing.T) {
+	env := quotaEnv([]string{"AGY_UNIFIED_LOGIN=0", "AGY_OTHER=1", "XDG_DATA_HOME=/x"}, "/tmp/x", true)
+	if !slices.Contains(env, "AGY_UNIFIED_LOGIN=0") || slices.Contains(env, "AGY_OTHER=1") || slices.Contains(env, "XDG_DATA_HOME=/x") {
+		t.Fatalf("quota environment: %v", env)
 	}
 }
 
