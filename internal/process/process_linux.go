@@ -3,14 +3,19 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func proc(pid int) (state string, group int, start string, err error) {
 	b, e := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(e, syscall.ESRCH) { // exited between open and read
+		e = os.ErrNotExist
+	}
 	if e != nil {
 		err = e
 		return
