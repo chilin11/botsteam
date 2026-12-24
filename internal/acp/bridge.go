@@ -9,12 +9,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"botsteam/internal/piruntime"
 	"botsteam/internal/safefile"
+	"botsteam/internal/sshmcp"
 )
 
 type bridge struct {
@@ -35,21 +38,25 @@ type bridge struct {
 
 	sessionID string
 	resumed   bool
+	fresh     bool // one clean startup after an unusable native resume
 	sidecar   string
 
-	mu          sync.Mutex
-	model       string
-	models      []Model
-	active      bool
-	turnCtx     context.Context
-	turnCancel  context.CancelFunc
-	text        strings.Builder
-	messageOpen bool
-	tools       map[string]*toolState
-	last        json.RawMessage // last completed assistant message
-	toolDenial  string          // most recent denied tool in this turn (fixed code)
-	compacting  bool            // a native /compact turn is running; its updates never become chat output
-	compactText strings.Builder // bounded text agy reported for the /compact turn
+	mu           sync.Mutex
+	model        string
+	modelOption  bool
+	models       []Model
+	active       bool
+	turnCtx      context.Context
+	turnCancel   context.CancelFunc
+	lastProgress time.Time
+	asking       bool
+	text         strings.Builder
+	messageOpen  bool
+	tools        map[string]*toolState
+	last         json.RawMessage // last completed assistant message
+	toolDenial   string          // most recent denied tool in this turn (fixed code)
+	compacting   bool            // a native /compact turn is running; its updates never become chat output
+	compactText  strings.Builder // bounded text agy reported for the /compact turn
 
 	stopOnce sync.Once
 	stopErr  error
@@ -103,54 +110,59 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 			browserRuntime, browserErr = m.root().prepareHeadless(headlessCtx, cfg.WorkDir)
 		}()
 	}
-	waitHeadless := func() {
+	var resumeErr error
+	retriedOpen := false
+	for {
+		b := &bridge{m: m, cfg: cfg, rewrite: rewrite, fresh: resumeErr != nil, tools: map[string]*toolState{}, done: make(chan struct{})}
+		b.inR, b.inW = io.Pipe()
+		b.outR, b.outW = io.Pipe()
+		b.reportStartupPhase("spawning_process")
+		if b.proc, err = m.startMode(ctx, cfg.WorkDir, b.handle, startOptions{ssh: ssh, localTools: !ssh && !cfg.ACPResumeOnly, coordinator: cfg.ACPCoordinatorSocket != "", delivery: cfg.ACPDeliverySocket != "", elicitation: b.asksUser(), onPhase: b.reportStartupPhase}); err != nil {
+			if headlessDone != nil {
+				cancelHeadless()
+				<-headlessDone
+			}
+			release()
+			return nil, errors.Join(resumeErr, err)
+		}
 		if headlessDone != nil {
 			<-headlessDone
 			cancelHeadless()
+			headlessDone = nil
 		}
-	}
-	b := &bridge{m: m, cfg: cfg, rewrite: rewrite, release: release, tools: map[string]*toolState{}, done: make(chan struct{})}
-	b.inR, b.inW = io.Pipe()
-	b.outR, b.outW = io.Pipe()
-	b.reportStartupPhase("spawning_process")
-	if b.proc, err = m.startMode(ctx, cfg.WorkDir, b.handle, startOptions{ssh: ssh, coordinator: cfg.ACPCoordinatorSocket != "", delivery: cfg.ACPDeliverySocket != "", elicitation: b.asksUser(), onPhase: b.reportStartupPhase}); err != nil {
-		if cancelHeadless != nil {
-			cancelHeadless()
-			<-headlessDone
+		if wantBrowser {
+			b.browserErr = browserErr
+			if browserErr == nil && b.proc.appendPrompt {
+				browserRuntime.seatbelt = m.managed() && m.host() == "darwin"
+				server := browserRuntime.server(b.proc.tmp)
+				b.browser = &server
+			} else if browserErr == nil {
+				b.browserErr = errors.New("update Antigravity to receive ACP browser instructions")
+			}
 		}
-		release()
-		return nil, err
-	}
-	waitHeadless()
-	if err := ctx.Err(); err != nil {
-		b.shutdown()
-		return nil, err
-	}
-	if cfg.ACPCoordinatorSocket != "" && !b.proc.appendPrompt {
-		b.shutdown()
-		return nil, errors.Join(errors.New("ACP coordination requires systemPrompt.append support"), b.stopErr)
-	}
-	if ssh && !b.proc.appendPrompt {
-		b.shutdown()
-		return nil, errors.Join(errors.New("SSH ACP requires systemPrompt.append support"), b.stopErr)
-	}
-	if wantBrowser {
-		b.browserErr = browserErr
-		if browserErr == nil && b.proc.appendPrompt {
-			browserRuntime.seatbelt = m.managed() && m.host() == "darwin"
-			server := browserRuntime.server(b.proc.tmp)
-			b.browser = &server
-		} else if browserErr == nil {
-			b.browserErr = errors.New("update Antigravity to receive ACP browser instructions")
+		if err = b.openSession(ctx); err != nil {
+			// session/new may already have succeeded before saving its sidecar failed.
+			b.shutdown()
+			// Keep the same account lease, but never overlap process trees or replay a prompt.
+			if resumeErr == nil && !cfg.ACPResumeOnly && b.stopErr == nil && ctx.Err() == nil && m.suspension() == nil {
+				// Both new and resume fetch upstream metadata. Retry a stalled
+				// open before giving up the saved session, never a sent prompt.
+				if !retriedOpen && b.sessionID == "" && errors.Is(err, context.DeadlineExceeded) {
+					retriedOpen = true
+					continue
+				}
+				if errors.Is(err, errResumeFailed) {
+					resumeErr = err
+					continue
+				}
+			}
+			release()
+			return nil, errors.Join(err, resumeErr, b.stopErr)
 		}
+		b.release = release
+		go b.serve()
+		return b, nil
 	}
-	if err = b.openSession(ctx); err != nil {
-		// session/new may already have succeeded before saving its sidecar failed.
-		b.shutdown()
-		return nil, errors.Join(err, b.stopErr)
-	}
-	go b.serve()
-	return b, nil
 }
 
 // --- ProcessTransport ---
@@ -185,7 +197,9 @@ func (b *bridge) shutdown() {
 		_ = b.outW.Close()
 		// stop installs a quarantine lease before this Run releases its own
 		// reservation if the process tree was not confirmed empty.
-		b.release()
+		if b.release != nil {
+			b.release()
+		}
 		close(b.done)
 	})
 }
@@ -234,14 +248,23 @@ const coordinatorDispatchHint = `Use this Run's botsteam-coordinator MCP for tea
 - For a single task use delegate_task; for multiple tasks use delegate_tasks with a stable plan_id and unique keys. Put shared repo paths, build commands or settled contracts once in shared_context so parallel shards share them without re-reading the same docs; declare disjoint relative owned_paths on concurrent write tasks so write-scope conflicts are caught upfront. Use depends_on only for keys in this batch: if architecture needs design, put "depends_on":["ux_design"] on architecture. Omit it when the work is independent. dependency_task_ids accepts completed children of this coordinator root or completed deliverables from an earlier settled turn in this exact conversation (never pending, failed, or other-conversation tasks).
 - If Antigravity's wrapper advertises toolSummary, include it as a short top-level string, separate from the plan's summary. Keep any pre-call update to one short sentence alongside the tool call; don't send a separate plan preview. Only say work was dispatched after an acceptance receipt. If validation rejects the plan, correct the reported fields rather than replan the work. After a successful delegation or workflow_run, end this turn; BotsTeam resumes you with the deliveries.`
 
+var errResumeFailed = errors.New("Antigravity could not restore the session")
+
 func (b *bridge) openSession(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if b.cfg.ACPCoordinatorSocket != "" && !b.proc.appendPrompt {
+		return errors.New("ACP coordination requires systemPrompt.append support")
+	}
+	if b.cfg.ACPRemoteSocket != "" && !b.proc.appendPrompt {
+		return errors.New("SSH ACP requires systemPrompt.append support")
+	}
 	sidecar, err := b.sessionFiles()
 	if err != nil {
 		return err
 	}
 	b.sidecar = sidecar
-	callCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	agyMeta := map[string]any{}
 	appendPrompt := b.cfg.SystemPrompt
 	servers := []stdioMCPServer{}
@@ -266,6 +289,17 @@ func (b *bridge) openSession(ctx context.Context) error {
 		appendPrompt += unavailableBrowserHint(b.browserErr)
 	}
 	if b.cfg.ACPRemoteSocket == "" {
+		if socket := b.cfg.ACPHostShellSocket; runtime.GOOS == "darwin" && socket != "" && !b.cfg.ACPResumeOnly && b.cfg.Env["BOTSTEAM_READ_ONLY"] != "1" && b.cfg.Env["BOTSTEAM_REVIEW_ONLY"] != "1" {
+			if !privateDir(filepath.Dir(socket)) {
+				return errors.New("private HostShell socket directory required")
+			}
+			server, err := socketServer(socket, sshmcp.HostShellServerName, coordinatorRelayCommand)
+			if err != nil {
+				return err
+			}
+			servers = append(servers, server)
+			appendPrompt += "\n\n" + hostShellHint
+		}
 		servers = append(servers, projectMCPServers(b.cfg.MCPSnapshot)...) // the project's own MCP, handed to agy as-is
 	}
 	if b.cfg.ACPCoordinatorSocket != "" {
@@ -311,18 +345,24 @@ func (b *bridge) openSession(ctx context.Context) error {
 	if len(servers) > 0 {
 		b.reportStartupPhase("waiting_mcp")
 	}
-	if prev := b.readSidecar(); prev.SessionID != "" && prev.CWD == b.cfg.WorkDir && b.proc.resume {
+	if prev := b.readSidecar(); !b.fresh && prev.SessionID != "" && prev.CWD == b.cfg.WorkDir && b.proc.resume {
 		b.reportStartupPhase("resuming_session")
-		if err = b.proc.conn.Call(callCtx, "session/resume", params(map[string]any{"sessionId": prev.SessionID}), &res); err == nil {
-			b.sessionID = prev.SessionID
-			b.resumed = true
-		} else if errors.Is(err, ErrSuspended) {
-			return err // never fall back to session/new after suspension
-		} else if authRequired(err) {
-			return ErrNotSignedIn
-		} else if b.cfg.ACPResumeOnly {
-			return fmt.Errorf("Antigravity could not reopen this conversation: %w", err)
+		resumeCtx, cancel := context.WithTimeout(ctx, b.m.root().sessionTimeout)
+		err = b.proc.conn.Call(resumeCtx, "session/resume", params(map[string]any{"sessionId": prev.SessionID}), &res)
+		cancel()
+		if err != nil {
+			if errors.Is(err, ErrSuspended) {
+				return err
+			}
+			if authRequired(err) {
+				return ErrNotSignedIn
+			}
+			return fmt.Errorf("%w: session/resume: %w", errResumeFailed, startupFailure(err))
 		}
+		b.mu.Lock()
+		b.sessionID = prev.SessionID
+		b.mu.Unlock()
+		b.resumed = true
 	}
 	if b.sessionID == "" && b.cfg.ACPResumeOnly {
 		// Never create a native session or overwrite this chat's resume pointer.
@@ -331,22 +371,21 @@ func (b *bridge) openSession(ctx context.Context) error {
 	if b.sessionID == "" {
 		b.reportStartupPhase("creating_session")
 		res = newSessionResult{}
-		if err = b.proc.conn.Call(callCtx, "session/new", params(nil), &res); err != nil {
+		newCtx, cancel := context.WithTimeout(ctx, b.m.root().sessionTimeout)
+		err = b.proc.conn.Call(newCtx, "session/new", params(nil), &res)
+		cancel()
+		if err != nil {
 			if authRequired(err) {
 				return ErrNotSignedIn
 			}
-			return fmt.Errorf("Antigravity could not open a session: %w", err)
+			return fmt.Errorf("Antigravity could not open a session: session/new: %w", startupFailure(err))
 		}
 		if !safeSessionID.MatchString(res.SessionID) {
 			return errors.New("Antigravity returned an invalid session ID")
 		}
+		b.mu.Lock()
 		b.sessionID = res.SessionID
-		if b.sidecar != "" {
-			raw, _ := json.Marshal(sessionSidecar{SessionID: b.sessionID, CWD: b.cfg.WorkDir})
-			if err = writeFileAtomic(b.sidecar, raw); err != nil {
-				return err
-			}
-		}
+		b.mu.Unlock()
 	}
 	if err := b.proc.bindSSHSession(b.sessionID, b.cfg.ACPCoordinatorSocket != "", b.cfg.ACPDeliverySocket != ""); err != nil {
 		return fmt.Errorf("bind native SSH session: %w", err)
@@ -355,8 +394,90 @@ func (b *bridge) openSession(ctx context.Context) error {
 	if len(b.models) == 0 {
 		b.models = b.m.readProbe().Models
 	}
-	b.model = res.Models.CurrentModelID
-	// Leave Antigravity's own session mode unchanged.
+	current, option := res.modelOption()
+	b.modelOption = option
+	if res.Models.CurrentModelID != "" {
+		current = res.Models.CurrentModelID
+	}
+	// agy can advertise a current model before binding it to the executor.
+	// Leave an explicit selection unconfirmed until the native write succeeds.
+	if b.cfg.ModelID == "" {
+		b.model = current
+	} else if b.cfg.ACPResumeOnly {
+		if option && res.confirmsModel(b.cfg.ModelID) {
+			b.model = b.cfg.ModelID
+		} else {
+			b.model = current
+		}
+	}
+	if (b.resumed || b.fresh) && b.cfg.ModelID != "" && b.model != b.cfg.ModelID {
+		b.reportStartupPhase("confirming_model")
+		if err := b.setModel(ctx, b.cfg.ModelID); err != nil {
+			if !b.resumed || errors.Is(err, ErrSuspended) || errors.Is(err, ErrNotSignedIn) {
+				return err
+			}
+			return fmt.Errorf("%w: %w", errResumeFailed, err)
+		}
+	}
+	if !b.resumed && b.sidecar != "" {
+		raw, _ := json.Marshal(sessionSidecar{SessionID: b.sessionID, CWD: b.cfg.WorkDir})
+		if err = writeFileAtomic(b.sidecar, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ACP error messages and data can contain request content and credentials.
+func startupFailure(err error) error {
+	var rpc *RPCError
+	if errors.As(err, &rpc) {
+		return fmt.Errorf("ACP error %d", rpc.Code)
+	}
+	return err
+}
+
+func (b *bridge) setModel(ctx context.Context, model string) error {
+	b.mu.Lock()
+	current := b.model
+	b.mu.Unlock()
+	if model != "" && model == current {
+		return nil
+	}
+	listed := func(entry Model) bool { return entry.ID == model }
+	if model == "" || (!b.modelOption && !slices.ContainsFunc(b.models, listed) && !slices.ContainsFunc(b.m.readProbe().Models, listed)) {
+		return piruntime.ACPModelFailure(piruntime.ACPModelMissing)
+	}
+	ctx, cancel := context.WithTimeout(ctx, piruntime.ACPModelTimeout)
+	defer cancel()
+	var err error
+	if b.modelOption {
+		var result sessionConfig
+		err = b.proc.conn.Call(ctx, "session/set_config_option", map[string]string{"sessionId": b.sessionID, "configId": "model", "value": model}, &result)
+		if err == nil && !result.confirmsModel(model) {
+			return piruntime.ACPModelFailure(piruntime.ACPModelMismatch)
+		}
+	} else {
+		err = b.proc.conn.Call(ctx, "session/set_model", map[string]string{"sessionId": b.sessionID, "modelId": model}, nil)
+	}
+	if err != nil {
+		var rpc *RPCError
+		switch {
+		case errors.Is(err, ErrSuspended), errors.Is(err, context.Canceled):
+			return err
+		case authRequired(err):
+			return ErrNotSignedIn
+		case errors.Is(err, context.DeadlineExceeded):
+			return piruntime.ACPModelFailure(piruntime.ACPModelTimedOut)
+		case errors.As(err, &rpc):
+			return piruntime.ACPModelFailure(fmt.Sprintf("%s: %d", piruntime.ACPModelRejected, rpc.Code))
+		default:
+			return piruntime.ACPModelFailure(piruntime.ACPModelDisconnected)
+		}
+	}
+	b.mu.Lock()
+	b.model = model
+	b.mu.Unlock()
 	return nil
 }
 
@@ -445,42 +566,14 @@ func (b *bridge) command(id, kind string, cmd map[string]json.RawMessage) {
 	case "set_model":
 		model := str("modelId")
 		if p := str("provider"); p != "" && p != ProviderID {
-			b.respond(id, kind, nil, errors.New("Antigravity Bots only use Antigravity models"))
+			b.respond(id, kind, nil, errors.New(piruntime.ACPModelProvider))
 			return
 		}
-		advertised := false
-		for _, entry := range b.models {
-			if model != "" && model == entry.ID {
-				advertised = true
-				break
-			}
+		err := b.setModel(context.Background(), model)
+		if errors.Is(err, ErrNotSignedIn) {
+			err = errors.New(piruntime.ACPModelAuth)
 		}
-		if !advertised {
-			b.respond(id, kind, nil, errors.New("model not advertised by Antigravity for this client"))
-			return
-		}
-		b.mu.Lock()
-		current := b.model
-		b.mu.Unlock()
-		if model == current {
-			b.respond(id, kind, nil, nil) // already the session's model: skip a round-trip
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err := b.proc.conn.Call(ctx, "session/set_model", map[string]string{"sessionId": b.sessionID, "modelId": model}, nil)
-		cancel()
-		if err != nil {
-			if errors.Is(err, ErrSuspended) {
-				b.respond(id, kind, nil, err)
-				return
-			}
-			b.respond(id, kind, nil, fmt.Errorf("Antigravity model %q is unavailable for this account", model))
-			return
-		}
-		b.mu.Lock()
-		b.model = model
-		b.mu.Unlock()
-		b.respond(id, kind, nil, nil)
+		b.respond(id, kind, nil, err)
 	case "prompt":
 		var images []piruntime.ImageContent
 		_ = json.Unmarshal(cmd["images"], &images)
@@ -526,8 +619,9 @@ func (b *bridge) startPrompt(id, message string, images []piruntime.ImageContent
 		return
 	}
 	b.active, b.prompted = true, true
-	b.turnCtx, b.turnCancel = context.WithCancel(context.Background())
-	ctx := b.turnCtx
+	ctx, cancel := context.WithCancelCause(context.Background())
+	b.turnCtx, b.turnCancel = ctx, func() { cancel(nil) }
+	b.lastProgress, b.asking = time.Now(), false
 	b.steers, b.steerClosed = nil, false
 	b.sendMu.Lock() // released once runPrompt has written this prompt: steers go after it
 	b.text.Reset()
@@ -537,7 +631,11 @@ func (b *bridge) startPrompt(id, message string, images []piruntime.ImageContent
 	b.toolDenial = ""
 	b.mu.Unlock()
 	b.respond(id, "prompt", map[string]string{"disposition": "started"}, nil)
-	go b.runPrompt(ctx, message, images)
+	go b.watchProgress(ctx, cancel)
+	go func() {
+		defer cancel(nil)
+		b.runPrompt(ctx, message, images)
+	}()
 }
 
 func (b *bridge) runPrompt(ctx context.Context, message string, images []piruntime.ImageContent) {
@@ -601,6 +699,10 @@ func (b *bridge) runPrompt(ctx context.Context, message string, images []pirunti
 	res.StopReason = r.stopReason
 	err := r.err
 	stopWatching()
+	if errors.Is(err, context.Canceled) && context.Cause(ctx) == errNoProgress {
+		err = errNoProgress
+		_ = b.proc.conn.Notify("session/cancel", map[string]string{"sessionId": b.sessionID})
+	}
 	if errors.Is(err, errSuspendWoken) && ctx.Err() == nil {
 		// Another Run on this account recorded a suspension: stop this agy turn
 		// too instead of letting it keep calling the suspended account.
@@ -654,7 +756,7 @@ func (b *bridge) runPrompt(ctx context.Context, message string, images []pirunti
 	}
 	msg := map[string]any{"role": "assistant", "stopReason": stop, "content": []map[string]string{{"type": "text", "text": text}}}
 	if stop == "error" {
-		if errors.Is(err, ErrSuspended) {
+		if errors.Is(err, ErrSuspended) || err == errNoProgress {
 			msg["errorMessage"] = err.Error()
 		} else {
 			classified := classify(errText, res.StopReason == "refusal")
@@ -691,6 +793,13 @@ func (b *bridge) runPrompt(ctx context.Context, message string, images []pirunti
 }
 
 // --- ACP side ---
+// Notifications and requests can race the reply that establishes sessionID.
+func (b *bridge) matchesSession(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return id != "" && id == b.sessionID
+}
+
 func (b *bridge) handle(method string, params json.RawMessage, reply func(any, *RPCError)) {
 	switch method {
 	case "session/update":
@@ -715,7 +824,7 @@ func (b *bridge) update(params json.RawMessage) {
 			Content       json.RawMessage `json:"content"`
 		} `json:"update"`
 	}
-	if json.Unmarshal(params, &p) != nil || p.SessionID != b.sessionID {
+	if json.Unmarshal(params, &p) != nil || !b.matchesSession(p.SessionID) {
 		return
 	}
 	b.mu.Lock()
@@ -766,6 +875,9 @@ func (b *bridge) update(params json.RawMessage) {
 			b.tool(p.Update.SessionUpdate == "tool_call", u.Update)
 		}
 	case "plan":
+		b.mu.Lock()
+		b.lastProgress = time.Now()
+		b.mu.Unlock()
 		b.plan(params)
 	}
 }
@@ -773,7 +885,15 @@ func (b *bridge) update(params json.RawMessage) {
 func (b *bridge) openMessage() {
 	b.mu.Lock()
 	open := b.messageOpen
+	b.lastProgress = time.Now()
 	b.messageOpen = true
+	// Model output proves earlier tool calls that omitted a terminal update are
+	// no longer blocking generation; keep their receipt state for endTools().
+	for _, st := range b.tools {
+		if !st.ended {
+			st.superseded = true
+		}
+	}
 	b.mu.Unlock()
 	if !open {
 		b.emit(map[string]any{"type": "message_start", "message": map[string]string{"role": "assistant"}})

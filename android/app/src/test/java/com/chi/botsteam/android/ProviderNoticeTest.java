@@ -1,5 +1,6 @@
 package com.chi.botsteam.android;
 
+import org.json.JSONObject;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -7,6 +8,33 @@ public class ProviderNoticeTest {
     private static final String POOL = "upstream_auth_unavailable";
     private static ProviderNotice retry(String category, Object status, String detail) {
         return ProviderNotice.retry(category, status, detail, 2, 10, 1250);
+    }
+    @Test public void startupPhaseTracksOnlyTheActiveRunAndClearsOnReadyOrFailure() throws Exception {
+        ChatState chat = new ChatState("p");
+        JSONObject task = new JSONObject().put("id", "task").put("status", "running").put("run_id", "r");
+        JSONObject event = new JSONObject().put("task_id", "task").put("run_id", "r").put("type", "startup_phase");
+        chat.event(event.put("id", 1).put("payload", "{\"phase\":\"resuming_session\"}"));
+        assertEquals("正在恢复历史会话…", ChatState.startupLabel(chat.inspectionRun(task), true, ""));
+        assertEquals("Queued", ChatState.startupLabel(chat.inspectionRun(task.put("run_id", "other")), false, "Queued"));
+        task.put("run_id", "r");
+        chat.event(event.put("id", 2).put("payload", "{\"phase\":\"private\"}"));
+        assertEquals("", ChatState.startupLabel(chat.inspectionRun(task), false, ""));
+        chat.event(event.put("id", 3).put("payload", "{\"phase\":\"creating_session\"}"));
+        assertEquals("Creating new session…", ChatState.startupLabel(chat.inspectionRun(task), false, ""));
+        chat.event(event.put("id", 4).put("type", "run_ready"));
+        assertEquals("", ChatState.startupLabel(chat.inspectionRun(task), false, ""));
+        chat.event(event.put("id", 5).put("type", "startup_phase"));
+        chat.event(event.put("id", 6).put("type", "task_failed").put("payload", "{\"pi_failure\":{\"source\":\"agent\",\"code\":\"acp_no_progress\"}}"));
+        assertEquals("", ChatState.startupLabel(chat.inspectionRun(task), false, ""));
+        assertTrue(chat.inspectionRun(task).failure.failureText(true, null).contains("长时间没有响应"));
+    }
+    @Test public void acpStallUsesFixedAgentDiagnosisOnly() {
+        ProviderNotice failure = ProviderNotice.failure("agent", "acp_no_progress", 503, "private", 60);
+        assertTrue(failure.failureText(true, null).contains("未自动重发"));
+        String english = failure.failureText(false, null);
+        assertTrue(english.contains("Check completed actions before retrying"));
+        assertFalse(english.contains("private") || english.contains("503") || english.contains("resets"));
+        assertTrue(ProviderNotice.failure("model", "acp_no_progress", null, "").failureText(false, null).contains("Cause unknown"));
     }
     @Test public void displaysObservedAttemptAndIntervalInBothLanguages() {
         ProviderNotice r = retry("overloaded", 503L, POOL);

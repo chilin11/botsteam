@@ -18,10 +18,17 @@ func (b *bridge) permission(params json.RawMessage) any {
 		ToolCall  acpToolCall        `json:"toolCall"`
 		Options   []permissionOption `json:"options"`
 	}
-	if json.Unmarshal(params, &p) != nil || p.SessionID != b.sessionID {
+	if json.Unmarshal(params, &p) != nil || !b.matchesSession(p.SessionID) {
 		return cancelled
 	}
 	if b.cfg.ACPRemoteSocket != "" && !sshPermissionTitleMode(p.ToolCall.Title, b.cfg.ACPCoordinatorSocket != "", b.cfg.ACPDeliverySocket != "") {
+		if p.ToolCall.ToolCallID != "" {
+			b.mu.Lock()
+			if st := b.tools[p.ToolCall.ToolCallID]; st != nil && !st.ended {
+				st.superseded = true
+			}
+			b.mu.Unlock()
+		}
 		return cancelled
 	}
 	b.mu.Lock()

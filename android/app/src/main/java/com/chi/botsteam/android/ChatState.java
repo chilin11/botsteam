@@ -178,13 +178,16 @@ final class ChatState {
         // A step's own time starts after any wait for earlier steps, the chat or a run slot.
         if (run.started.isEmpty() && !(type.equals("task_phase") && QUEUE_PHASES.contains(string(json(payload), "phase")))) run.started = run.lastTime;
         switch (type) {
+            case "startup_phase": run.startupPhase = string(json(payload), "phase"); break;
+            case "run_ready": case "run_prompt_input": run.startupPhase = ""; break;
             case "todo_update": run.progress.checklist(json(payload).optJSONArray("todos")); progressVersion++; break;
             case "model_observation": run.progress.observation(json(payload).optJSONObject("run_speed")); progressVersion++; break;
             case "context_usage": run.progress.usage(json(payload)); progressVersion++; break;
             case "assistant_message_start": case "assistant_message_end":
                 run.boundary(json(payload).opt("index"), type.equals("assistant_message_end")); break;
-            case "text_delta": run.append(Kind.SPEECH, payload, id, run.lastTime); break;
-            case "thinking_delta": run.append(Kind.THOUGHT, payload, id, run.lastTime); break;
+            case "text_delta": case "thinking_delta":
+                run.startupPhase = "";
+                run.append(type.equals("text_delta") ? Kind.SPEECH : Kind.THOUGHT, payload, id, run.lastTime); break;
             case "run_starting": run.employee = payload; break;
             case "persist_round": {
                 JSONObject progress = json(payload);
@@ -216,6 +219,7 @@ final class ChatState {
                 if (!Boolean.FALSE.equals(json(payload).opt("success"))) run.retry = null;
                 break;
             case "tool_execution_start": case "tool_execution_end":
+                run.startupPhase = "";
                 JSONObject tool = json(payload); String call = string(tool, "toolCallId");
                 if (!call.isEmpty()) { run.tool(call, id, string(event, "created_at")); run.tools.put(call, mergeTool(run.tools.get(call), tool)); } break;
             case "task_completed": case "task_failed": case "task_cancelled": case "task_interrupted":
@@ -384,11 +388,23 @@ final class ChatState {
         JSONObject handoff = owner == null ? null : owner.optJSONObject("handoff");
         RunTranscript.add(out, message, string(handoff, "headline"), string(owner, "result_summary"));
     }
+    static String startupLabel(Run run, boolean zh, String fallback) {
+        if (run == null || terminal(run.status)) return fallback;
+        return switch (run.startupPhase) {
+            case "spawning_process" -> zh ? "正在启动运行时进程…" : "Starting runtime process…";
+            case "initializing_protocol" -> zh ? "正在初始化协议握手…" : "Initializing protocol handshake…";
+            case "waiting_mcp" -> zh ? "正在准备 MCP 工具连接…" : "Preparing MCP tools…";
+            case "resuming_session" -> zh ? "正在恢复历史会话…" : "Resuming existing session…";
+            case "creating_session" -> zh ? "正在创建新会话…" : "Creating new session…";
+            case "confirming_model" -> zh ? "正在确认模型配置…" : "Confirming model settings…";
+            default -> fallback;
+        };
+    }
     static final class Run {
         final String key, task, id;
         final long firstId;
         final RunProgress progress = new RunProgress();
-        String employee = "", phase = "", status = "", reply = "", summary = "", persistRound = "";
+        String employee = "", phase = "", startupPhase = "", status = "", reply = "", summary = "", persistRound = "";
         final StringBuilder text = new StringBuilder();
         boolean unconfirmed;
         JSONObject steerReports;

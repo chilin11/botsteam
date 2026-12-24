@@ -562,12 +562,12 @@ async function finish(code) {
   try {
     const marker = path.join(process.env.BOTSTEAM_DATA_HOME, 'owned-backend-cleaned');
     const cleanup = `setTimeout(()=>{require('node:fs').writeFileSync(${JSON.stringify(marker)},'cleaned');process.exit(0)},150)`;
-    const script = (process.platform === 'win32' ? `process.stdin.resume();process.stdin.on('end',()=>${cleanup});` : `process.on('SIGTERM',()=>${cleanup});`) + `setInterval(()=>{},1000);console.log('ready')`;
-    const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
+    const script = `process.stdin.resume();process.stdin.on('end',()=>${cleanup});setInterval(()=>{},1000);console.log('ready')`;
+    const child = spawn(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
     await once(child.stdout, 'data');
     let prepared = 0;
     const shutdown = gracefulQuit({ app, getBackend: () => child, prepare: () => { prepared++; win.hide(); },
-      requestStop: process.platform === 'win32' ? owned => owned.stdin.end() : undefined, graceMs: 2000, forceMs: 500 });
+      requestStop: owned => owned.stdin.end(), graceMs: 2000, forceMs: 500 });
     app.on('before-quit', event => shutdown.beforeQuit(event));
     app.on('will-quit', () => {
       try {

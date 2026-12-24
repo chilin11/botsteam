@@ -279,7 +279,11 @@ func run() error {
 	if keepawake.Supported && *keepAwakeFlag {
 		go keepawake.Run(reconcileCtx, 10*time.Second, func() bool { return eng.Working(broker.PendingRuns()) }, keepawake.System)
 	}
-	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	requests, stopRequests := context.WithCancel(context.Background())
+	defer stopRequests()
+	httpServer := &http.Server{Handler: srv, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return requests },
+	}
 	serverError := make(chan error, 1)
 	go func() { serverError <- httpServer.Serve(listener) }()
 	loginURL := baseURL
@@ -301,7 +305,11 @@ func run() error {
 	// Keep the approval/runtime endpoints alive until workers have drained.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	stopReconcile()
 	taskErr := eng.Close(shutdownCtx)
+	// Shutdown waits for active handlers; the hidden renderer and mobile clients
+	// can still be holding event streams and host polls open after workers stop.
+	stopRequests()
 	_ = api.StopPreviewServices(shutdownCtx) // user-started local dev servers end with the backend
 	httpErr := httpServer.Shutdown(shutdownCtx)
 	if taskErr != nil {

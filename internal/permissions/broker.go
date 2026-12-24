@@ -33,6 +33,8 @@ func ValidCapability(s string) bool { return capabilities[s] }
 
 // Run identity is supplied by Go, never by the model or a plugin.
 type Run struct {
+	// Different endpoints of one ACP Run may have different AutoApprove policies.
+	registration     *byte
 	BindingRevision  int64               `json:"-"`
 	RunID            string              `json:"run_id"`
 	TaskID           string              `json:"task_id"`
@@ -152,6 +154,7 @@ func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
 	run.ToolCapabilities = slices.Clone(run.ToolCapabilities)
 	run.OwnedPaths = normalizeOwnedScopes(run.OwnedPaths)
 	token := randomID()
+	run.registration = new(byte)
 	run.Context = ctx
 	if _, ok := ctx.Value(repoMapKey{}).(repoMapGrant); ok && !run.AllowsTool("repo_map") {
 		run.Context = context.WithValue(ctx, repoMapKey{}, repoMapGrant{})
@@ -219,7 +222,7 @@ func (b *Broker) activeLocked(run Run) bool {
 
 func (b *Broker) activeRunLocked(run Run) (Run, bool) {
 	for _, r := range b.runs {
-		if r.RunID == run.RunID && r.ProjectID == run.ProjectID && r.Root == run.Root && (r.Context == nil || r.Context.Err() == nil) && b.bindingCurrentLocked(r) {
+		if (run.registration == nil || r.registration == run.registration) && r.RunID == run.RunID && r.ProjectID == run.ProjectID && r.Root == run.Root && (r.Context == nil || r.Context.Err() == nil) && b.bindingCurrentLocked(r) {
 			return r, true
 		}
 	}

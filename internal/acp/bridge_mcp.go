@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+const hostShellHint = `Use the native shell for everyday commands. Only use botsteam-host-shell HostShell when account isolation blocks keychain codesign, disk images or nested sandbox tests.
+HostShell runs outside isolation and requires explicit user approval every time. Never include secrets or retry a denial.`
+
 func (b *bridge) memberHint() string {
 	if b.cfg.Env["BOTSTEAM_REVIEW_ONLY"] == "1" {
 		return "Read-only review: botsteam-tools provides task_result, task_history, memory_list, memory_search, skill_list and skill_read. Use only supplied read tools, never commands or writes."

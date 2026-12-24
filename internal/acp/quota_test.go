@@ -98,6 +98,12 @@ func TestQuotaChildProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "private CLI diagnostic that must not be returned")
 		fmt.Fprintln(os.Stdout, "private CLI output that must not be returned")
 		os.Exit(1)
+	case "unavailable":
+		fmt.Fprintln(os.Stderr, "private detail: UNAVAILABLE (code 503)")
+		os.Exit(1)
+	case "deadline":
+		fmt.Fprintln(os.Stdout, `{"status":"ERROR","message":"private detail: context deadline exceeded"}`)
+		os.Exit(1)
 	case "offline":
 		fmt.Fprintln(os.Stderr, "Error: retrieving quota summary: private detail: dial tcp: lookup host: no such host")
 		os.Exit(1)
@@ -407,8 +413,63 @@ func TestNativeQuotaNeverLaunchesWithLegacyManagedCredentials(t *testing.T) {
 	}
 }
 
+func TestQuotaTransientFailureRetriesWithinFlight(t *testing.T) {
+	m, h, _ := quotaAccount(t, "1.6.3")
+	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
+	var calls atomic.Int32
+	m.testCommand = func(...string) *exec.Cmd {
+		if calls.Add(1) == 1 {
+			return quotaCommand("unavailable")
+		}
+		return quotaCommand("ok")
+	}
+	q, err := h.RefreshQuota(t.Context(), true)
+	if err != nil || q.Status != "ok" || q.LastError != nil || calls.Load() != 2 {
+		t.Fatalf("unexpected recovery: %+v %v calls=%d", q, err, calls.Load())
+	}
+}
+
+func TestQuotaTimeoutDoesNotRelaunchOrTrapManualRefresh(t *testing.T) {
+	m, h, _ := quotaAccount(t, "1.6.3")
+	cached := seedQuotaCache(t, h)
+	m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
+	var calls atomic.Int32
+	m.testCommand = func(...string) *exec.Cmd {
+		if calls.Add(1) == 1 {
+			return quotaCommand("deadline")
+		}
+		return quotaCommand("ok")
+	}
+	_, release, err := h.leaseAccountForRuntime(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	q, err := h.RefreshQuota(t.Context(), true)
+	if err != nil || calls.Load() != 1 || q.LastError == nil || q.LastError.ReasonCode != "timeout" || !q.CheckedAt.Equal(cached.CheckedAt) {
+		t.Fatalf("timeout should return the previous data after one check: %+v %v calls=%d", q, err, calls.Load())
+	}
+	if _, err = h.RefreshQuota(t.Context(), true); err != nil || calls.Load() != 1 {
+		t.Fatalf("immediate duplicate was not debounced: %v", err)
+	}
+	q.LastAttemptAt = time.Now().UTC().Add(-5 * time.Second)
+	m.pool.mu.Lock()
+	err = h.writeQuotaLocked(q)
+	m.pool.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.RefreshQuota(t.Context(), false); err != nil || calls.Load() != 1 {
+		t.Fatalf("passive refresh unexpectedly ran: %v", err)
+	}
+	q, err = h.RefreshQuota(t.Context(), true)
+	if err != nil || calls.Load() != 2 || q.Status != "ok" || q.LastError != nil || !q.CheckedAt.After(cached.CheckedAt) {
+		t.Fatalf("manual retry still showing stale data: %+v %v calls=%d", q, err, calls.Load())
+	}
+}
+
 func TestQuotaFailureReasons(t *testing.T) {
-	for mode, want := range map[string]string{"offline": "network", "unmetered": "no_metered_quota", "oversize": "unexpected_output", "signed-out": "not_signed_in", "failure": "probe_failed"} {
+	for mode, want := range map[string]string{"unavailable": "network", "deadline": "timeout", "offline": "network", "unmetered": "no_metered_quota", "oversize": "unexpected_output", "signed-out": "not_signed_in", "failure": "probe_failed"} {
 		m, h, _ := quotaAccount(t, "1.6.3")
 		m.pool.isolateUsage = func(*exec.Cmd, string, string) error { return nil }
 		m.testCommand = func(...string) *exec.Cmd { return quotaCommand(mode) }

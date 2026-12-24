@@ -8,6 +8,7 @@ final class ProviderNotice {
         PERMISSION("服务商拒绝访问", "Provider access denied", "请核对账号权限和模型访问资格。", "Check account permissions and model access."),
         QUOTA("服务商额度或账单受限", "Provider quota or billing limit", "请核对服务商额度和账单后再试。", "Check the provider quota and billing before retrying."),
         RATE("服务商限流", "Provider rate limit", "请稍后再试，或检查服务商的限流策略。", "Retry later or check the provider rate limits."),
+        ACP_STALLED("Antigravity 长时间没有响应", "Antigravity stopped responding", "本轮已停止，未自动重发。重试前请先检查已完成的操作。", "This turn stopped without resending. Check completed actions before retrying."),
         NETWORK("模型请求网络异常", "Model request network error", "请检查电脑的网络、代理及服务商连接。", "Check the computer’s network, proxy and connection to the provider."),
         UNAVAILABLE("服务商暂时不可用", "Provider temporarily unavailable", "请检查服务商状态，稍后再试。", "Check the provider status and retry later."),
         UPSTREAM_AUTH("服务商上游凭据池暂时不可用", "Upstream credential pool unavailable", "请检查服务商上游凭据池状态，或稍后再试。", "Check the provider’s upstream credential pool or retry later."),
@@ -58,7 +59,9 @@ final class ProviderNotice {
     /** resetSeconds: the provider's own quota/rate-limit reset hint (1 s–7 d), shown as fixed copy. */
     static ProviderNotice failure(String source, String code, Object status, String detail, Object resetSeconds) {
         int http = 0; Reason reason = Reason.UNKNOWN; String zh = "", en = "";
-        if (source.equals("model") || source.equals("agent")) {
+        if (source.equals("agent") && code.equals("acp_no_progress")) {
+            reason = Reason.ACP_STALLED;
+        } else if (source.equals("model") || source.equals("agent")) {
             http = http(status);
             reason = switch (code) {
                 case "authentication" -> Reason.AUTH; case "permission" -> Reason.PERMISSION; case "quota" -> Reason.QUOTA;

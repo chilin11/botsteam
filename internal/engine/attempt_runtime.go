@@ -96,6 +96,9 @@ func (a *attemptRun) configureRuntime() (err error) {
 	}
 	if nativeACP && !remote {
 		a.config.ACPFileDiff, a.config.ACPAsk = a.setup.ACPFileDiff, e.acpAsker(t.ID, runID)
+		if !t.ReadOnly && !core.IsDirectorylessProject(p) && missing.root == "" && core.AllowsToolCapability(emp.ToolCapabilities, "shell") {
+			a.config.ACPHostShellSocket = a.setup.ACPHostShellSocket
+		}
 		a.config.ACPBrowserSocket = a.setup.ACPBrowserSocket
 		a.config.ACPBrowserDisabled = a.setup.ACPBrowserDisabled || core.IsDirectorylessProject(p) || missing.root != ""
 	}

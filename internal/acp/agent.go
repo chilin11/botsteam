@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -59,7 +60,7 @@ type agentProc struct {
 	stderr        *ringBuffer
 	tmp           string
 	account       *Manager
-	releasePolicy func()
+	releaseLaunch func()
 	sshBinding    string // absent for local tools; revoked before this process is stopped
 	version       string
 	// capabilities from initialize
@@ -147,6 +148,8 @@ func (m *Manager) start(ctx context.Context, cwd string, handler Handler) (*agen
 // startOptions selects the launch mode and the client capabilities offered.
 type startOptions struct {
 	ssh, coordinator, delivery bool
+	localTools                 bool
+	quota                      bool
 	elicitation                bool // the caller answers native questions (elicitation/create)
 	onPhase                    func(phase string)
 }
@@ -164,6 +167,13 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 	if opts.ssh {
 		cmd, err = m.sshCommandMode(cwd, tmp, opts.coordinator, opts.delivery)
 		sshBinding = filepath.Join(tmp, sshBindingFile)
+	} else if opts.quota {
+		cwd = tmp
+		cmd, err = m.command("--include-default-customizations=false", "--log-file", filepath.Join(tmp, "quota.log"))
+		if err == nil {
+			cmd.Env = append(quotaEnv(m.environment(cmd.Env, tmp), tmp, true), "TZ=UTC")
+			err = m.scopeServiceEnvironment(cmd)
+		}
 	} else {
 		cmd, err = m.command()
 	}
@@ -189,20 +199,22 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 	}
 	stderr := &ringBuffer{}
 	cmd.Stderr = stderr
-	var releasePolicy func()
+	var releaseLaunch func()
 	if opts.ssh {
-		releasePolicy, err = pinSSHPolicy(cwd, tmp, opts.coordinator, opts.delivery)
+		releaseLaunch, err = pinSSHPolicy(cwd, tmp, opts.coordinator, opts.delivery)
 		if err != nil {
 			_ = stdin.Close()
 			_ = stdout.Close()
 			_ = os.RemoveAll(tmp)
 			return nil, err
 		}
+	} else if opts.localTools && runtime.GOOS == "darwin" && m.managed() {
+		releaseLaunch = prepareMacTools(cmd, tmp, os.Getenv("HOME"))
 	}
 	sup, err := m.startAccountProcess(cmd)
 	if err != nil {
-		if releasePolicy != nil {
-			releasePolicy()
+		if releaseLaunch != nil {
+			releaseLaunch()
 		}
 		os.RemoveAll(tmp)
 		if errors.Is(err, ErrIsolationUnverified) {
@@ -210,7 +222,7 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 		}
 		return nil, errors.New("could not start the Antigravity runtime")
 	}
-	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, account: m, sshBinding: sshBinding, releasePolicy: releasePolicy}
+	p := &agentProc{sup: sup, stdin: stdin, stderr: stderr, tmp: tmp, account: m, sshBinding: sshBinding, releaseLaunch: releaseLaunch}
 	p.conn = m.newConn(stdout, stdin, handler)
 	if opts.onPhase != nil {
 		opts.onPhase("initializing_protocol")
@@ -222,7 +234,7 @@ func (m *Manager) startMode(ctx context.Context, cwd string, handler Handler, op
 }
 
 func (p *agentProc) initialize(ctx context.Context, elicitation bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var res struct {
 		ProtocolVersion   int `json:"protocolVersion"`
@@ -280,11 +292,11 @@ func (p *agentProc) stop() error {
 	}
 	err := p.sup.Stop(ctx)
 	result := p.sup.CleanupError
-	if release := p.releasePolicy; release != nil {
+	if release := p.releaseLaunch; release != nil {
 		if err == nil {
 			release()
 		} else {
-			// Do not unlock the policy until the whole Job is confirmed stopped.
+			// Keep the SSH policy or short temp path until the entire tree is gone.
 			result = func() error {
 				final := p.sup.CleanupError()
 				if final == nil {
@@ -303,8 +315,48 @@ func (p *agentProc) stop() error {
 	return err
 }
 
+type sessionConfig struct {
+	ConfigOptions []struct {
+		ID           string          `json:"id"`
+		Type         string          `json:"type"`
+		Category     string          `json:"category"`
+		CurrentValue json.RawMessage `json:"currentValue"`
+	} `json:"configOptions"`
+}
+
+func (s sessionConfig) modelOption() (string, bool) {
+	for _, option := range s.ConfigOptions {
+		if option.ID == "model" && option.Type == "select" {
+			var current string
+			_ = json.Unmarshal(option.CurrentValue, &current)
+			return current, true
+		}
+	}
+	return "", false
+}
+
+// agy accepts legacy IDs with a reasoning suffix but reports the selected
+// family and thought level separately. A matching family alone is not enough.
+func (s sessionConfig) confirmsModel(requested string) bool {
+	model, ok := s.modelOption()
+	if !ok || model == "" {
+		return false
+	}
+	if model == requested {
+		return true
+	}
+	for _, option := range s.ConfigOptions {
+		if option.Type == "select" && (option.Category == "thought_level" || option.ID == "thought_level") {
+			var level string
+			return json.Unmarshal(option.CurrentValue, &level) == nil && level != "" && model+"-"+level == requested
+		}
+	}
+	return false
+}
+
 // newSessionResult is the subset of session/new BotsTeam reads.
 type newSessionResult struct {
+	sessionConfig
 	SessionID string `json:"sessionId"`
 	Models    struct {
 		AvailableModels []struct {
@@ -432,7 +484,7 @@ func (m *Manager) refreshLeased(ctx context.Context) (state Status, retErr error
 			state = m.Status()
 		}
 	}()
-	callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var res newSessionResult
 	err = p.conn.Call(callCtx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &res)

@@ -13,6 +13,17 @@ const task={id:'task1',title:'x',status:'failed',created_at:'2026-01-01T00:00:00
 const event=(id,type,payload)=>({id,type,task_id:task.id,run_id:'run_123',payload:JSON.stringify(payload),created_at:'2026-01-01T00:00:00Z'});
 const text=el=>[el.textContent,...el.children.map(text)].join(' ');
 
+test('ACP inactivity is an agent stop, not a retry, quota or generic provider error',()=>{
+  const p=new Projection(),failure={source:'agent',code:'acp_no_progress',detail:'private',status:503,reset_seconds:60};
+  p.ingest(event(1,'run_starting',{}));p.ingest(event(2,'task_failed',{summary:'private',pi_failure:failure}));
+  const reply=p.project([task]).find(x=>x.kind==='reply'),container=new Element('div');
+  Projection.renderSpeech(container,reply.speech,{english:false});
+  assert.match(text(container),/Antigravity 长时间没有响应.*未自动重发/s);
+  assert.doesNotMatch(text(container),/private|503|重置/);
+  assert.match(Projection.failureText(reply.failure,true),/Check completed actions before retrying/);
+  assert.equal(Projection.failureText({...failure,source:'model'}),'');
+});
+
 test('failure is localized with allowlisted diagnostics and actual retry observations',()=>{
   const p=new Projection();p.ingest(event(1,'run_starting',{}));p.ingest(event(2,'auto_retry_start',{attempt:2,max_attempts:10,delay_ms:4000,category:'rate_limit'}));
   p.ingest(event(3,'auto_retry_end',{success:false,attempt:2}));p.ingest(event(4,'task_failed',{summary:'safe old summary',pi_failure:{source:'model',code:'rate_limit',status:429,detail:'secret-token',raw:'secret-token'}}));

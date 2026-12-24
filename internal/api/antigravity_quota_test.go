@@ -29,6 +29,7 @@ func TestAntigravityQuotaEndpoint(t *testing.T) {
 	}
 	for _, w := range []*httptest.ResponseRecorder{
 		post(`{}`), post(`{}`, "local", "local"), post(`{}`, "a/b"), post(`{"force":"yes"}`, "local"), post(`{"extra":true}`, "local"),
+		post(`{"via_acp":true}`, "local"), post(`{"via_acp":true,"force":false}`, "local"),
 	} {
 		if w.Code != 400 {
 			t.Fatalf("malformed request accepted: %d %s", w.Code, w.Body)

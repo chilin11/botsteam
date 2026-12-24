@@ -78,6 +78,7 @@ type Status struct {
 	CheckedAt          *time.Time     `json:"checked_at,omitempty"`
 	CheckError         string         `json:"check_error,omitempty"`
 	Quota              *QuotaSnapshot `json:"quota,omitempty"`
+	ACPQuotaRetry      bool           `json:"acp_quota_retry,omitempty"`
 	Suspended          *suspension    `json:"suspended,omitempty"`
 	Running            bool           `json:"running"`
 	AccountMaintenance bool           `json:"account_maintenance,omitempty"` // exclusive lease; unlike a Run, blocks account selection
@@ -126,6 +127,8 @@ type Manager struct {
 	pinnedURL        string // Windows preview's fixed official release; tests override
 	executableName   string
 	httpTimeout      time.Duration
+	sessionTimeout   time.Duration
+	progressTimeout  time.Duration
 	testCommand      func(args ...string) *exec.Cmd        // tests: fake ACP agent
 	testQuotaProcess func(*exec.Cmd) (quotaProcess, error) // tests: native cleanup outcomes
 }
@@ -135,7 +138,7 @@ func NewManager(dataDir string) *Manager {
 	if err != nil {
 		dir = filepath.Join(dataDir, "antigravity")
 	}
-	m := &Manager{dir: dir,
+	m := &Manager{dir: dir, sessionTimeout: 8 * time.Second, progressTimeout: 75 * time.Second,
 		manifestURL: manifestBase, downloadPrefix: downloadBase, pinnedURL: windowsCompatibleRelease.URL, executableName: executableName(), httpTimeout: 10 * time.Minute}
 	m.recoverDeletedAccounts()
 	return m
@@ -428,6 +431,7 @@ func (m *Manager) Status() Status {
 	}
 	if m.managed() || (m.host() == "windows" && !r.pool.isolatedOnly && r.consentLocked()) {
 		s.Quota = m.readQuotaLocked()
+		s.ACPQuotaRetry = m.canRetryQuotaViaACP(s.Quota, s.Version)
 	}
 	s.Running = r.pool.users != 0
 	s.AccountMaintenance = r.maintenanceLocked()

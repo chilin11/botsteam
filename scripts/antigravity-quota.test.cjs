@@ -122,6 +122,24 @@ test('refresh posts once with the account header, applies the result and ignores
   assert.equal(f.calls.length, 1);
 });
 
+test('manual ACP retry is scoped to a failed CLI check, never repeated automatically', async () => {
+  const stale = okQuota({ last_error: { reason_code: 'timeout' } });
+  const f = panel({ running: true, quota: stale, acp_quota_retry: true }, () => ({ account_id: 'work', quota: okQuota({last_via_acp: true}) }));
+  assert.equal(f.calls.length, 0);
+  const pending = f.byText('Check via ACP').click();
+  assert.equal(f.refresh().textContent, 'Checking via ACP…');
+  assert.ok(f.byText('82% left'));
+  assert.equal(f.byText('Check via ACP').disabled, true);
+  await pending;
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0][1].headers['X-BotsTeam-ACP-Account'], 'work');
+  assert.deepEqual({...f.calls[0][1].body}, {force:true, via_acp:true});
+  assert.equal(f.byText('Check via ACP'), undefined);
+  for (const info of [{}, {active_account:'local', acp_quota_retry:true}, {acp_quota_retry:true, quota:okQuota()}, {acp_quota_retry:true, quota:{...stale,last_via_acp:true}}]) {
+    assert.equal(panel({quota:stale,...info}).byText('Check via ACP'), undefined);
+  }
+});
+
 test('loading and polling the status never posts a quota refresh', async () => {
   const f = panel({ running: true }, url => ({ installed: true, supported: true, active_account: 'work', running: true, quota: okQuota() }));
   await f.c.loadAntigravity();
@@ -277,4 +295,16 @@ test('explicit sign-out clears both quota views instead of keeping an earlier id
   assert.equal(f.c.antigravityInfo.quota.reason_code, 'not_signed_in');
   assert.equal(f.c.antigravityInfo.accounts[0].quota.reason_code, 'not_signed_in');
   assert.ok(!f.byText('82% left'));
+});
+
+test('non-ok refresh with cached quota updates acp_quota_retry and disabled weekly bucket uses generic paused text', async () => {
+  const f = panel({ quota: okQuota(), acp_quota_retry: true }, () => ({
+    account_id: 'work', acp_quota_retry: false, quota: { status: 'error', reason_code: 'native_profile_required', message: 'relink' },
+  }));
+  await f.refresh().click();
+  assert.equal(f.c.antigravityInfo.acp_quota_retry, false);
+  assert.equal(f.byText('Check via ACP'), undefined);
+
+  const wk = panel({ quota: okQuota({ groups: [{ name: 'All Models', buckets: [{ id: 'w', window: 'weekly', remaining_percent: 0, disabled: true }] }] }) });
+  assert.equal(wk.all().find(n => n.className === 'antigravity-quota-meta is-paused').textContent, 'Quota window paused');
 });

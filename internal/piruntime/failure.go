@@ -10,6 +10,19 @@ import (
 	"time"
 )
 
+// Only these fixed bridge diagnostics may cross the Pi error boundary.
+const (
+	ACPModelTimeout      = 15 * time.Second
+	ACPNoProgress        = "Antigravity stopped responding while waiting for model output. Check completed actions before retrying."
+	ACPModelProvider     = "Antigravity session/set_model: wrong provider"
+	ACPModelMissing      = "Antigravity session/set_model: requested model not advertised by this session"
+	ACPModelRejected     = "Antigravity session/set_model: agent rejected the model change"
+	ACPModelMismatch     = "Antigravity did not confirm the requested model"
+	ACPModelAuth         = "Antigravity session/set_model: sign-in required"
+	ACPModelTimedOut     = "Antigravity session/set_model: deadline exceeded"
+	ACPModelDisconnected = "Antigravity session/set_model: agent disconnected"
+)
+
 // Failure contains only fixed diagnoses. Raw provider text, stderr, paths and
 // request data must never be stored in it. The wrapped error text is also safe.
 type Failure struct {
@@ -23,6 +36,30 @@ type Failure struct {
 	ResetSeconds int `json:"reset_seconds,omitempty"`
 	cause        error
 	text         string
+}
+
+func acpModelFailure(raw string) *Failure { return ACPModelFailure(raw) }
+
+// ACPModelFailure classifies a fixed ACP model-configuration diagnostic into a
+// structured Failure so both Pi RPC set_model and direct session-open calls
+// expose consistent codes and fallback eligibility.
+func ACPModelFailure(raw string) *Failure {
+	f := providerFailure(raw, "agent", "Pi RPC set_model failed")
+	switch raw {
+	case ACPModelProvider, ACPModelMissing, ACPModelMismatch:
+		f.Code, f.text = "invalid_request", raw
+	case ACPModelAuth:
+		f.Code, f.text = "authentication", raw
+	case ACPModelTimedOut, ACPModelDisconnected:
+		f.Code, f.text = "network", raw
+	default:
+		if suffix, ok := strings.CutPrefix(raw, ACPModelRejected+": "); ok {
+			if code, err := strconv.ParseInt(suffix, 10, 32); err == nil {
+				f.Code, f.text = "invalid_request", fmt.Sprintf("%s: %d", ACPModelRejected, code)
+			}
+		}
+	}
+	return f
 }
 
 func (f *Failure) Unwrap() error { return f.cause }

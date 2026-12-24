@@ -84,7 +84,7 @@ npm run desktop:package
 
 打包应用的数据固定在 Electron `appData/BotsTeam`（通常为 `%APPDATA%/BotsTeam`），不将 macOS 的 `.app/Contents/MacOS` 相对路径迁移规则套到 Windows 安装目录。`.exe` 后端和 Pi 从应用 resources 定位；控制台子进程隐藏启动。Windows 插件使用原生 `.exe` 规则与最小系统环境，保留摘要同意、Go 审批和 kill-on-close Job 监督，不宣称是 OS 沙箱。
 
-Node 在 Windows 上的 `SIGTERM` 是突然终止，不能触发 Go 的正常任务清理。桌面宿主因此持有后端私有 stdin 管道，并显式传 `-shutdown-on-stdin-eof`：退出或宿主崩溃关闭管道，Go 走正常 worker/预览服务/HTTP 清理，再等待真实进程退出；25 秒后才对持有的 ChildProcess 强制终止。不新增公开 shutdown API，不按端口/名称找进程。CLI 后端默认不监听 stdin EOF，macOS 的信号退出路径保持不变。
+Node 在 Windows 上的 `SIGTERM` 是突然终止，不能触发 Go 的正常任务清理。桌面宿主因此持有后端私有 stdin 管道，并显式传 `-shutdown-on-stdin-eof`：退出或宿主崩溃关闭管道，Go 走正常 worker/预览服务/HTTP 清理，再等待真实进程退出；25 秒后才对持有的 ChildProcess 强制终止。不新增公开 shutdown API，不按端口/名称找进程。macOS 桌面宿主也使用同一条私有管道，防止宿主异常退出后遗留后端。两端都在任务清理后取消仍在等待的事件流和长轮询，再等待 HTTP 退出。CLI 后端默认不监听 stdin EOF，仍支持信号退出。
 
 本机离线打包、平台 Shell/管道、Go race/vet、Electron 以及隔离后端/Pi 检查通过；官方 Windows x64 Pi 完整归档大小/SHA-256、目录清单与原生 PE 均已核验。随后 GitHub 原生 Windows runner 实际执行通过了 store/plugins/process/safefile/remotessh（CGO=1）、Electron、PowerShell 语法、应用 ZIP 构建和包内 SQLite/Pi RPC/控制扩展；ARM64 仍只有部分交叉编译检查，未启用。
 

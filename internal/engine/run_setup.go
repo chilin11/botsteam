@@ -17,6 +17,7 @@ type RunSetup struct {
 	ACPCoordinatorSocket string                                                `json:"-"` // host-owned, only for this root ACP Leader Run
 	ACPDeliverySocket    string                                                `json:"-"` // read-only, bound to this member's declared upstream tasks
 	ACPBrowserDisabled   bool                                                  `json:"-"`
+	ACPHostShellSocket   string                                                `json:"-"`
 	ACPBrowserSocket     string                                                `json:"-"` // local ACP Run: this chat's Browser panel page (botsteam-browser)
 	ACPFileDiff          func(path, before, after string, existed bool) string `json:"-"`
 	Cleanup              func()

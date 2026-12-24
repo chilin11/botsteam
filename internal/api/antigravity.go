@@ -288,7 +288,8 @@ func (s *Server) serveAntigravityQuota(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	var body struct {
-		Force *bool `json:"force"`
+		Force  *bool `json:"force"`
+		ViaACP bool  `json:"via_acp"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
 	if err := decode(r, &body); err != nil && !errors.Is(err, io.EOF) {
@@ -304,7 +305,16 @@ func (s *Server) serveAntigravityQuota(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
-	quota, err := refresh(target, r.Context(), body.Force == nil || *body.Force)
+	var quota acp.QuotaSnapshot
+	if body.ViaACP {
+		if body.Force == nil || !*body.Force {
+			writeError(w, http.StatusBadRequest, "ACP quota retry must be explicit")
+			return
+		}
+		quota, err = target.RetryQuotaViaACP(r.Context())
+	} else {
+		quota, err = refresh(target, r.Context(), body.Force == nil || *body.Force)
+	}
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -321,9 +331,10 @@ func (s *Server) serveAntigravityQuota(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
-		AccountID string            `json:"account_id"`
-		Quota     acp.QuotaSnapshot `json:"quota"`
-	}{expected, quota})
+		AccountID     string            `json:"account_id"`
+		Quota         acp.QuotaSnapshot `json:"quota"`
+		ACPQuotaRetry bool              `json:"acp_quota_retry,omitempty"`
+	}{expected, quota, target.Status().ACPQuotaRetry})
 }
 
 // antigravityModels lists agy's last reported models for Bot settings. They

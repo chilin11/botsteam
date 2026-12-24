@@ -64,7 +64,7 @@ func (b *bridge) promptReplied(index int, m wireMessage) {
 	if index < len(b.steers) {
 		if ended {
 			sp = b.steers[index]
-			sp.taken = true
+			sp.taken = true // Receipt only: agy can accept steers while generation is stalled.
 		}
 	} else {
 		b.steerClosed = true

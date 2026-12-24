@@ -23,6 +23,8 @@ function strip(source) {
 function convert(name, read) {
   const exported = [];
   const body = strip(read(name))
+    // Type stripping pads erased declarations and multiline generics with spaces.
+    .replace(/[ \t]+$/gm, "")
     .replace(/^import \{([^}]*)\} from "\.\/([\w-]+\.ts)";/gm, (_, names, from) => {
       if (!modules.includes(from)) throw Error(`${name} imports ${from}, which is not in the bundle list`);
       return `const {${names}} = ${binding(from)};`;

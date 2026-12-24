@@ -2236,7 +2236,7 @@ public final class MainActivity extends Activity {
         if (statusCircle != null) statusCircle.setVisibility(active.isEmpty() ? View.GONE : View.VISIBLE);
         if (!active.isEmpty()) {
             String phase = "";
-            for (JSONObject task : active) if (s(task, "parent_id").isEmpty()) phase = phaseLabel(s(task, "phase"), s(task, "status"));
+            for (JSONObject task : active) if (s(task, "parent_id").isEmpty()) phase = phaseLabel(s(task, "phase"), s(task, "status"), chat.inspectionRun(task));
             teamLabel.setText(direct || !team && active.size() == 1 ? name(botId) + " · " + (phase.isEmpty() ? t("执行中", "Working") : phase)
                     : t("团队执行中 · ", "Team working · ") + active.size() + t(" 项", active.size() == 1 ? " task" : " tasks"));
             boolean teamACP = !direct && team && active.stream().anyMatch(task -> !s(task, "parent_id").isEmpty() && task.optBoolean("steer_after_turn"));
@@ -2258,7 +2258,7 @@ public final class MainActivity extends Activity {
         drawable.setBounds(0, 0, size, size); return drawable;
     }
     private android.graphics.drawable.Drawable chevron() { android.graphics.drawable.Drawable icon = ui.icon("chevron_down", ui.dim); icon.setBounds(0, 0, ui.dp(13), ui.dp(13)); return icon; }
-    private String phaseLabel(String phase, String status) {
+    private String phaseLabel(String phase, String status, ChatState.Run run) {
         switch (phase) {
             case "waiting_children": return t("等待成员交付", "Waiting for members");
             case "resting": return t("休息中 · 等待下次检查", "Resting · awaiting next check");
@@ -2270,7 +2270,7 @@ public final class MainActivity extends Activity {
             case "waiting_question": case "question": return t("等待你的回答", "Waiting for your answer");
             case "waiting_approval": return t("等待授权", "Waiting for approval");
             case "awaiting_confirmation": return t("方案待你确认", "Plan waiting for your approval");
-            default: return status.equals("pending") ? t("等待执行", "Queued") : "";
+            default: return ChatState.startupLabel(run, zh(), status.equals("pending") ? t("等待执行", "Queued") : "");
         }
     }
     private AlertDialog stopConfirmation;
@@ -2944,7 +2944,7 @@ public final class MainActivity extends Activity {
             author.setText(name(value.employee));
             boolean live = !value.historical && !ChatState.terminal(value.status);
             String taskPhase = value.run != null && !value.run.phase.isEmpty() ? value.run.phase : s(chat == null ? null : chat.tasks.get(value.task), "phase");
-            String phase = live && !taskPhase.isEmpty() ? phaseLabel(taskPhase, value.status) : "";
+            String phase = live ? phaseLabel(taskPhase, value.status, value.run) : "";
             state.setText(value.historical ? "" : live ? (phase.isEmpty() ? statusLabel(value.status) : phase) : value.status.equals("completed") ? "" : statusLabel(value.status));
             if (!value.historical && value.run != null && !value.run.persistRound.isEmpty()) {
                 state.setText("∞ Persist " + value.run.persistRound + (state.length() == 0 ? "" : " · " + state.getText()));

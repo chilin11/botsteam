@@ -222,13 +222,17 @@ func (h *Manager) probeQuota(ctx context.Context, path string) (groups []QuotaGr
 		return nil, nil, err
 	}
 	if sup.Wait() != nil {
-		diagnostic := strings.ToLower(stderr.data.String())
+		diagnostic := strings.ToLower(stderr.data.String() + "\n" + stdout.data.String())
 		switch {
 		case strings.Contains(diagnostic, "please sign in"):
 			return nil, &quotaSignedOut, nil
 		case strings.Contains(diagnostic, `unexpected argument "usage"`), strings.Contains(diagnostic, "unexpected argument 'usage'"):
 			return nil, &quotaOldRuntime, nil
-		case strings.Contains(diagnostic, "dial tcp"), strings.Contains(diagnostic, "proxyconnect"), strings.Contains(diagnostic, "tls: "), strings.Contains(diagnostic, "x509: "):
+		case strings.Contains(diagnostic, "deadline exceeded"), strings.Contains(diagnostic, "deadline_exceeded"), strings.Contains(diagnostic, "timed out"), strings.Contains(diagnostic, "timeout"):
+			return nil, &quotaTimedOut, nil
+		case strings.Contains(diagnostic, "dial tcp"), strings.Contains(diagnostic, "proxyconnect"), strings.Contains(diagnostic, "tls: "), strings.Contains(diagnostic, "x509: "),
+			strings.Contains(diagnostic, "connection reset"), strings.Contains(diagnostic, "unexpected eof"), strings.Contains(diagnostic, "connection refused"),
+			strings.Contains(diagnostic, "503 service unavailable"), strings.Contains(diagnostic, "unavailable (code 503)"):
 			return nil, &quotaNetwork, nil
 		default:
 			return nil, &quotaFailed, nil

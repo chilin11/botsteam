@@ -272,9 +272,9 @@ function mcpHttpBridge(fetchWire              , marker        , configs         
   const duringStartup = mcpStartupGate(4);
   const deadHTTP = new WeakSet             ();
   const legacyPrefix = `botsteam-legacy-${marker}-`;
-  const states = new Map          
-                                                                                            
-                                                 
+  const states = new Map
+
+
     ();
   return async (input                        , init              ) => {
     const name = new Headers(init?.headers).get(marker), config = name ? configs.get(name) : undefined;
@@ -642,7 +642,7 @@ async function attachMCP(pi     , path        , probe         ) {
 return { attachMCP, MCP_RESOURCE_TOOLS };
 })();
 const __control_command = (() => {
-                                                                                  
+
 const rawKey = "__botsteam_raw_file_arguments";
 const text = { type: "string" };
 const integer = (minimum        , maximum        ) => ({ type: "integer", minimum, maximum });

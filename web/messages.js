@@ -19,6 +19,7 @@
   const poolDetail = (value,status) => value === "upstream_auth_unavailable" && status === 503;
   const poolCooldown = (value,status) => value === "upstream_pool_cooldown" && status === 429;
   const safeFailure = value => {
+    if(value?.source==="agent" && value.code==="acp_no_progress")return {source:"agent",code:"acp_no_progress",kind:"",detail:"",status:0,reset_seconds:0};
     if(!value || !["model","agent","process"].includes(value.source) || !failureCodes.includes(value.code))return null;
     const processCodes=["process_exit","process_start","model_unavailable"];if(value.source==="process" ? !processCodes.includes(value.code) : processCodes.includes(value.code))return null;
     const kind=failureKinds.includes(value.kind)?value.kind:"";
@@ -28,6 +29,7 @@
     return {source:value.source,code:value.code,kind,detail,status,reset_seconds:reset};
   };
   const failureLabels={
+    acp_no_progress:["Antigravity 长时间没有响应","Antigravity stopped responding","本轮已停止，未自动重发。重试前请先检查已完成的操作。","This turn stopped without resending. Check completed actions before retrying."],
     unknown:["Pi 执行失败，原因未知","Pi execution failed; cause unknown","检查模型和服务商配置，或查看本地诊断。","Check the model and provider configuration, or inspect local diagnostics."],
     authentication:["服务商认证失败","Provider authentication failed","检查服务商密钥和认证方式。","Check the provider credentials and authentication method."],
     permission:["服务商拒绝访问","Provider access denied","检查账号权限和模型访问资格。","Check account permissions and model access."],

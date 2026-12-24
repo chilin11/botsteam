@@ -39,6 +39,8 @@ func TestFakeAgent(t *testing.T) {
 	}
 	pending := map[string]chan json.RawMessage{}
 	var initParams json.RawMessage
+	resumeFault := os.Getenv("ACPTEST_RESUME_FAULT")
+	var resumed bool
 	var openSteer json.RawMessage // ACPTEST_STEER: the prompt a steer will take over
 	for in.Scan() {
 		var m struct {
@@ -74,7 +76,11 @@ func TestFakeAgent(t *testing.T) {
 		switch m.Method {
 		case "initialize":
 			initParams = m.Params
-			reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "Antigravity ACP Server", "version": "1.5.18"},
+			version := "1.5.18"
+			if mode := os.Getenv("ACPTEST_QUOTA_MODE"); mode != "" && mode != "old" {
+				version = "1.6.3"
+			}
+			reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "Antigravity ACP Server", "version": version},
 				"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}, "close": map[string]any{}},
 					"_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]bool{"append": os.Getenv("ACPTEST_NO_APPEND") != "1"}}}}})
 		case "session/new", "session/resume":
@@ -86,13 +92,57 @@ func TestFakeAgent(t *testing.T) {
 			}
 			// Record what BotsTeam sent so the test can check identity and prompt.
 			os.WriteFile(os.Getenv("ACPTEST_FAKE_LOG")+"."+strings.ReplaceAll(m.Method, "/", "_"), append(append(initParams, '\n'), m.Params...), 0o600)
+			if m.Method == "session/resume" {
+				resumed = true
+				switch resumeFault {
+				case "timeout":
+					continue
+				case "catalog":
+					reply(map[string]any{"models": map[string]any{"currentModelId": "gemini-a"}})
+					continue
+				case "auth":
+					write(wireMessage{ID: m.ID, JSONRPC: "2.0", Error: &RPCError{Code: -32000, Message: "authentication failed"}})
+					continue
+				}
+			} else if resumeFault == "new-timeout" {
+				continue
+			} else if resumed && resumeFault != "" {
+				t.Fatal("new session on broken resume process")
+			}
+			if mode := os.Getenv("ACPTEST_QUOTA_MODE"); mode != "" {
+				update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "usage"}}})
+				if mode == "withdrawn" {
+					update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}})
+				}
+			}
+			if mode := os.Getenv("ACPTEST_MODEL_OPTION"); mode != "" {
+				current := "gemini-b"
+				if mode == "stale" {
+					current = "gemini-a"
+				}
+				reply(map[string]any{"sessionId": "sess-1", "configOptions": []any{map[string]any{"id": "model", "type": "select", "currentValue": current, "options": []any{map[string]string{"value": current}}}}})
+				continue
+			}
 			reply(map[string]any{"sessionId": "sess-1", "models": map[string]any{"currentModelId": "gemini-a",
 				"availableModels": []map[string]string{{"modelId": "gemini-a", "name": "Gemini A"}, {"modelId": "gemini-b", "name": "Gemini B"}}},
 				"modes": map[string]any{"currentModeId": "default", "availableModes": []map[string]string{{"id": "default"}}}})
 			if os.Getenv("ACPTEST_NATIVE_BROWSER") == "1" {
 				update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []map[string]string{{"name": "browser", "description": "Native browser subagent"}}})
 			}
+		case "session/set_config_option":
+			var args struct{ ConfigID, Value string }
+			if json.Unmarshal(m.Params, &args) != nil || args.ConfigID != "model" || args.Value != "gemini-b" {
+				t.Fatal("wrong model selection")
+			}
+			if os.Getenv("ACPTEST_MODEL_OPTION") == "mismatch" {
+				args.Value = "gemini-a"
+			}
+			reply(map[string]any{"configOptions": []any{map[string]string{"id": "model", "type": "select", "currentValue": args.Value}}})
 		case "session/set_mode", "session/set_model", "session/close":
+			if m.Method == "session/set_model" && (resumeFault == "always-reject" || resumed && resumeFault == "reject") {
+				write(wireMessage{ID: m.ID, JSONRPC: "2.0", Error: &RPCError{Code: -32603, Message: "sensitive provider detail"}})
+				continue
+			}
 			if m.Method == "session/close" {
 				os.WriteFile(os.Getenv("ACPTEST_FAKE_LOG")+".session_close", m.Params, 0o600)
 				if os.Getenv("ACPTEST_HANG_EXIT") == "1" {
@@ -114,6 +164,26 @@ func TestFakeAgent(t *testing.T) {
 				}
 				fmt.Fprintln(f, string(m.Params))
 				f.Close()
+			}
+			if mode := os.Getenv("ACPTEST_QUOTA_MODE"); mode != "" {
+				if text != "/usage" || len(p.Prompt) != 1 {
+					t.Fatal("unexpected prompt on quota session")
+				}
+				for _, part := range []string{"### Session\n- Context: 91%\n### Qu", "ota\n- **Gemini Models**\n  - Weekly Limit Remaining: 12.5%\n  - Five Hour Limit Remaining: 67% (resets 2027-02-01 12:00 UTC)\n"} {
+					update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": part}})
+				}
+				stop := "end_turn"
+				if mode == "cancel" {
+					stop = "cancelled"
+				}
+				reply(map[string]string{"stopReason": stop})
+				continue
+			}
+			if text == "ACP_TEST_STALL" || text == "ACP_TEST_STALL_AFTER_TOOL" {
+				if text == "ACP_TEST_STALL_AFTER_TOOL" {
+					update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "read-file", "kind": "read", "status": "completed"})
+				}
+				continue
 			}
 			if os.Getenv("ACPTEST_STEER") == "1" && (openSteer != nil || strings.Contains(text, "ACP_TEST_STEER_WAIT")) {
 				// agy >= 1.5.0: a prompt sent while one is open ends the open one

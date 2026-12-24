@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"botsteam/internal/sshmcp"
 )
@@ -13,11 +14,12 @@ import (
 // stream, activity names and evidence path as a Pi Bot's tools.
 
 type toolState struct {
-	name     string
-	args     map[string]string
-	ended    bool
-	reported *toolReport // agy's terminal update, held while its exit code is read
-	changed  []string    // completed native diff paths only; never include text
+	name       string
+	args       map[string]string
+	ended      bool
+	superseded bool        // model resumed or permission cancelled; do not pause stall clock
+	reported   *toolReport // agy's terminal update, held while its exit code is read
+	changed    []string    // completed native diff paths only; never include text
 }
 
 type toolReport struct {
@@ -51,6 +53,9 @@ type acpToolCall struct {
 // titles MCP calls "Run mcp_<server>_<tool>"; web search shares kind "search"
 // with local grep but has no path; URL reading has a url argument.
 func toolName(t acpToolCall) string {
+	if strings.TrimPrefix(t.Title, "Run ") == "mcp_"+sshmcp.HostShellServerName+"_HostShell" {
+		return "host_shell"
+	}
 	if name, ok := strings.CutPrefix(t.Title, "Run mcp_"); ok {
 		if tool := memberToolName("mcp_" + name); tool != "" {
 			return tool
@@ -129,7 +134,16 @@ func (b *bridge) browserToolArgs(raw json.RawMessage) map[string]string {
 }
 
 func (b *bridge) toolArgs(t acpToolCall) map[string]string {
-	if name := toolName(t); sshmcp.BrowserTool(name) {
+	if name := toolName(t); name == "host_shell" {
+		args := map[string]string{}
+		if cmd := inputString(t.RawInput, "command"); cmd != "" {
+			args["command"] = bound(cmd, 4096)
+		}
+		if path := inputString(t.RawInput, "cwd", "path"); path != "" {
+			args["path"] = b.relative(path)
+		}
+		return args
+	} else if sshmcp.BrowserTool(name) {
 		return b.browserToolArgs(t.RawInput)
 	}
 	args := map[string]string{}
@@ -175,6 +189,10 @@ func (b *bridge) tool(first bool, t acpToolCall) {
 		st.name = toolName(t)
 	}
 	ended := st.ended
+	if !ended {
+		st.superseded = false
+		b.lastProgress = time.Now()
+	}
 	b.mu.Unlock()
 	if isNew {
 		b.closeMessage()
@@ -245,6 +263,7 @@ func (b *bridge) settleToolLocked(id string, failed bool, text string, code *int
 		return
 	}
 	st.ended = true
+	b.lastProgress = time.Now()
 	b.mu.Unlock()
 	result := map[string]any{"content": []map[string]string{{"type": "text", "text": text}}, "isError": failed}
 	if code != nil {

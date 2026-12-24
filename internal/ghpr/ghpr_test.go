@@ -61,9 +61,23 @@ esac`)
 	if !strings.Contains(string(calls), "-- https://github.com/o/r/pull/7") || !strings.Contains(string(calls), "run view --log-failed --job 91 -R github.com/o/r") || strings.Count(string(calls), "\n") != 4 {
 		t.Fatalf("calls:\n%s", calls)
 	}
-	env, _ := os.ReadFile(filepath.Join(dir, "env"))
-	if strings.Contains(string(env), "private") || strings.Contains(string(env), "other/repo") || !strings.Contains(string(env), "GH_TOKEN=kept") || !strings.Contains(string(env), "GH_PROMPT_DISABLED=1") {
-		t.Fatalf("environment:\n%s", env)
+	env, err := os.ReadFile(filepath.Join(dir, "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := make(map[string]string)
+	for line := range strings.SplitSeq(string(env), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			vars[key] = value
+		}
+	}
+	for _, key := range []string{"BOTSTEAM_RUN_TOKEN", "GH_REPO"} {
+		if _, ok := vars[key]; ok {
+			t.Errorf("gh inherited %s", key)
+		}
+	}
+	if vars["GH_TOKEN"] != "kept" || vars["GH_PROMPT_DISABLED"] != "1" {
+		t.Fatal("gh did not receive the expected token and prompt settings")
 	}
 }
 

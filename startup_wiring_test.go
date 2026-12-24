@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +42,8 @@ func TestBackendStartupWiring(t *testing.T) {
 	start := func() {
 		t.Helper()
 		cmd := exec.Command(os.Args[0], "-test.run=^TestBackendStartupWiring$")
-		cmd.Env = append(os.Environ(), childFlag+"="+state)
+		const pollIdentity = "temporary-browser-host-for-shutdown-test"
+		cmd.Env = append(os.Environ(), childFlag+"="+state, "BOTSTEAM_BROWSER_HOST_TOKEN="+pollIdentity)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		stdin, err := cmd.StdinPipe()
@@ -61,28 +63,58 @@ func TestBackendStartupWiring(t *testing.T) {
 				_ = cmd.Wait()
 			}
 		}()
-		ready := make(chan bool, 1)
+		ready := make(chan string, 1)
 		go func() {
+			defer close(ready)
 			sc := bufio.NewScanner(stdout)
-			seen := false
+			var url string
 			for sc.Scan() {
-				if !seen && strings.Contains(sc.Text(), "Desktop App is ready") {
-					seen = true
-					ready <- true
+				if value, ok := strings.CutPrefix(sc.Text(), "Desktop Workbench: "); ok {
+					url = value
+				}
+				if strings.Contains(sc.Text(), "Desktop App is ready") {
+					ready <- url
 				}
 			}
-			if !seen {
-				ready <- false
-			}
 		}()
+		var base string
 		select {
-		case delivered := <-ready:
-			if !delivered {
+		case base = <-ready:
+			if base == "" {
 				_ = cmd.Wait()
 				t.Fatalf("backend failed to start: %s", stderr.String())
 			}
 		case <-time.After(12 * time.Second):
 			t.Fatal("backend readiness timeout")
+		}
+		// One poll must still be open when the host pipe closes. The second
+		// returns conflict only once the first is waiting inside the handler.
+		polls := make(chan int, 2)
+		client := &http.Client{Timeout: 25 * time.Second}
+		defer client.CloseIdleConnections()
+		for range 2 {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/api/browser-host/poll", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+pollIdentity)
+			go func() {
+				resp, err := client.Do(req)
+				if err != nil {
+					polls <- 0
+					return
+				}
+				resp.Body.Close()
+				polls <- resp.StatusCode
+			}()
+		}
+		select {
+		case status := <-polls:
+			if status != http.StatusConflict {
+				t.Fatalf("expected a pending browser poll, got %d", status)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("browser poll not established")
 		}
 		if err = stdin.Close(); err != nil {
 			t.Fatal(err)

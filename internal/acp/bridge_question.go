@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"botsteam/internal/piruntime"
 )
@@ -158,6 +159,20 @@ func (b *bridge) liveTurn() context.Context {
 func (b *bridge) ask(ctx context.Context, q piruntime.ACPQuestion) (piruntime.ACPAnswer, error) {
 	b.askMu.Lock()
 	defer b.askMu.Unlock()
+	b.mu.Lock()
+	if ctx.Err() != nil || ctx != b.turnCtx {
+		b.mu.Unlock()
+		return piruntime.ACPAnswer{}, context.Canceled
+	}
+	b.asking = true
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		if ctx == b.turnCtx {
+			b.asking, b.lastProgress = false, time.Now()
+		}
+		b.mu.Unlock()
+	}()
 	b.asked++
 	return b.cfg.ACPAsk(ctx, fmt.Sprintf("agy-question-%d", b.asked), q)
 }
@@ -169,7 +184,7 @@ func (b *bridge) elicit(params json.RawMessage) any {
 		Mode            string          `json:"mode"`
 		RequestedSchema json.RawMessage `json:"requestedSchema"`
 	}
-	if json.Unmarshal(params, &p) != nil || p.SessionID != b.sessionID || !b.asksUser() {
+	if json.Unmarshal(params, &p) != nil || !b.matchesSession(p.SessionID) || !b.asksUser() {
 		return cancel
 	}
 	ctx := b.liveTurn()

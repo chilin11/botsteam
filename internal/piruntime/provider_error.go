@@ -159,6 +159,9 @@ func assistantText(raw json.RawMessage) (text string, assistant bool, err error)
 	}
 	if m.StopReason == "error" || m.StopReason == "aborted" {
 		if m.StopReason == "error" {
+			if m.ErrorMessage == ACPNoProgress {
+				return "", true, &Failure{Source: "agent", Code: "acp_no_progress", text: ACPNoProgress}
+			}
 			if hint := ACPPermissionHint(m.ACPToolDenial); hint != "" {
 				return "", true, &Failure{Source: "agent", Code: "tool_permission_denied", Detail: m.ACPToolDenial, text: hint}
 			}

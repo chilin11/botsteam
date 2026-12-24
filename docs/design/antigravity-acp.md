@@ -14,8 +14,9 @@
 - 安装来源：官方 manifest `antigravity-cli-auto-updater-…run.app/manifests/<os_arch>.json`。下载 URL 必须以 `https://storage.googleapis.com/antigravity-public/antigravity-cli/` 开头，并校验 SHA-512 和大小上限。
 - `initialize` 时用 `clientInfo: botsteam` 表明身份。不冒充 zed、T3 或 Antigravity，不伪造 UA。
 - BotsTeam 不解析、不刷新、不转发 Google token；登录全部由 agy 完成（`antigravity acp --login`）。额度检查仅由同账号的官方 CLI 直接使用该账号的登录，BotsTeam 不读取、不复制登录文件。
-- BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口。模型列表来自 agy 的 `session/new`，订阅额度来自官方 `agy usage --json`（≥ 1.5.22）。
+- BotsTeam 不调用 `cloudcode-pa`、`retrieveUserQuotaSummary`、`fetchAvailableModels` 等 Google 接口。模型列表来自 agy 的 `session/new`，订阅额度默认来自官方 `agy usage --json`（≥ 1.5.22），失败后可手动通过独立 ACP 会话查询（≥ 1.5.31）。
 - 子进程环境会去掉 `GOOGLE_*`、`GEMINI_*` 和 `BOTSTEAM_*`。同时设置 `AGY_CLI_DISABLE_AUTO_UPDATE`，并给它独立的 `TMPDIR`。
+- macOS 独立账号的本机聊天只补缺失且已存在的工具路径：Go 编译与模块缓存、Android SDK、Rustup，以及 Electron、pip、uv 缓存和 Python 安装目录、pnpm store、Yarn、Homebrew、Playwright 浏览器。Gradle 只映射 `caches`、`wrapper`，npm 只映射 `_cacache`，Cargo 只映射 `registry`、`git`、`bin`。这些选择性链接位于 Run 临时目录，短路径指回加密卷，进程组停止后移除；共享缓存可写，不改变账号 HOME。仅从普通文件 `~/.gitconfig` 的 `[user]` 读取简单的 `name`、`email`，补空的 `GIT_AUTHOR_*`、`GIT_COMMITTER_*`；不跟随 include、不导入整份配置、凭据、Gradle 初始化脚本或宿主 HOME。SSH、登录、模型与额度探测、仅压缩不注入这些路径。
 - 准入按 provider `antigravity-acp` 判断，与模型名是否叫 Gemini 无关。
 
 ## 2. 使用范围
@@ -36,6 +37,8 @@
   - 不支持附件和图片读取；`ssh_read` 只读文本。提交含附件的 SSH ACP 任务会被拒绝并保留草稿；带附件的 Pi 任务不能切到 SSH ACP 备用模型，不把附件文本或图片作为提示词发送。
   - 搜索要求支持逐级拒绝符号链接的新 helper；旧 helper 请重连并确认更新，不会退回旧搜索。客户端取消调用或关闭实时管道会撤销该连接仍在等待的工作，不会回滚已执行的操作。
 - ACP 与 Pi 共用引擎的总运行槽（`-concurrency`，默认 4），不再有 ACP 专用的单槽。不同会话的本机与 SSH ACP Run 可同时运行，每个 Run 启动独立的 agy 进程、原生会话、启动设置、会话绑定和 MCP socket；同一账号只共享加密映像（按引用计数挂载，最后一个 Run 释放时卸载）和原生会话库。同一会话的根任务仍按顺序执行。登录、刷新、安装/卸载与删除账号需要账号独占，与运行冲突时返回 `ErrBusy`；切换账号（手动或自动）不必等运行结束，在跑的 Run 保持开启时的账号，之后新开的 Run 才用新账号，只在账号维护期间拒绝。首次运行准备无界面浏览器时按根 Manager 串行，等待者复查后直接复用。实测官方 agy 1.5.20（本地假上游）：同一 profile 的并发进程互不接管对方会话（外来会话 ID 返回 `-32602`），在途或异常退出的会话不会被另一进程续跑。
+- 聊天启动时，`session/new` 与 `session/resume` 每次等待 8 秒。发送提示前，打开超时可在原账号下换进程重试一次，优先续接同一会话；原生历史仍无法恢复时，另开干净会话并由引擎补入回顾。仅压缩、取消、登录失效、封禁或旧进程未确认停止时不重建。这些限时不含挂载、初始化、模型确认与清理。
+- 首次输出前及工具完成后，连续 75 秒无模型进展则取消本轮并报告 `acp_no_progress`，不自动重发。正文、思考、计划和工具活动会更新计时，插话排队与送达回执不会延长等待；正在执行的工具和等待用户回答的时间不计入。`Delivered to Bot context` 仅确认插话已被接收，不代表上游已生成下一段回复。
 - 运行中插话（agy ≥ 1.5.0）：桥接收到 Steer 时在同一会话再发一个 `session/prompt`，agy 以 `end_turn` 结束前一个 prompt 并在新 prompt 下继续同一轮；收到该 `end_turn` 才在原位置记录用户消息（与 Pi Steer 一致），未被 agy 接收的插话由引擎重排为下一轮。单聊与团队成员都直接插话，`steer_after_turn` 恒为 false。
 - 自动压缩复用 Bot 的 `auto_compact` 与 `compact_threshold`。只在新轮确实续接原生会话时，读当前会话的上下文百分比；达到阈值才发一次裸 `/compact`，之后才发完整任务输入并允许 Steer。首次开会话、用量未知、同一任务恢复（含协调继续收尾）、工具回调和运行中插话都不触发。压缩期间补充仍按正常流程排队；普通压缩失败不阻止任务，未确认结束的超时不与新任务重叠。成功压缩不计入新任务用量，不作为缓存窗口样本。手动 `/compact` 和 agy 自带的溢出压缩不变。
 - 原生提问（仅本机 Run）：initialize 声明 `elicitation.form`，agy 的 ask_question（`qN` 单选 2–6 项 + `qN_other` 文本）逐题走引擎 ask_user 同一问答流（卡片、等待状态、取消）；`interaction_*` 的 `session/request_permission` 是提问而非授权，按用户所选 optionId 回答，绝不自动选 `allow_once`。多选、非单选或其他形状回 `decline`，由 agy 在聊天中提问；停止/中止回 `cancel`。SSH Run 不声明，回答不是权限授予。
@@ -72,10 +75,13 @@
 
 ### 订阅额度（本机按需）
 
+- [官方 1.5.31](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.31) 增加不调用模型的 ACP `/usage`。参考 [T3 Code #58610 的探测流程](https://github.com/pingdotgg/t3code/blob/8502a76f762f40804c69924b7a6c9a8978005d98/apps/server/src/provider/acp/AntigravityQuota.ts)，仅当前独立账号最近一次 CLI 查询因网络、超时、探测或格式失败且 `acp_quota_retry=true` 时，显示「改用 ACP 查询」。点击显式提交 `{ "force": true, "via_acp": true }`，不自动降级，不保存偏好；同一失败只允许一次备用检查，结果的 `last_via_acp` 标记最后一次尝试的来源。普通刷新仍用 CLI。
+- 备用检查复用同账号租约、并发合并、身份复核和缓存规则，独立进程、临时工作目录、空 MCP 列表，禁用默认定制和客户端工具，12 秒探测预算。不恢复聊天或创建聊天记录指针；仅握手版本满足门槛且同一原生会话最新命令列表有 `usage` 时才发一次裸 `/usage`。仅解析完整 `end_turn` 下 `### Quota` 的已知窗口，未知时区不推算重置时间，失败保留上次成功数据（登出除外）。
+
 - 参考 [T3 Code `2674f6d` / PR #47750](https://github.com/pingdotgg/t3code/pull/47750) 的官方命令路径：`agy usage --json` 不消耗模型 Token，忽略 `--gemini-dir`、`--app-data-dir` 和 `GEMINI_HOME`。BotsTeam 不使用 T3 已移除的 Google 内部接口方案。
 - macOS 旧布局账号（`profile/antigravity-acp`）的额度：`agy usage` 只认 `HOME` 下的原生目录，因此在一次性的 `tmp/usage-*/.gemini/antigravity-cli/` 里为三个登录文件名（`antigravity-oauth-token`、`-unified`、`-unified-session`）建符号链接，由官方 CLI 自己选择并读取当前登录；BotsTeam 不打开、不复制凭据，登录文件本身是链接时拒绝查询。Seatbelt 对账号目录只放行这三个文件的读取，禁止任何写入。只链接文件、不链接目录：新的 agy 进程会把设置迁出应用目录，刷新 token 时还会删除 `-unified-session` 标记。agy 刷新出的 token 会替换临时目录里的链接，随目录一起删除，账号原文件不变。T3 Code 用的是复制到临时 HOME 的做法。
 - Windows 旧布局的隔离账号仍不能内嵌查询额度。Windows 的本机默认登录须明确同意，额度由官方 CLI 使用其自己的登录。Mac 验证了共同隔离 HOME 的官方原生登录可同时供 ACP 和额度命令使用；旧配置不迁移凭据。
-- 不定时轮询或批量探测，额度不参与被动换号。每账号同一时刻只有一次检查；非强制请求复用 5 分钟内的结果，强制请求也有 20 秒防抖。探测限时 30 秒；监督器确认进程树退出后清理整个临时目录，若无法确认退出则保留隔离租约并阻断新的启动。登录、登出、删号及撤销同意取消同账号正在执行的检查；开始登录、成功登出、删除账号或撤销同意时移除缓存。不记录 stdout/stderr 原文。
+- 不定时轮询或批量探测，额度不参与被动换号。每账号同一时刻只有一次检查；非强制请求复用 5 分钟内的结果，手动刷新通常有 20 秒防抖，上次网络失败或超时则缩短至 3 秒。一次探测共用 6 秒预算，只有网络失败且剩余时间超过 3 秒时允许重试一次；超时直接返回，保留上次成功数据和真实检查时间。进程清理、挂载和卸载不保证能在该预算内完成。监督器确认进程树退出后清理整个临时目录，若无法确认退出则保留隔离租约并阻断新的启动。登录、登出、删号及撤销同意取消同账号正在执行的检查；开始登录、成功登出、删除账号或撤销同意时移除缓存。不记录 stdout/stderr 原文。
 - 额度是订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时 429 限流。`disabled` 桶显示为 0 且不含重置时间；无效或 epoch ≤ 0 的时间省略。支持企业版 `All Models` 和无窗口的桶。
 - `GET /api/antigravity` 在当前账号及各 `accounts[]` 项中返回可选 `quota`；只读各账号持久化的私有 `quota.json`，不为额度启动进程或挂载。撤销 Windows 本机默认账号同意后，响应不再包含该账号的额度。`POST /api/antigravity/refresh` 成功且版本满足门槛时尝试一次非强制额度检查；额度失败不改变模型检查的结果。
 - `POST /api/antigravity/quota` 仅本机可用，沿用认证与 CSRF；必须携带 `X-BotsTeam-ACP-Account: <当前账号 ID>`。请求体为空或为 `{ "force": true }`（默认），可传 `false` 遵循 5 分钟节流。HTTP 200 返回 `{ "account_id": "…", "quota": { … } }`；无效请求 400，鉴权/CSRF 或远端访问不放行，账号已切换、缺少同意、隔离/运行时未就绪或账号操作冲突返回 409，未配置服务返回 503。
@@ -113,7 +119,7 @@
 - 延迟（2026-11 生产库只读统计，同为 gemini-4-neon-xhigh）：
   - 每个 Run 启动一个 agy：Run 就绪约 1.6 s（Pi 约 0.4 s），首个流事件约 4 s。agy 冷启动实测 0.7–1.2 s，第二个 `session/new` 约 10 ms。
   - 体感慢主要来自首条正文很晚（中位约 266 s，Pi 约 11 s）和单轮工具调用多，不是启动开销。部分长命令 agy 不发完成更新，在 Run 结束时才以 `outcomeUnconfirmed` 关闭，不能当作真实耗时。
-  - 已用 `session/resume`（不回放历史）。模型未变时跳过 `session/set_model`。
+  - 已用 `session/resume`（不回放历史）。参照 T3 Code [#63688](https://github.com/pingdotgg/t3code/pull/63688) 和 [#63741](https://github.com/pingdotgg/t3code/pull/63741)：新建和恢复会话的首个任务提示前显式写入所选模型，即使与 `currentModelId` 相同也不跳过。提供 `model` 选项时走 `session/set_config_option`，由 agy 判断旧目录未列出的模型，回读必须精确匹配模型 ID 或模型族与思考档组合。旧协议保留 `session/set_model`，接受原生会话或当前账号已探测到的模型。拒绝时不静默换模型。
   - 未做 t3code 式的长驻进程池：每轮约省 1 s，但会和按 Run 绑定的 SSH MCP socket、围栏、清理回执以及权限 Run 身份冲突。
 - 提示缓存（2026-12-05，按 T3 `antigravityUsageReader` 的解法只读解码 agy 会话库 `gen_metadata` 用量：字段 2 未缓存输入、5 缓存读、4 缓存写、3/9/10 输出与思考）：
   - agy 把技能文件的绝对路径（位于账号 HOME 内）写进系统提示。独立账号映像原先每个租约用 `MkdirTemp(".mounted-")` 随机挂载点，系统提示每个 Run 都不同，续接 Run 的首个请求几乎全部全量失效（12-02～03 两个账号 62 次中 61 次 `cached=0`，约 16.9M 未缓存输入，占同期未缓存输入约 2/3；协调会话每次续接都是 20–50 万 token）。旧共享 profile（路径固定）同类请求均命中，运行中途请求也基本命中，与等待时长无关。
@@ -124,6 +130,12 @@
   - `POST /api/antigravity/{install,uninstall,login,login/cancel,refresh,clear-suspension}`。
   - `/api/models` 和 `/api/providers` 会合成 `antigravity-acp` 条目，并保留这个 provider ID 不允许占用。
 - 前端：`web/provider-antigravity.js` 面板。输入栏在项目团队视图里、以及为 Leader 选模型时，会隐藏 ACP 模型。
+
+### macOS 受控宿主命令（`botsteam-host-shell`）
+
+日常命令仍用原生 shell。Seatbelt 继续限制 `security`、SecurityServer、钥匙串、`hdiutil` 和其他账号目录。因签名、磁盘镜像或嵌套沙箱测试受阻时，才使用独立私有 MCP 的单一工具 `HostShell`。仅 macOS 本地有效目录、可写任务、具备 `shell` 的角色挂载；不按命令失败、缓存是否命中或浏览器状态临时增减，不向 agy 导出审批令牌。SSH、只读、无目录、缺目录、仅压缩与 Windows 均不挂载。
+
+`command` 必填，`cwd` 默认项目根，可用项目内相对或绝对路径。解析符号链接、拒绝受保护或越界目录，在审批前后核对 Run、角色和目录。每次展示完整命令与真实目录，只能人工批准一次，项目授权、Run 授权、Loop/Persist 自动批准均无效。**批准的是宿主用户权限下、账号沙箱外的整条命令**，工作目录限制不约束命令之后的文件访问；不要在命令或输出中包含秘密。宿主移除 `BOTSTEAM_*` 后运行 `/bin/zsh -lc`；`timeout_seconds` 为 1–600 秒（默认 120，不含审批），合并输出最多 128 KiB，返回 `exit_code`、`output`、`truncated`、`timed_out`。退出、超时或取消均由进程监管器清理进程组。
 
 ## 6. 浏览器与调研角色
 

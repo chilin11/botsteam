@@ -14,12 +14,13 @@ import (
 )
 
 const (
-	MinQuotaVersion = "1.5.22"
-	quotaInterval   = 5 * time.Minute
-	quotaDebounce   = 20 * time.Second
-	quotaTimeout    = 30 * time.Second
-	quotaStdoutMax  = 256 << 10
-	quotaCacheMax   = 512 << 10
+	MinQuotaVersion    = "1.5.22"
+	quotaInterval      = 5 * time.Minute
+	quotaDebounce      = 20 * time.Second
+	quotaRetryDebounce = 3 * time.Second
+	quotaTimeout       = 6 * time.Second
+	quotaStdoutMax     = 256 << 10
+	quotaCacheMax      = 512 << 10
 )
 
 func SupportsQuota(version string) bool { return versionAtLeast(version, MinQuotaVersion) }
@@ -58,6 +59,7 @@ type QuotaSnapshot struct {
 	Version       string       `json:"version"`
 	Groups        []QuotaGroup `json:"groups,omitempty"`
 	LastError     *QuotaError  `json:"last_error,omitempty"`
+	LastViaACP    bool         `json:"last_via_acp,omitempty"`
 }
 
 var (
@@ -159,6 +161,7 @@ func quotaOrder(value, first, second string) int {
 // The account pool lock serializes flight creation and cache publication with
 // selection, consent and identity changes. No process or mount runs under it.
 type quotaFlight struct {
+	viaACP  bool
 	done    chan struct{}
 	cancel  context.CancelFunc
 	waiters int
@@ -225,12 +228,20 @@ func (m *Manager) RefreshQuota(ctx context.Context, force bool) (QuotaSnapshot, 
 // RefreshNativeQuota is the app boundary. Never read or copy an isolated OAuth
 // file; older macOS accounts are linked for the official CLI (linkQuotaSignIn). The consented Windows default profile uses the official CLI directly.
 func (m *Manager) RefreshNativeQuota(ctx context.Context, force bool) (QuotaSnapshot, error) {
+	return m.refreshQuota(ctx, force, false)
+}
+
+func (m *Manager) RetryQuotaViaACP(ctx context.Context) (QuotaSnapshot, error) {
+	return m.refreshQuota(ctx, true, true)
+}
+
+func (m *Manager) refreshQuota(ctx context.Context, force, viaACP bool) (QuotaSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return QuotaSnapshot{}, err
 	}
 	r := m.root()
 	r.pool.mu.Lock()
-	h, f, snapshot, err := m.startQuotaLocked(force)
+	h, f, snapshot, err := m.startQuotaLocked(force, viaACP)
 	r.pool.mu.Unlock()
 	if f == nil {
 		return snapshot, err
@@ -249,7 +260,7 @@ func (m *Manager) RefreshNativeQuota(ctx context.Context, force bool) (QuotaSnap
 	}
 }
 
-func (m *Manager) startQuotaLocked(force bool) (*Manager, *quotaFlight, QuotaSnapshot, error) {
+func (m *Manager) startQuotaLocked(force, viaACP bool) (*Manager, *quotaFlight, QuotaSnapshot, error) {
 	r := m.root()
 	var empty QuotaSnapshot
 	list, err := r.listLocked()
@@ -296,21 +307,37 @@ func (m *Manager) startQuotaLocked(force bool) (*Manager, *quotaFlight, QuotaSna
 		return nil, nil, empty, err
 	}
 	if f := h.quotaFlight; f != nil {
-		if f.waiters == 0 {
+		if f.waiters == 0 || f.viaACP != viaACP {
 			return nil, nil, empty, ErrBusy // previous flight is stopping
 		}
 		f.waiters++
 		return h, f, empty, nil
 	}
-	interval := quotaInterval
-	if force {
-		interval = quotaDebounce
+	cached := h.readQuotaLocked()
+	budget := quotaTimeout
+	if viaACP {
+		if !h.canRetryQuotaViaACP(cached, version) {
+			return nil, nil, empty, errors.New("ACP quota retry requires a failed CLI check on a supported isolated account")
+		}
+		budget = 12 * time.Second
+	} else if cached != nil {
+		interval := quotaInterval
+		if force {
+			interval = quotaDebounce
+			reason := cached.ReasonCode
+			if cached.LastError != nil {
+				reason = cached.LastError.ReasonCode
+			}
+			if reason == quotaTimedOut.ReasonCode || reason == quotaNetwork.ReasonCode {
+				interval = quotaRetryDebounce
+			}
+		}
+		if time.Since(cached.LastAttemptAt) < interval {
+			return nil, nil, *cached, nil
+		}
 	}
-	if cached := h.readQuotaLocked(); cached != nil && time.Since(cached.LastAttemptAt) < interval {
-		return nil, nil, *cached, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), quotaTimeout)
-	f := &quotaFlight{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	f := &quotaFlight{done: make(chan struct{}), cancel: cancel, waiters: 1, viaACP: viaACP}
 	h.quotaFlight = f
 	go h.finishQuota(ctx, f, path, version)
 	return h, f, empty, nil
@@ -334,7 +361,18 @@ func (h *Manager) finishQuota(ctx context.Context, f *quotaFlight, path, version
 	var failure *QuotaError
 	if err == nil {
 		defer release() // publish while the vault's cross-process lease is still held
+	}
+	if err == nil && f.viaACP {
+		groups, failure, err = leased.probeACPQuota(ctx)
+	} else if err == nil {
 		groups, failure, err = leased.probeQuota(ctx, path)
+		// Only a fast network failure can be retried inside the original budget.
+		// A CLI timeout must not start another full wait.
+		if deadline, ok := ctx.Deadline(); ok && err == nil && failure == &quotaNetwork && time.Until(deadline) > quotaTimeout/2 {
+			if current, checkErr := r.AccountForAction(h.accountID); checkErr == nil && current == h && ctx.Err() == nil {
+				groups, failure, err = leased.probeQuota(ctx, path)
+			}
+		}
 	}
 	r.pool.mu.Lock()
 	defer r.pool.mu.Unlock()
@@ -379,6 +417,7 @@ func (h *Manager) finishQuota(ctx context.Context, f *quotaFlight, path, version
 			snapshot = *cached
 		}
 	}
+	snapshot.LastViaACP = f.viaACP
 	f.result, f.err = snapshot, h.writeQuotaLocked(snapshot)
 }
 

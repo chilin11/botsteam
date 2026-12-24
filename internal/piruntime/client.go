@@ -99,7 +99,7 @@ type Client struct {
 }
 
 func NewClient(cfg Config) (*Client, error) {
-	if (cfg.ACPCoordinatorSocket != "" || cfg.ACPDeliverySocket != "" || cfg.ACPBrowserSocket != "" || cfg.ACPResumeOnly) && (cfg.TransportFactory == nil || !core.IsACPProvider(cfg.ProviderID)) {
+	if (cfg.ACPCoordinatorSocket != "" || cfg.ACPDeliverySocket != "" || cfg.ACPBrowserSocket != "" || cfg.ACPHostShellSocket != "" || cfg.ACPResumeOnly) && (cfg.TransportFactory == nil || !core.IsACPProvider(cfg.ProviderID)) {
 		return nil, errors.New("team MCP binding and resume-only sessions require the ACP transport")
 	}
 	if cfg.TransportFactory == nil && cfg.PiPath == "" {
@@ -581,6 +581,9 @@ func (c *Client) call(ctx context.Context, cmdType string, extra map[string]any,
 	if !resp.Success {
 		// Provider errors can contain keys, URLs, headers, or shell output. Keep
 		// these out of returned errors rather than attempting partial redaction.
+		if cmdType == "set_model" && core.IsACPProvider(c.cfg.ProviderID) {
+			return resp, acpModelFailure(resp.Error)
+		}
 		return resp, providerFailure(resp.Error, "agent", fmt.Sprintf("Pi RPC %s failed", cmdType))
 	}
 	return resp, nil
@@ -676,7 +679,11 @@ func (c *Client) SetModelAndThinking(ctx context.Context, provider, modelID, thi
 		if provider != "" {
 			extra["provider"] = provider
 		}
-		if _, err := c.Call(ctx, "set_model", extra); err != nil {
+		timeout := c.cfg.CommandTimeout
+		if core.IsACPProvider(provider) && timeout == defaultTimeout {
+			timeout = ACPModelTimeout + 5*time.Second // let the bridge report its own deadline
+		}
+		if _, err := c.Call(ctx, "set_model", extra, timeout); err != nil {
 			return nil, err
 		}
 	}

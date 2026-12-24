@@ -34,12 +34,12 @@ func TestLoopCreateNeedsTheChatTerminalGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.ConfigureServices(api.Services{Permissions: broker})
-	call := func(id string, auto bool) (int, string) {
+	call := func(id string, auto bool, caps ...string) (int, string) {
 		task := &core.Task{ID: id, ProjectID: p.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: id, Persist: auto}
 		if err := db.CreateTask(ctx, task); err != nil {
 			t.Fatal(err)
 		}
-		token, done := broker.Register(ctx, permissions.Run{RunID: id, TaskID: id, ProjectID: p.ID, EmployeeID: "bot_frontend", Root: root, AutoApprove: auto})
+		token, done := broker.Register(ctx, permissions.Run{RunID: id, TaskID: id, ProjectID: p.ID, EmployeeID: "bot_frontend", Root: root, AutoApprove: auto, ToolCapabilities: caps})
 		defer done()
 		req := httptest.NewRequest("POST", "/api/runtime/tool", strings.NewReader(`{"name":"loop_create","call_id":"c","args":{"task":"tick","every_minutes":60}}`))
 		req.RemoteAddr, req.Host = "127.0.0.1:12345", "127.0.0.1:8099"
@@ -61,6 +61,23 @@ func TestLoopCreateNeedsTheChatTerminalGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, body := call("trusted", false); code != 200 {
+		t.Fatal(code, body)
+	}
+	if err := broker.SetPolicy(permissions.Policy{ProjectID: p.ID, Root: root, Capabilities: []string{"network"}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := call("no-shell", false, "files"); code != 403 {
+		t.Fatal("network grant scheduled a Loop:", code, body)
+	}
+	requests := broker.List(p.ID)
+	if len(requests) == 0 {
+		t.Fatal("missing Loop approval request")
+	}
+	last := requests[len(requests)-1]
+	if last.RunID != "no-shell" || last.CallID != "c" || last.AllowedScopes[0] != "once" || last.Status != "expired" {
+		t.Fatalf("expected a one-time Loop approval, got %+v", last)
+	}
+	if code, body := call("persist-no-shell", true, "files"); code != 200 {
 		t.Fatal(code, body)
 	}
 }

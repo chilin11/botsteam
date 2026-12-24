@@ -147,8 +147,7 @@ func (s *Server) patchJournal(create bool) (*sql.DB, error) {
 	return db, nil
 }
 
-// PrepareLocalACPRun attaches an observation-only callback to an admitted
-// native run. It introduces no runtime token, file read/write or extra permission.
+// PrepareLocalACPRun binds private tools and an observation-only diff callback.
 func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 	if task != nil && task.Kind == core.TaskKindReview {
 		return engine.RunSetup{}, engine.ErrLocalACPReviewUnsupported
@@ -176,6 +175,23 @@ func (s *Server) PrepareLocalACPRun(ctx context.Context, task *core.Task, projec
 	if err != nil || rootComponents != "" && blockedPath(rootComponents) {
 		setup.ACPBrowserDisabled = true
 		return setup, nil // optional receipt; do not change ACP admission
+	}
+	socket, closeShell, err := s.prepareACPHostShell(ctx, task, project, emp, runID, root)
+	if err != nil {
+		if setup.Cleanup != nil {
+			setup.Cleanup()
+		}
+		return engine.RunSetup{}, err
+	}
+	if socket != "" {
+		previous := setup.Cleanup
+		setup.ACPHostShellSocket = socket
+		setup.Cleanup = func() {
+			closeShell()
+			if previous != nil {
+				previous()
+			}
+		}
 	}
 	// A missing/offline panel can use headless. An endpoint failure after
 	// selecting the panel must not switch to another browser.

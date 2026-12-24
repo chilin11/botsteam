@@ -356,6 +356,7 @@ func TestACPParallelFixtureAgent(t *testing.T) {
 			Method string
 			Params struct {
 				SessionID  string           `json:"sessionId"`
+				ModelID    string           `json:"modelId"`
 				MCPServers []acpParallelMCP `json:"mcpServers"`
 				Prompt     []struct{ Text string }
 			}
@@ -384,6 +385,11 @@ func TestACPParallelFixtureAgent(t *testing.T) {
 				servers = append(servers, server)
 			}
 			reply(m.ID, map[string]any{"sessionId": sid, "models": map[string]any{"currentModelId": acpParallelModel, "availableModels": []map[string]string{{"modelId": acpParallelModel, "name": "Fixture"}}}})
+		case "session/set_model":
+			if m.Params.SessionID != sid || m.Params.ModelID != acpParallelModel {
+				t.Fatalf("unexpected set_model %q for %q", m.Params.ModelID, m.Params.SessionID)
+			}
+			reply(m.ID, map[string]any{})
 		case "session/prompt":
 			if marker != "" || m.Params.SessionID != sid || len(m.Params.Prompt) != 1 {
 				t.Fatal("expected a single fixture prompt for this session")

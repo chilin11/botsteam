@@ -141,9 +141,9 @@ function startBackend() {
   const backendLog = process.platform === 'win32' ? openBackendLog() : null;
   backend = spawn(binary, [`-addr=${address}`, '-open=false', `-db=${path.join(dataHome, 'botsteam.db')}`,
     `-data-dir=${path.join(dataHome, '.botsteam')}`, `-workspace=${workspace}`, `-pi=${pi}`,
-    ...(process.platform === 'win32' ? ['-shutdown-on-stdin-eof'] : [])], {
+    '-shutdown-on-stdin-eof'], {
     cwd: dataHome, env: { ...process.env, ...userShellEnv(), BOTSTEAM_BROWSER_HOST_TOKEN: hostToken },
-    windowsHide: true, stdio: [process.platform === 'win32' ? 'pipe' : 'ignore', 'ignore', backendLog?.fd ?? 'ignore'],
+    windowsHide: true, stdio: ['pipe', 'ignore', backendLog?.fd ?? 'ignore'],
   });
   if (backendLog) fs.closeSync(backendLog.fd); // The child owns its inherited handle.
   const detail = () => backendLog ? `\n\nBackend log: ${backendLog.file}` : '';
@@ -320,7 +320,7 @@ async function createWindow() {
     savePreferences();
     if (!shutdown.ready) { event.preventDefault(); app.quit(); }
   });
-  win.on('closed', () => app.quit());
+  win.on('closed', () => { if (!shutdown.started) app.quit(); });
   startBackend();
   await waitReady();
   if (quitting) return;
@@ -333,6 +333,7 @@ async function createWindow() {
   }
   // A renderer crash during the initial load is recovered by the crash breaker.
   await win.loadURL(baseURL).catch(error => { if (!crashBreaker.crashes && !crashBreaker.tripped) throw error; });
+  if (quitting || win.isDestroyed()) return;
   // Do not interrupt the one-time UI migration or reject the startup load.
   recovery = watchUnresponsive({ win, baseURL, logDir: crashLogDir, dialog,
     metrics: () => app.getAppMetrics(), language: () => prefs.language,
@@ -342,6 +343,7 @@ async function createWindow() {
   let readyTimer;
   await Promise.race([interfaceReady, new Promise(resolve => { readyTimer = setTimeout(resolve, 5000); })]);
   clearTimeout(readyTimer);
+  if (quitting || win.isDestroyed()) return;
   if (prefs.maximized) win.maximize();
   win.show();
   credentialBridge = new CredentialBridge({ bridge, vault: new SSHVault({ directory: desktopHome, safeStorage, localKey: process.platform === 'darwin' }) });
@@ -354,6 +356,10 @@ else {
   app.whenReady().then(createWindow).catch(error => fail(error.message));
 }
 function confirmDiscardChanges() {
+  if (!win || win.isDestroyed()) return true;
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.focus();
   const en = prefs.language === 'en';
   return dialog.showMessageBoxSync(win, { type: 'warning', buttons: en ? ['Keep editing', 'Discard and leave'] : ['继续编辑', '丢弃并离开'], defaultId: 0, cancelId: 0,
     message: en ? 'Unsaved changes or a save in progress' : '有未保存的修改或正在保存的内容', detail: en ? 'Leaving may discard these changes. Cancel to keep the app and its backend running.' : '离开可能丢失这些修改。取消后应用和后端会保持运行。' }) === 1;
@@ -365,9 +371,8 @@ const shutdown = gracefulQuit({
     if (!await rendererHasUnsavedChanges({ webContents: win.webContents, baseURL })) return true;
     return confirmDiscardChanges();
   },
-  // Windows SIGTERM is abrupt termination. EOF on our private pipe lets Go drain
-  // its workers first; a crashed host also closes the pipe automatically.
-  requestStop: process.platform === 'win32' ? child => child.stdin.end() : undefined,
+  // The private pipe also closes if Electron dies before it can request shutdown.
+  requestStop: child => child.stdin.end(),
   prepare: () => {
     quitting = true;
     recovery?.cancel();
@@ -423,4 +428,4 @@ const crashBreaker = renderCrashBreaker({
   showLoopDialog: info => { showCrashLoopDialog(info).catch(() => shutdown.quitAfterCrash()); },
 });
 app.on('before-quit', event => shutdown.beforeQuit(event));
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (!shutdown.started) app.quit(); });

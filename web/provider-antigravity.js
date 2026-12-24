@@ -165,6 +165,7 @@
         case "unexpected_output": return this.text("BotsTeam 无法识别这个 Antigravity 版本返回的额度格式。", "BotsTeam does not recognize the quota format from this Antigravity version.");
         case "probe_failed": return this.text("Antigravity 没有返回订阅额度，请稍后重试。", "Antigravity did not report the subscription quota. Try again later.");
         case "timeout": return this.text("查询订阅额度超时，请稍后重试。", "The quota check timed out. Try again later.");
+        case "acp_usage_unavailable": return this.text("当前会话没有提供 /usage，未发送查询。", "This session did not offer /usage. No query was sent.");
       }
       return error?.message || this.text("查询订阅额度失败。", "The quota check failed.");
     },
@@ -189,28 +190,31 @@
       main.appendChild(el);
     },
     // Only a click reaches here: opening the panel or polling GET never probes quota.
-    async antigravityRefreshQuota(panel, expected) {
-      if (this.antigravityPanel !== panel || panel.quotaBusy) return;
-      panel.quotaBusy = expected; panel.quotaFailure = null; this.renderAntigravity();
+    async antigravityRefreshQuota(panel, expected, viaACP = false) {
+      if (this.antigravityPanel !== panel || panel.quotaBusy || (this.antigravityInfo?.active_account || "local") !== expected) return;
+      if (viaACP && !this.antigravityInfo?.acp_quota_retry) return;
+      panel.quotaBusy = expected; panel.quotaViaACP = viaACP; panel.quotaFailure = null; this.renderAntigravity();
       try {
-        const res = await this.json("/api/antigravity/quota", { method: "POST", headers: { "X-BotsTeam-ACP-Account": expected }, body: { force: true } });
+        const body = viaACP ? { force: true, via_acp: true } : { force: true };
+        const res = await this.json("/api/antigravity/quota", { method: "POST", headers: { "X-BotsTeam-ACP-Account": expected }, body });
         const info = this.antigravityInfo, quota = res?.quota;
         // A response for an account that is no longer selected is dropped, never shown on another row.
         if (this.antigravityPanel !== panel || !info || (info.active_account || "local") !== expected || res?.account_id !== expected || !quota || typeof quota !== "object") return;
         if (quota.status !== "ok" && quota.reason_code !== "not_signed_in" && quotaGroups(info.quota).length) {
           // e.g. runtime_too_old does not overwrite the cache: keep the old data, marked stale.
           panel.quotaFailure = { account: expected, status: quota.status, reason_code: quota.reason_code, message: quota.message };
+          this.antigravityInfo = { ...info, acp_quota_retry: res.acp_quota_retry === true };
         } else {
           this.antigravityRead = (this.antigravityRead || 0) + 1; // an older GET must not roll this back
           const accounts = Array.isArray(info.accounts) ? info.accounts.map(account => account.id === expected ? { ...account, quota } : account) : info.accounts;
-          this.antigravityInfo = { ...info, quota, accounts };
+          this.antigravityInfo = { ...info, quota, accounts, acp_quota_retry: res.acp_quota_retry === true };
         }
       } catch (error) {
         if (this.antigravityPanel !== panel) return;
         panel.quotaFailure = { account: expected, message: error.message };
         await this.loadAntigravity(); // a 409 may mean another window switched the account
       } finally {
-        if (this.antigravityPanel === panel) { panel.quotaBusy = ""; this.renderAntigravity(); }
+        if (this.antigravityPanel === panel) { panel.quotaBusy = ""; panel.quotaViaACP = false; this.renderAntigravity(); }
       }
     },
     antigravityQuota(info, panel, active, locked, lockedReason) {
@@ -235,7 +239,8 @@
       else if (attempted) when = this.text("上次尝试 ", "Last tried ") + this.antigravityAgo(attempted);
       title.appendChild(node("span", "field-hint antigravity-quota-time", when));
       const busy = panel.quotaBusy === active;
-      const refresh = node("button", "grok-btn grok-btn-subtle antigravity-quota-refresh", busy ? this.text("正在刷新…", "Refreshing…") : this.text("刷新额度", "Refresh quota"));
+      const loading = panel.quotaViaACP ? this.text("正在通过 ACP 查询…", "Checking via ACP…") : this.text("正在刷新…", "Refreshing…");
+      const refresh = node("button", "grok-btn grok-btn-subtle antigravity-quota-refresh", busy ? loading : this.text("刷新额度", "Refresh quota"));
       refresh.type = "button"; refresh.disabled = !!(panel.quotaBusy || locked || tooOld);
       if (tooOld) refresh.title = this.antigravityQuotaReason({ reason_code: "runtime_too_old" }, info.version);
       else if (locked && lockedReason) refresh.title = lockedReason;
@@ -249,6 +254,13 @@
           const retry = node("button", "text-btn antigravity-quota-retry", this.text("重试", "Retry"));
           retry.type = "button"; retry.disabled = refresh.disabled; retry.addEventListener("click", run);
           row.appendChild(retry);
+          if (info.acp_quota_retry === true && active !== "local" && !info.suspended && !quota?.last_via_acp) {
+            const acp = node("button", "text-btn antigravity-quota-acp", this.text("改用 ACP 查询", "Check via ACP"));
+            acp.type = "button"; acp.disabled = refresh.disabled;
+            acp.title = this.text("在独立会话中执行 /usage，不向当前对话发送消息。", "Use /usage in a separate session without messaging this chat.");
+            acp.addEventListener("click", () => this.antigravityRefreshQuota(panel, active, true));
+            row.appendChild(acp);
+          }
         }
         section.appendChild(row);
       };
@@ -282,10 +294,14 @@
           bar.appendChild(fill);
           row.append(line, bar);
           if (bucket.disabled) {
-            let text = this.text("本周额度已用尽（5 小时窗口暂停）", "Weekly quota used up (5-hour window paused)");
-            const wait = weeklyReset - Date.now(), at = weeklyReset ? new Date(weeklyReset).toLocaleString() : "";
-            if (weeklyReset && wait > 0) text += this.text(`，预计 ${this.antigravityDuration(wait)}后随周限恢复（${at}）`, ` · resumes with the weekly reset in ${this.antigravityDuration(wait)} (${at})`);
-            else if (weeklyReset) text += this.text("，周限重置时间已到，刷新后更新", " · the weekly reset time has passed; refresh to update");
+            let text = quotaFiveHour(bucket)
+              ? this.text("本周额度已用尽（5 小时窗口暂停）", "Weekly quota used up (5-hour window paused)")
+              : this.text("当前周期额度已暂停", "Quota window paused");
+            if (quotaFiveHour(bucket)) {
+              const wait = weeklyReset - Date.now(), at = weeklyReset ? new Date(weeklyReset).toLocaleString() : "";
+              if (weeklyReset && wait > 0) text += this.text(`，预计 ${this.antigravityDuration(wait)}后随周限恢复（${at}）`, ` · resumes with the weekly reset in ${this.antigravityDuration(wait)} (${at})`);
+              else if (weeklyReset) text += this.text("，周限重置时间已到，刷新后更新", " · the weekly reset time has passed; refresh to update");
+            }
             row.appendChild(node("p", "antigravity-quota-meta is-paused", text));
           } else if (quotaTime(bucket.resets_at)) {
             const meta = node("p", "antigravity-quota-meta", this.antigravityResetIn(quotaTime(bucket.resets_at)));
@@ -297,8 +313,8 @@
         section.appendChild(box);
       }
       section.appendChild(node("p", "field-hint", this.text(
-        "显示订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时限流。只在你点「刷新额度」或「检查登录与模型」时查询，不会自动轮询。",
-        "Shows the remaining share of each subscription window, not the plan tier, AI Credits or instant rate limits. Checked only when you click Refresh quota or Check sign-in and models; never polled.")));
+        "显示订阅窗口的剩余百分比，不代表订阅等级、AI Credits 或即时限流。仅在手动查询额度或检查登录与模型时更新，不会自动轮询。",
+        "Shows the remaining share of each subscription window, not the plan tier, AI Credits or instant rate limits. Updated only on manual quota or sign-in checks; never polled.")));
       return section;
     },
     // Reason codes from the isolation check (§5.1), localized; English backend text as a fallback.

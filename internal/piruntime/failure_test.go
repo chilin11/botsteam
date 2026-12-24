@@ -109,3 +109,20 @@ func TestAntigravityClassifiedFailuresKeepFallbackCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestACPModelFailureOnlyExposesFixedDiagnostics(t *testing.T) {
+	for raw, code := range map[string]string{
+		ACPModelRejected + ": -32603": "invalid_request",
+		ACPModelAuth:                  "authentication",
+		ACPModelDisconnected:          "network",
+		ACPModelTimedOut:              "network",
+		ACPModelMissing:               "invalid_request",
+	} {
+		if f := acpModelFailure(raw); f.Code != code || f.Error() != raw {
+			t.Errorf("lost %q: %+v", raw, f)
+		}
+		if f := acpModelFailure(raw + " private data"); f.Error() != "Pi RPC set_model failed" {
+			t.Errorf("untrusted diagnostic exposed: %v", f)
+		}
+	}
+}

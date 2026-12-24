@@ -503,7 +503,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			result, err = s.services.Plugins.Call(ctx, run, req.CallID, args.PluginID, args.Tool, args.Input)
 		} else {
 			if req.Name == "loop_create" {
-				if err = s.authorizeLoopCreate(ctx, run, req.Args); err != nil {
+				if err = s.authorizeLoopCreate(ctx, run, req.CallID, req.Args); err != nil {
 					writeError(w, 403, err.Error())
 					return
 				}
@@ -527,13 +527,14 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 // authorizeLoopCreate keeps an ordinary chat's permissions meaningful: a Loop runs
 // every tool without asking, so a Bot may only schedule one where it already has
 // the terminal grant or the user agrees. Plans made in the Loop panel skip this.
-func (s *Server) authorizeLoopCreate(ctx context.Context, run permissions.Run, args json.RawMessage) error {
-	capability := "shell"
-	if !run.AllowsPermission(capability) {
-		capability = "network" // a role without a terminal can still ask to schedule
+func (s *Server) authorizeLoopCreate(ctx context.Context, run permissions.Run, callID string, args json.RawMessage) error {
+	resource := "Create Loop: " + permissions.SafeText(string(args), 2000)
+	const reason = "Schedules an automatic plan. Its runs use every tool, including terminal, sudo and publishing, without asking you again."
+	if !run.AllowsPermission("shell") {
+		// Network is only the prompt category, never authority to schedule.
+		return s.services.Permissions.AskOnce(ctx, run, callID, "network", resource, reason)
 	}
-	return s.services.Permissions.Ask(ctx, run, capability, "Create Loop: "+permissions.SafeText(string(args), 2000),
-		"Schedules an automatic plan. Its runs use every tool, including terminal, sudo and publishing, without asking you again.")
+	return s.services.Permissions.Ask(ctx, run, "shell", resource, reason)
 }
 
 // missingWorkspaceMessage is returned to the model for every workspace tool in a
