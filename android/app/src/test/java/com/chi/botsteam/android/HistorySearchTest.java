@@ -5,6 +5,29 @@ import static org.junit.Assert.*;
 
 /** Same paging rule as web/history-search.js: the cursor, not the hits so far, picks the next request. */
 public class HistorySearchTest {
+    @Test public void scopeChangeInvalidatesTheOldCursorAndRequestOnlyOnce() {
+        HistorySearch.Paging paging = at(40);
+        int previous = paging.begin();
+        assertFalse(paging.changeScope(""));
+        assertTrue(paging.loading());
+        assertTrue(paging.changeScope("project-a"));
+        assertFalse(paging.continues());
+        int current = paging.begin();
+        assertFalse(paging.settle(previous, true));
+        assertFalse(paging.changeScope("project-a"));
+        assertTrue(paging.loading());
+        assertTrue(paging.settle(current, true));
+        paging.advance(15);
+        assertTrue(paging.changeScope("project-b"));
+        assertFalse(paging.continues());
+    }
+
+    @Test public void literalHighlightKeepsOriginalUnicodeAndPunctuation() {
+        java.util.regex.Matcher matches = HistorySearch.literal("中文.*[x]").matcher("🐈中文.*[X] & 中文.*[x]");
+        assertTrue(matches.find()); assertEquals("中文.*[X]", matches.group());
+        assertTrue(matches.find()); assertEquals("中文.*[x]", matches.group());
+        assertFalse(matches.find());
+    }
     private static HistorySearch.Paging at(long before) {
         HistorySearch.Paging paging = new HistorySearch.Paging();
         paging.restart();

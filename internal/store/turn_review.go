@@ -12,7 +12,7 @@ import (
 func (s *Store) TurnTasks(ctx context.Context, id, project string) ([]core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.project_id,t.parent_id,t.assigned_employee_id,t.status,t.kind,t.updated_at,
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.project_id,t.parent_id,t.assigned_employee_id,t.status,t.kind,t.updated_at,t.dependency_ids_json,
  CASE WHEN t.kind='review' THEN substr(t.result_summary,1,2048) ELSE '' END,
  coalesce(h.changed_files_json,'[]'),coalesce(h.test_evidence,''),coalesce(h.revision,0)
  FROM tasks a JOIN tasks root ON root.id=CASE WHEN a.parent_id='' THEN a.id ELSE a.parent_id END AND root.project_id=a.project_id AND root.parent_id=''
@@ -25,9 +25,12 @@ func (s *Store) TurnTasks(ctx context.Context, id, project string) ([]core.Task,
 	var tasks []core.Task
 	for rows.Next() {
 		var t core.Task
-		var files string
+		var deps, files string
 		var h core.HandoffContract
-		if err := rows.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.AssignedEmployeeID, &t.Status, &t.Kind, &t.UpdatedAt, &t.ResultSummary, &files, &h.TestEvidence, &h.Revision); err != nil {
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.ParentID, &t.AssignedEmployeeID, &t.Status, &t.Kind, &t.UpdatedAt, &deps, &t.ResultSummary, &files, &h.TestEvidence, &h.Revision); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(deps), &t.DependencyTaskIDs); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(files), &h.ChangedFiles); err != nil {

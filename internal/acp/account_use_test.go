@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestConcurrentACPRunsShareOnlyTheAccountVault(t *testing.T) {
@@ -93,6 +95,43 @@ func TestConcurrentACPRunsShareOnlyTheAccountVault(t *testing.T) {
 	if _, _, err := m.leaseAccount(ctx, false); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled reservation was admitted", err)
 	}
+}
+
+func TestFailedVaultDetachRecoversWithoutRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(t.TempDir())
+		m.hostOS = "darwin"
+		home := t.TempDir()
+		var closes atomic.Int32
+		m.pool.openVault = func(string) (string, func() error, error) {
+			return home, func() error {
+				if closes.Add(1) < 3 {
+					return errors.New("busy")
+				}
+				return nil
+			}, nil
+		}
+		a, err := m.CreateAccount("Busy")
+		if err != nil || m.SelectAccount(a.ID) != nil {
+			t.Fatal("could not select fixture account", err)
+		}
+		_, release, err := m.leaseAccount(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		time.Sleep(3 * time.Second) // one failed retry
+		synctest.Wait()
+		if _, _, err := m.leaseAccount(t.Context(), false); !errors.Is(err, errStorageClosing) || closes.Load() != 2 {
+			t.Fatal("admitted a session before the vault closed", closes.Load(), err)
+		}
+		time.Sleep(4 * time.Second)
+		synctest.Wait()
+		if _, release, err = m.leaseAccount(t.Context(), false); err != nil || closes.Load() != 3 {
+			t.Fatal("still blocked after the vault closed", closes.Load(), err)
+		}
+		release()
+	})
 }
 
 func TestRetireTempCompletesBeforeVaultDetach(t *testing.T) {

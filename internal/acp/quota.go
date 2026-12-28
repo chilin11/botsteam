@@ -196,6 +196,7 @@ func (h *Manager) writeQuotaLocked(s QuotaSnapshot) error {
 }
 
 func (h *Manager) clearQuotaLocked() error {
+	h.rotationAfter = time.Time{}
 	h.quotaHidden = true
 	if h.managed() && !privateDir(h.dir) {
 		if _, err := os.Lstat(h.dir); errors.Is(err, os.ErrNotExist) {

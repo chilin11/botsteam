@@ -155,5 +155,5 @@ func (s *Store) DeleteHistory(ctx context.Context, projectID, conversationID str
 			}
 		}
 	}
-	return tx.Commit()
+	return s.commitMobileHistory(ctx, tx)
 }

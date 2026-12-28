@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"botsteam/internal/codeindex"
+	"botsteam/internal/codequery"
 	"botsteam/internal/permissions"
 	"botsteam/internal/runlog"
 	"botsteam/internal/search"
@@ -33,6 +35,8 @@ type helperServer struct {
 	heartbeat     time.Time
 	sudoPath      string          // test fixture override; never accepted from a protocol request
 	services      PreviewServices // user-started preview services; die with this connection
+	codeIndex     codeindex.Index
+	codeQueryPool *codequery.Pool
 }
 
 // ServeHelper serves exactly one bounded SSH stdio connection. No daemon,
@@ -76,14 +80,14 @@ func ServeHelper(ctx context.Context, opts HelperOptions) error {
 	if first.Kind != "hello" || first.Reply || first.Epoch == 0 || body.Nonce != opts.Nonce {
 		return errors.New("helper hello nonce mismatch")
 	}
-	h := hello{Capabilities: []string{runFile, readLines, shellWait, shellLog}, Nonce: opts.Nonce, OS: runtime.GOOS, Arch: runtime.GOARCH, NativePath: canonical, UserID: fmt.Sprint(os.Geteuid()), Protocol: ProtocolMajor}
+	h := hello{Capabilities: []string{runFile, readLines, shellWait, shellLog, readBatchV1, codeContextV1, testImpactV1, gitInspectV1, applyPatchV1}, Nonce: opts.Nonce, OS: runtime.GOOS, Arch: runtime.GOARCH, NativePath: canonical, UserID: fmt.Sprint(os.Geteuid()), Protocol: ProtocolMajor}
 	raw, _ := marshal(h)
 	if e = writeFrame(opts.Stdout, frame{V: ProtocolMajor, Epoch: first.Epoch, ID: first.ID, Kind: "hello", Reply: true, Body: raw}); e != nil {
 		return e
 	}
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := &helperServer{path: canonical, private: private, instance: randomID(), epoch: first.Epoch, workspaces: map[string]*FileWorkspace{}, heartbeat: time.Now()}
+	s := &helperServer{path: canonical, private: private, instance: randomID(), epoch: first.Epoch, workspaces: map[string]*FileWorkspace{}, heartbeat: time.Now(), codeQueryPool: codequery.NewPool(4, 120*time.Second)}
 	peerReady := make(chan struct{})
 	s.peer = newPeer(life, opts.Stdin, opts.Stdout, first.Epoch, cancel, func(ctx context.Context, f frame) (json.RawMessage, error) { <-peerReady; return s.handle(ctx, f) })
 	close(peerReady) // publish s.peer before any handler can use its lifetime
@@ -123,6 +127,9 @@ cleanup:
 	s.mu.Unlock()
 	if logs != nil {
 		result = errors.Join(result, logs.Close())
+	}
+	if s.codeQueryPool != nil {
+		s.codeQueryPool.Close()
 	}
 	// Preview services are user-started, not task Runs: stop them with the
 	// connection. Their outcome does not gate task cleanup receipts.
@@ -196,6 +203,8 @@ func (s *helperServer) handle(ctx context.Context, f frame) (json.RawMessage, er
 		return marshal(r.ack)
 	case queryStart, queryPoll, queryCancel:
 		return s.handleCodeQuery(ctx, f)
+	case readBatchV1, codeContextV1, testImpactV1, gitInspectV1, applyPatchV1:
+		return s.handleEfficiencyTool(ctx, f)
 	case "shell_secret":
 		defer clear(f.Body)
 		var req shellSecretRequest

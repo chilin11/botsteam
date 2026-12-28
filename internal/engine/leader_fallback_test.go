@@ -71,6 +71,37 @@ func TestLeaderTakeoverPacketIsBoundedAndKeepsEveryTaskReference(t *testing.T) {
 	}
 }
 
+func TestLeaderTakeoverUsesSettledReplyInsteadOfEarlierStream(t *testing.T) {
+	e, s, parent, _ := planFixture(t)
+	ctx := t.Context()
+	child := &core.Task{ID: "settled-member", ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "Finish package"}
+	if err := s.CreateTask(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordEvent(ctx, child.ID, "old-run", "text_delta", "OUTDATED_STREAM"); err != nil {
+		t.Fatal(err)
+	}
+	const reply = "Saved changes, pending package check. FINAL_REPLY_ONLY"
+	const reason = "Completion not confirmed: checklist items [2] remain open after re-check."
+	if err := s.FinalizeTaskWithReply(ctx, child.ID, "", core.TaskFailed, core.RunSettled, reason, reason, nil, reply); err != nil {
+		t.Fatal(err)
+	}
+	for _, resume := range []func(context.Context, *core.Task, map[string]string, string) (string, map[string]string, error){e.resumeWithReads, e.structuredResume} {
+		prompt, _, err := resume(ctx, parent, nil, "")
+		if err != nil || !strings.Contains(prompt, `"reply_available":true`) || !strings.Contains(prompt, reason) || strings.Contains(prompt, "partial_output_chars") || strings.Contains(prompt, "OUTDATED_STREAM") || strings.Contains(prompt, "FINAL_REPLY_ONLY") {
+			t.Fatal(err, prompt)
+		}
+	}
+	value, err := e.RuntimeTool(ctx, parent.ID, "task_result", json.RawMessage(`{"task_id":"settled-member"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := value.(map[string]any)
+	if result["status"] != core.TaskFailed || result["reply"] != reply || result["partial_output"] != nil || result["trust"] != "model_reported_unverified" {
+		t.Fatal(result)
+	}
+}
+
 func TestLeaderFallbackBriefsAndRedispatchGuard(t *testing.T) {
 	e, s, parent, _ := planFixture(t)
 	ctx := context.Background()
@@ -198,6 +229,18 @@ func TestLeaderTakeoverCarriesUserDecisions(t *testing.T) {
 	if _, err = e.ResolveQuestion(ctx, q.ID, child.ID, j.runID, QuestionAnswer{Text: "KEEP_CACHE_USER_DECISION"}); err != nil {
 		t.Fatal(err)
 	}
+	choice, err := e.CreateQuestion(ctx, child.ID, j.runID, "ask_scope", QuestionInput{Question: "Which scope?", Options: []QuestionOption{{Label: "A", Description: "LOCAL_ONLY_NO_UPLOAD"}, {Label: "B", Description: "UNSELECTED_UPLOAD"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := 0
+	if _, err = e.ResolveQuestion(ctx, choice.ID, child.ID, j.runID, QuestionAnswer{ChoiceIndex: &index}); err != nil {
+		t.Fatal(err)
+	}
+	auto, _ := json.Marshal(UserQuestion{ID: "automatic", TaskID: child.ID, RunID: j.runID, Question: "AUTOMATIC_ONLY", Status: "answered", Answer: &QuestionAnswer{Text: autoAnswer}})
+	if _, err = s.RecordEvent(ctx, child.ID, j.runID, "question_answered", string(auto)); err != nil {
+		t.Fatal(err)
+	}
 	abandoned, err := e.CreateQuestion(ctx, child.ID, j.runID, "ask_lost", QuestionInput{Question: "LOST_TRANSPORT_QUESTION", Options: []QuestionOption{{Label: "A"}, {Label: "B"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -236,6 +279,9 @@ func TestLeaderTakeoverCarriesUserDecisions(t *testing.T) {
 	}
 	raw, _ := json.Marshal(result)
 	for name, text := range map[string]string{"resume": resumed, "fresh": fresh.full, "task_result": string(raw)} {
+		if strings.Count(text, "LOCAL_ONLY_NO_UPLOAD") != 1 || strings.Contains(text, "UNSELECTED_UPLOAD") || strings.Contains(text, "AUTOMATIC_ONLY") || strings.Contains(text, autoAnswer) {
+			t.Fatal("takeover did not preserve only the selected constraint", name)
+		}
 		if !strings.Contains(text, "KEEP_CACHE_USER_DECISION") || strings.Contains(text, "LOST_TRANSPORT_QUESTION") {
 			t.Fatal("takeover lost a user decision or treated transport loss as one", name)
 		}

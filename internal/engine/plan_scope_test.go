@@ -78,7 +78,7 @@ func TestPlanOwnedPathsConflictDetectionAndSerialization(t *testing.T) {
 func TestBatchSharedContextInCachePrefixAndParallelSiblingsAfterTaskID(t *testing.T) {
 	e, s, parent, _ := planFixture(t)
 	ctx := context.Background()
-	shared := "SHARED_CONTRACT_SENTINEL: donor at .reference/chiaki-ng-kbm"
+	shared := "SHARED_CONTRACT_SENTINEL: donor at .reference/chiaki-ng-kbm and contract.go:40"
 	plan := DelegationPlan{
 		ID:            "parallel-batch",
 		Summary:       "Two concurrent modules",
@@ -96,6 +96,10 @@ func TestBatchSharedContextInCachePrefixAndParallelSiblingsAfterTaskID(t *testin
 	emp, _ := s.GetEmployee(ctx, "bot_backend_senior")
 	taskA, _ := s.GetTask(ctx, receipt.Tasks[0].TaskID)
 	taskB, _ := s.GetTask(ctx, receipt.Tasks[1].TaskID)
+	reads := dispatchReads{root: proj.RootPath}
+	reads.record("tool_execution_end", "read_batch", "batch", false, false, []byte(`{"toolItems":[{"path":"gui/src/a.cpp","status":"ok","lines":"1-44"},{"path":"gui/src/b.cpp","status":"ok","lines":"52-88"},{"path":"contract.go","status":"ok","lines":"1-80"},{"path":"uncited.go","status":"ok","lines":"1-10"}]}`))
+	ctx = reads.freeze(ctx, parent)
+	reads.record("tool_execution_start", "write", "change", false, false, nil)
 
 	pA, _, _, err := e.assemble(ctx, taskA, proj, emp, proj.RootPath)
 	if err != nil {
@@ -120,6 +124,17 @@ func TestBatchSharedContextInCachePrefixAndParallelSiblingsAfterTaskID(t *testin
 	prefixB, _, _ := strings.Cut(pB.context, `"task_id"`)
 	if prefixA != prefixB {
 		t.Fatalf("shared cache prefix diverged between sibling shards:\nA: %s\nB: %s", prefixA, prefixB)
+	}
+	for i, p := range []promptPayload{pA, pB} {
+		child := []*core.Task{taskA, taskB}[i]
+		if p.dispatchHint == nil || len(p.dispatchHint.Read.Files) != 2 || p.dispatchHint.Read.Files[0].Path != receipt.Tasks[i].OwnedPaths[0] || p.dispatchHint.Read.Files[1].Path != "contract.go" {
+			t.Fatal("wrong dispatch paths", i)
+		}
+		for _, text := range []string{p.full, newTurnPrompt(child, p, nil, "", nil, sessionMarker{})} {
+			if strings.Count(text, `"suggested_read_batch"`) != 1 || strings.Index(text, `"suggested_read_batch"`) < strings.Index(text, `"task_id"`) || !strings.Contains(text, `[[28,52]]`) || strings.Contains(text, "uncited.go") || strings.Contains(p.system, "suggested_read_batch") {
+				t.Fatal("unsafe member suggestion", i)
+			}
+		}
 	}
 	// Task A should see Task B's title and owned_paths in parallel_siblings.
 	if !strings.Contains(pA.context, "Module B") || !strings.Contains(pA.context, "gui/src/b.cpp") {

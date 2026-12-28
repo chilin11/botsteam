@@ -9,18 +9,22 @@ import (
 
 func (s *Server) handleRecentStatus(w http.ResponseWriter, r *http.Request) {
 	actionable := r.URL.Query().Get("actionable") == "1"
+	running := r.URL.Query().Get("running") == "1"
 	var rows []store.RecentStatus
 	var err error
-	if actionable {
+	switch {
+	case actionable:
 		rows, err = s.store.ActionableCandidates(r.Context())
-	} else {
+	case running:
+		rows, err = s.store.RunningCandidates(r.Context())
+	default:
 		rows, err = s.store.RecentWithSidebar(r.Context(), r.URL.Query().Get("sidebar_project_id"))
 	}
 	if err != nil {
 		writeNotificationUnavailable(w)
 		return
 	}
-	if s.services.Permissions != nil {
+	if len(rows) > 0 && s.services.Permissions != nil {
 		pending, _, err := s.pendingNotificationActions(r.Context())
 		if err != nil {
 			writeNotificationUnavailable(w)
@@ -58,17 +62,18 @@ func (s *Server) handleRecentStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if actionable {
-		// Preserve the existing activity order within each urgency tier.
-		filtered := make([]store.RecentStatus, 0)
-		for _, status := range []string{"needs_attention"} {
-			for _, row := range rows {
-				if row.Status == status {
-					filtered = append(filtered, row)
-				}
+	if actionable || running {
+		status := "running"
+		if actionable {
+			status = "needs_attention"
+		}
+		filtered := rows[:0]
+		for _, row := range rows {
+			if row.Status == status {
+				filtered = append(filtered, row)
 			}
 		}
 		rows = filtered
 	}
-	writeJSON(w, 200, rows)
+	writeNegotiatedJSON(w, r, 200, rows)
 }

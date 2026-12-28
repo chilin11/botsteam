@@ -5,8 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var diagnosticSecret = regexp.MustCompile(`(?i)(?:\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access|refresh|id)[_-]?token)["']?\s*[:=]\s*["']?(?:bearer\s+)?)(?:[^\s"',;}&]+)|\b(?:sk-|AIza|ghp_|ya29\.)[a-z0-9._~+/=-]+`)
+
+// RedactDiagnostic is defense in depth for local CLI diagnostics. Provider
+// payloads still require classification; redaction does not make them safe.
+func RedactDiagnostic(s string) string {
+	return diagnosticSecret.ReplaceAllString(s, "[redacted]")
+}
+
+const LowAICredits = "your ai credits balance is too low to continue"
 
 // Provider errors can echo credentials, request bodies or URLs. Return only
 // allowlisted error kinds and fixed transport diagnoses, never the raw payload.
@@ -18,7 +29,7 @@ func RetryCategory(raw string) string {
 	}
 	lower := strings.ToLower(raw)
 	switch {
-	case strings.Contains(lower, "insufficient_quota"), strings.Contains(lower, "available balance"), strings.Contains(lower, "billing"), strings.Contains(lower, "out of budget"):
+	case strings.Contains(lower, LowAICredits), strings.Contains(lower, "insufficient_quota"), strings.Contains(lower, "available balance"), strings.Contains(lower, "billing"), strings.Contains(lower, "out of budget"):
 		return "quota"
 	case strings.Contains(lower, "rate_limit"), strings.Contains(lower, "rate limit"), strings.Contains(lower, "too many requests"):
 		return "rate_limit"

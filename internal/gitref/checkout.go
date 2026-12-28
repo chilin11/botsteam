@@ -24,9 +24,13 @@ func InspectCheckout(ctx context.Context, dir string) (RestoreState, string, err
 }
 
 func parseCheckout(root string, raw []byte) (RestoreState, string, error) {
+	return parseCheckoutHead(root, raw, false)
+}
+
+func parseCheckoutHead(root string, raw []byte, unborn bool) (RestoreState, string, error) {
 	var st RestoreState
 	parts := strings.Split(strings.TrimSuffix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"), "\n")
-	if len(parts) != 4 || !SamePath(parts[0], root) || !safeCommit.MatchString(parts[3]) {
+	if len(parts) != 4 || !SamePath(parts[0], root) || !(safeCommit.MatchString(parts[3]) || unborn && parts[3] == "") {
 		return st, "", ErrNotGit
 	}
 	h := sha256.New()
@@ -83,7 +87,7 @@ func parseCheckout(root string, raw []byte) (RestoreState, string, error) {
 		return st, "", err
 	}
 	ref := strings.TrimSpace(string(head))
-	st.Detached = ref == parts[3]
+	st.Detached = !unborn && ref == parts[3]
 	if !st.Detached && !strings.HasPrefix(ref, "ref: refs/heads/") {
 		return st, "", ErrBadRef
 	}

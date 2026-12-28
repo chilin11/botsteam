@@ -207,6 +207,56 @@ func TestFailedShellCountsAsUntrackedActivity(t *testing.T) {
 	}
 }
 
+func TestReviewPendingSurvivesAcknowledgedDelivery(t *testing.T) {
+	e, db, parent, _ := planFixture(t)
+	ctx := context.Background()
+	settle := func(id, kind, result string, deps ...string) {
+		t.Helper()
+		child := &core.Task{ID: id, ProjectID: parent.ProjectID, ParentID: parent.ID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: id, Kind: kind, DependencyTaskIDs: deps}
+		if err := db.CreateTask(ctx, child); err != nil {
+			t.Fatal(err)
+		}
+		h := BuildHandoff(id, child.AssignedEmployeeID, "", result, "", nil, "", "", 1)
+		if err := db.FinalizeTask(ctx, id, "", core.TaskCompleted, core.RunSettled, result, "", h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle("work", "", "done")
+	settle("gate", core.TaskKindReview, "CHANGES_REQUESTED\nOriginal finding", "work")
+	_, cursor, err := e.resumePromptSince(ctx, parent, nil)
+	if err != nil || cursor["gate"] == "" {
+		t.Fatal(cursor, err)
+	}
+	check := func(pending bool) {
+		t.Helper()
+		for _, resume := range []func(context.Context, *core.Task, map[string]string, string) (string, map[string]string, error){e.resumeWithReads, e.structuredResume} {
+			prompt, _, err := resume(ctx, parent, cursor, "")
+			_, raw, ok := strings.Cut(prompt, "Delegation update (JSON):\n")
+			var packet struct {
+				Children []childState `json:"delegated_task_statuses"`
+			}
+			if err != nil || !ok || json.Unmarshal([]byte(raw), &packet) != nil || strings.Contains(prompt, "Original finding") {
+				t.Fatal(err, prompt)
+			}
+			found := false
+			for _, state := range packet.Children {
+				if state.TaskID == "gate" {
+					found = state.Verdict == "CHANGES_REQUESTED" && state.Reverify == pending
+				}
+			}
+			if !found {
+				t.Fatal(packet.Children)
+			}
+		}
+	}
+	settle("other", "", "done")
+	settle("unrelated", core.TaskKindReview, "APPROVE", "other")
+	settle("fix", "", "reported fixed", "work", "gate")
+	check(true)
+	settle("recheck", core.TaskKindReview, "APPROVE", "fix")
+	check(false)
+}
+
 func TestResumeIncludesEveryDeliveryOfAFullReviewedPlan(t *testing.T) {
 	rows := []core.Task{}
 	for i := 0; i < 9; i++ {

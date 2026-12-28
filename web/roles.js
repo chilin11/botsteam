@@ -6,6 +6,7 @@
   const CAPABILITIES = ["files", "shell", "browser", "computer", "review", "planning"];
   const ALL_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   const FOCUS_MAX_BYTES = 480;
+  const compactPresets = {"compact-early":60, "compact-default":75, "compact-late":90};
   const el = id => document.getElementById(id);
 
   class Roles {
@@ -61,7 +62,15 @@
       });
       el("cfg-model").addEventListener("input", () => { this.renderModelPicker(); this.updateModelContextTip(); this.renderFallback(); });
       el("cfg-model").addEventListener("change", () => this.modelDraftChanged());
-      el("cfg-compact-threshold").addEventListener("input", event => { el("cfg-threshold-val").textContent = `${event.target.value}%`; });
+      el("cfg-compact-threshold").addEventListener("input", () => this.renderCompaction());
+      el("cfg-auto-compact").addEventListener("change", () => this.renderCompaction());
+      for (const [id, percent] of Object.entries(compactPresets)) {
+        el(id).addEventListener("click", () => {
+          if (this.saving || !el("cfg-auto-compact").checked) return;
+          el("cfg-compact-threshold").value = String(percent);
+          this.renderCompaction(); this.draftChanged();
+        });
+      }
       this.templates = window.BotsTeamTemplates?.init(this);
     }
 
@@ -116,6 +125,7 @@
       this.renderCards();
       // Controls rebuilt while busy (model options, capability chips) were never captured above.
       if (!busy) {
+        this.renderCompaction();
         this.renderModelPicker();
         this.renderFallbackFast();
         document.querySelectorAll("#role-capabilities-chips input").forEach(input => { input.disabled = false; });
@@ -369,10 +379,9 @@
       const advanced = el("role-advanced");
       if (advanced && window.BotsTeamTargets.hasModel(role) && !el("cfg-enabled").checked) advanced.open = true;
       this.thinkingModelKey = this.modelKey(); this.needsThinkingChoice = false;
-      this.updateModelContextTip(false, role.thinking_level || thinkingFallback);
       el("cfg-auto-compact").checked = role.auto_compact !== false;
       el("cfg-compact-threshold").value = role.compact_threshold || 75;
-      el("cfg-threshold-val").textContent = `${role.compact_threshold || 75}%`;
+      this.updateModelContextTip(false, role.thinking_level || thinkingFallback);
       this.showInstructions(role);
       el("cfg-dispatch-focus").value = role.dispatch_focus ?? "";
       this.fallbackFast = !!role.fallback_fast_mode;
@@ -484,6 +493,14 @@
         button.setAttribute("aria-pressed", String(item.id === selected));
         name.textContent = item.name || item.id; id.textContent = item.id;
         button.append(name, id);
+        const effective = window.BotsTeamModelCapabilities?.effective(item) || item;
+        const facts = [];
+        if (effective.contextWindow) facts.push(`${this.o.formatTokens(effective.contextWindow)} ${this.text("上下文", "context")}`);
+        if (effective.maxTokens) facts.push(`${this.o.formatTokens(effective.maxTokens)} ${this.text("输出", "output")}`);
+        if ((item.input || item.botsteam?.capacityDefaults?.input)?.includes("image")) facts.push(this.text("图像输入", "Image input"));
+        if (facts.length) {
+          const meta = document.createElement("small"); meta.textContent = facts.join(" · "); button.appendChild(meta);
+        }
         button.addEventListener("click", () => {
           if (this.saving) return;
           el("cfg-model").value = item.id;
@@ -529,6 +546,31 @@
       }
       this.refreshModels(level); this.draftChanged();
     }
+    renderCompaction() {
+      const enabled = el("cfg-auto-compact").checked, slider = el("cfg-compact-threshold");
+      const percent = Number(slider.value) || 75;
+      el("cfg-threshold-group").hidden = !enabled;
+      slider.disabled = this.saving || !enabled;
+      el("cfg-compact-tip").textContent = enabled ? this.o.translate("cfgAutoCompactTip") : this.text(
+        `已关闭。长对话可能达到模型上限；重新开启时沿用 ${percent}%。`,
+        `Off. Long chats may reach the model limit. Turning this back on restores ${percent}%.`);
+      el("cfg-threshold-val").textContent = `${percent}%`;
+      for (const [id, value] of Object.entries(compactPresets)) {
+        el(id).disabled = slider.disabled;
+        el(id).setAttribute("aria-pressed", String(value === percent));
+      }
+      const size = this.contextWindow;
+      const amount = Math.round(size * percent / 100);
+      const estimate = size > 0 ? this.text(
+        `约用到 ${this.o.formatTokens(amount)} tokens 时触发，剩余约 ${this.o.formatTokens(size - amount)}。`,
+        `At about ${this.o.formatTokens(amount)} tokens used, with ${this.o.formatTokens(size - amount)} left.`)
+        : this.text(`按模型实际窗口的 ${percent}% 触发。`, `Triggers at ${percent}% of the model’s actual window.`);
+      el("cfg-compact-estimate").textContent = estimate;
+      slider.setAttribute("aria-valuetext", `${percent}% · ${estimate}`);
+      el("cfg-compact-tradeoff").textContent = percent < 70 ? this.text("更早腾出空间，适合大段代码和长日志，但会更频繁地生成摘要。", "More room for large code blocks and logs, with more frequent summaries.")
+        : percent > 80 ? this.text("保留原文更久，但一次较大的工具返回就可能用完剩余空间。", "Keeps original messages longer, but a large tool result may exhaust the remaining space.")
+        : this.text("兼顾原文细节和后续空间，适合日常任务。", "Balances original detail and room for follow-up work. Suitable for everyday tasks.");
+    }
     updateModelContextTip(applyDefault = false, savedThinking) {
       const english = this.o.language() === "en", capabilities = window.BotsTeamModelCapabilities;
       const tip = el("cfg-model-context-tip"), model = this.selectedModel();
@@ -552,9 +594,11 @@
       }
       select.value = preferred;
       const effective = model && capabilities ? capabilities.effective(model) : model;
+      this.contextWindow = Number(effective?.contextWindow) || 0;
+      this.renderCompaction();
       const context = effective?.contextWindow ? `${this.o.formatTokens(effective.contextWindow)} tokens` : this.o.translate("unknownWindow");
       const output = effective?.maxTokens ? ` · ${this.text("最大输出", "Max output")} ${this.o.formatTokens(effective.maxTokens)}` : "";
-      const source = model && !model.contextWindow ? this.text(" · Pi 自定义模型默认", " · Pi custom-model default") : "";
+      const source = model && !model.contextWindow ? model.botsteam?.capacityDefaults?.contextWindow ? " · models.dev" : this.text(" · Pi 自定义模型默认", " · Pi custom-model default") : "";
       tip.textContent = `${this.o.translate("contextLabel")} · ${context}${output}${source}`;
       window.BotsTeamChoices?.refresh("cfg-thinking");
     }

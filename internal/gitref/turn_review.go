@@ -59,67 +59,7 @@ func ReviewChanges(ctx context.Context, dir, before, after string) ([]ReviewChan
 	if !safeCommit.MatchString(before) || !safeCommit.MatchString(after) {
 		return nil, ErrBadRef
 	}
-	diff := func(format string) ([]byte, error) {
-		return runGit(ctx, dir, nil, maxOutputBytes, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-abbrev", "-z", format, "--relative", before, after, "--", ".")
-	}
-	raw, err := diff("--numstat")
-	if err != nil {
-		return nil, err
-	}
-	names, err := diff("--raw")
-	metadata := !errors.Is(err, ErrTooLarge)
-	if !metadata {
-		// Full OIDs cost more than the legacy status list. Keep the summary
-		// available without versions when only the metadata exceeds the cap.
-		names, err = diff("--name-status")
-	}
-	if err != nil {
-		return nil, err
-	}
-	status := strings.Split(string(names), "\x00")
-	var out []ReviewChange
-	for _, line := range strings.Split(string(raw), "\x00") {
-		if line == "" {
-			continue
-		}
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) != 3 || len(status) < 2 || status[1] != fields[2] {
-			return nil, errors.New("inconsistent turn diff")
-		}
-		c := ReviewChange{ChangeSummary: ChangeSummary{Path: fields[2], Status: "modified"}, Binary: fields[0] == "-"}
-		kind := status[0]
-		if metadata {
-			meta := strings.Fields(strings.TrimPrefix(kind, ":"))
-			if len(meta) != 5 || !strings.HasPrefix(kind, ":") {
-				return nil, errors.New("invalid turn diff metadata")
-			}
-			c.Before = ReviewBlob{OID: meta[2], Mode: meta[0], Exists: meta[0] != "000000"}
-			c.After = ReviewBlob{OID: meta[3], Mode: meta[1], Exists: meta[1] != "000000"}
-			kind = meta[4]
-		}
-		switch kind {
-		case "A":
-			c.Status = "added"
-		case "D":
-			c.Status = "deleted"
-		}
-		status = status[2:]
-		if !c.Binary {
-			c.Additions, err = strconv.Atoi(fields[0])
-			if err != nil {
-				return nil, err
-			}
-			c.Deletions, err = strconv.Atoi(fields[1])
-			if err != nil {
-				return nil, err
-			}
-		}
-		out = append(out, c)
-	}
-	if len(status) != 1 || status[0] != "" {
-		return nil, errors.New("inconsistent turn diff")
-	}
-	return out, nil
+	return diffChanges(ctx, dir, "diff", "--relative", before, after, "--", ".")
 }
 
 // ReviewBlobSizes verifies object availability in one batch without reading file contents.

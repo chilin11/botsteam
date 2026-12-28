@@ -60,7 +60,7 @@ function browserFixture({ handler = true, context } = {}) {
     onState: () => {}, text: (zh, en) => zh, pickContext: () => pickCtx,
     onElementPicked: handler ? (sample, ctx) => { picked.push([sample, ctx]); return { ok: true, number: picked.length, label: 'button.primary「保存」' }; } : null });
   browser.init();
-  return { browser, sent, listeners, picked, actions,
+  return { browser, sent, listeners, picked, actions, ids, document: c.document,
     button: () => ids.get('btn-browser-pick') || actions.children.find(c => c.id === 'btn-browser-pick'),
     status: () => actions.children.find(c => c.id === 'browser-pick-status'),
     setIdentity: v => { identity = v; }, setOverlay: v => { overlay = v; }, setVisible: v => { visible = v; }, setContext: v => { pickCtx = v; }, setReply: fn => { reply = fn; },
@@ -165,6 +165,48 @@ test('host refusals and errors become short status messages; cancellations stay 
     assert.equal(f.status().hidden, !expected);
   }
   assert.equal(f.picked.length, 0);
+});
+
+function panelFixture() {
+  const f = browserFixture(), doc = f.document, focused = [];
+  const el = (id, parent = null) => {
+    const node = makeEl(id === 'chat-input-text' ? 'textarea' : 'button'); node.id = id; node.readOnly = false;
+    node.getClientRects = () => node.hidden ? [] : [{}]; node.contains = other => other === node || other?.inside === node; node.inside = parent;
+    node.matches = () => /^(textarea|input)$/i.test(node.tagName); node.focus = options => { focused.push([id, options?.preventScroll]); doc.activeElement = node; };
+    f.ids.set(id, node); return node;
+  };
+  const drawer = el('files-drawer'), composer = el('chat-input-text'), toggle = el('btn-context-files'), close = el('btn-close-files', drawer), address = el('browser-url-input', drawer);
+  address.tagName = 'INPUT'; drawer.classList.add('open'); doc.activeElement = close;
+  // Same order as the app: the drawer closes, focus lands on the toggle, then the observer frame runs.
+  const closePanel = (landing = toggle) => { drawer.classList.remove('open'); f.setVisible(false); if (landing) doc.activeElement = landing; f.browser.present(); };
+  return { ...f, doc, el, drawer, composer, toggle, address, closePanel, focused };
+}
+
+test('closing the Browser panel returns focus to the composer once, with or without a page', async () => {
+  for (const landing of ['btn-context-files', 'browser-url-input', 'body']) for (const loaded of [true, false]) {
+    const f = panelFixture(); if (loaded) await f.browser.sync();
+    f.browser.present(); assert.deepEqual(f.focused, [], 'showing the panel moves nothing');
+    f.closePanel(landing === 'body' ? f.doc.body : f.ids.get(landing));
+    assert.deepEqual(f.focused, [['chat-input-text', true]], landing);
+    f.browser.present(); assert.equal(f.focused.length, 1, 'later frames leave focus alone');
+    f.drawer.classList.add('open'); f.setVisible(true); f.browser.present(); f.closePanel(); assert.equal(f.focused.length, 2, 'works again after reopening');
+  }
+});
+
+test('focus stays put for tab switches, open dialogs, a locked composer, or typing elsewhere', async () => {
+  const cases = {
+    'another workbench tab': f => { f.setVisible(false); f.browser.present(); },
+    'closed from another tab': f => { f.setVisible(false); f.browser.present(); f.closePanel(); },
+    'a dialog is open': f => { f.setOverlay(true); f.closePanel(); },
+    'composer disabled': f => { f.composer.disabled = true; f.closePanel(); },
+    'composer read-only': f => { f.composer.readOnly = true; f.closePanel(); },
+    'composer not rendered': f => { f.composer.hidden = true; f.closePanel(); },
+    'typing in another field': f => { const search = f.el('sidebar-search-input'); search.tagName = 'INPUT'; f.closePanel(search); },
+  };
+  for (const [name, act] of Object.entries(cases)) {
+    const f = panelFixture(); await f.browser.sync(); f.browser.present(); act(f);
+    assert.deepEqual(f.focused, [], name);
+  }
 });
 
 function commentsFixture(extra = {}) {

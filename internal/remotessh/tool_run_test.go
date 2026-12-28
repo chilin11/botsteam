@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"botsteam/internal/patch"
 )
 
 func toolRunFixture(t *testing.T, afterBegin ...func()) (*ToolRun, *helperServer, string) {
@@ -84,6 +86,31 @@ func toolRunFixtureHook(t *testing.T, reject string, after func(string)) (*ToolR
 	}
 	return r, h, root
 }
+func TestToolSessionPatchReportsAllConflicts(t *testing.T) {
+	r, _, root := toolRunFixture(t)
+	var versions []patch.ExpectedVersion
+	for _, name := range []string{"b.go", "a.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("PRIVATE\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		versions = append(versions, patch.ExpectedVersion{Path: name, Version: strings.Repeat("0", 64)})
+	}
+	text := "*** Begin Patch\n*** Delete File: b.go\n*** Delete File: a.go\n*** End Patch"
+	if _, err := r.ApplyPatch(t.Context(), text, versions); !errors.Is(err, ErrHelperOutdated) {
+		t.Fatal("unadvertised patch capability", err)
+	}
+	r.conn.peer.capabilities = negotiate([]string{applyPatchV1})
+	res, err := r.ApplyPatch(t.Context(), text, versions)
+	if err != nil || res.Status != "rejected" || res.Error != "version_mismatch" || res.RecheckPath != "a.go" || strings.Join(res.RecheckPaths, ",") != "a.go,b.go" || len(res.Applied)+len(res.ChangedPaths) != 0 {
+		t.Fatal(res, err)
+	}
+	for _, v := range versions {
+		if content, err := os.ReadFile(filepath.Join(root, v.Path)); err != nil || string(content) != "PRIVATE\n" {
+			t.Fatal("unexpected publication", err)
+		}
+	}
+}
+
 func TestToolSessionRunsRemoteShellWithoutAppSecretsAndNoReplay(t *testing.T) {
 	t.Setenv("CPA_API_KEY", "must-stay-local")
 	t.Setenv("BOTSTEAM_RUN_TOKEN", "must-stay-local")

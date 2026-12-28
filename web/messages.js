@@ -5,6 +5,49 @@
   const parse = value => {try{return JSON.parse(value)||{};}catch{return {};}};
   // Phases before a Run actually starts; the pipeline clock begins after them.
   const QUEUE_PHASES = new Set(["waiting_dependency","conversation_queue","workspace_queue","run_slot_queue","dispatch_paused"]);
+  function observedWait(run, kind) {
+    if (!run || run.terminal || run.retry || run.approvals?.size || run.questions?.size) return null;
+    if (kind === "tool") {
+      if (!run.tools?.size) return null;
+      let since = Infinity, command = false, count = 0, identified = true;
+      for (const [id, name] of run.tools) {
+        if (typeof id === "string" && id.includes("/")) continue;
+        if (typeof id !== "string" || !id) identified = false;
+        const start = run.toolStarts?.get(id);
+        if (!Number.isFinite(start)) return null;
+        count++;
+        if (start < since) {
+          since = start; command = name === "bash" || name === "powershell";
+        }
+      }
+      if (!Number.isFinite(since)) return null;
+      const wait = {since, command, count};
+      if (run.batchReturned && identified) wait.returned=run.batchReturned;
+      return wait;
+    }
+    if (!["responding","thinking","typing","starting"].includes(kind)) return null;
+    const since = Date.parse(run.lastAt);
+    return Number.isFinite(since) ? {since, count:0} : null;
+  }
+  function waitText(wait, english, now, compact = false) {
+    if (!wait || !window.BotsTeamPipeline) return "";
+    const age = now - wait.since;
+    if (!Number.isFinite(age) || age < (wait.count ? 10000 : 60000)) return "";
+    const clock = window.BotsTeamPipeline.clock(age);
+    if (!wait.count) return english ? `No new activity for ${clock}` : `${clock} 无新活动`;
+    if (wait.returned) {
+      const progress = `${wait.returned}/${wait.returned + wait.count}`;
+      if (compact) return english ? `${progress} back · ${clock}` : `${progress} 返回 · ${clock}`;
+      const timing = wait.count > 1 ? (english ? "oldest" : "最长等待") : (english ? "waiting" : "等待");
+      return english ? `${progress} returned · ${timing} ${clock}` : `已返回 ${progress} · ${timing} ${clock}`;
+    }
+    if (wait.count > 1) {
+      if (compact) return english ? `${wait.count} tools · ${clock}` : `${wait.count} 项 · ${clock}`;
+      return english ? `${wait.count} open · oldest ${clock}` : `${wait.count} 项未返回 · 最长 ${clock}`;
+    }
+    if (compact) return (wait.command ? (english ? "Command" : "命令") : (english ? "Tool" : "工具")) + ` · ${clock}`;
+    return english ? `Awaiting result · ${clock}` : `等待结果 · ${clock}`;
+  }
   const completionUnconfirmed = (event, data) => event.type === "task_interrupted" && !!event.run_id &&
     data.outcome === "completion_unconfirmed" && data.pi_failure?.source === "transport" &&
     data.pi_failure.code === "stdout_record_too_large" && !Object.hasOwn(data,"reply") &&
@@ -92,6 +135,10 @@
     "workspace:target_check_failed":["未能确认任务的工作区，请检查所选工作区。","Could not verify the task’s workspace. Check the selected workspace."],
     "workspace:prepare_failed":["无法准备任务的工作目录。","Could not prepare the task’s working directory."],
     "workspace:ssh_offline":["远端工作区未连接，请重新连接 SSH。","Remote workspace is offline. Reconnect SSH."],
+    "session:handover_failed":["无法核验此前的对话历史，请新建对话，以免丢失上下文。","Could not verify the previous conversation history. Start a new conversation to avoid losing context."],
+    "session:busy":["对话正忙，请等待清理完成后重试。","The conversation is busy. Wait for cleanup to finish, then retry."],
+    "runtime:check_failed":["运行环境检查未通过，请检查所选 Bot 和工作区。","Runtime checks failed. Check the selected Bot and workspace."],
+    "prompt:prepare_failed":["无法准备任务提示词，请检查对话输入后重试。","Could not prepare the task prompt. Check the conversation inputs and retry."],
     "unknown:unknown":["原因未知。","Cause unknown."]
   };
   const startupKey=f=>{
@@ -102,6 +149,16 @@
   const startupText=(key,en)=>Object.hasOwn(startupLabels,key)?(en?"Task did not start: ":"任务未启动：")+startupLabels[key][en?1:0]:"";
   // Exact Go engine status summaries (internal/engine/finish_execution.go); never rewrites model replies.
   const engineSummaries={"Execution failed before a final result":"执行未产生最终结果，已失败","No model configured: add a model service in Settings → Providers, then send again":"未配置模型：请在 设置 → 服务商 添加模型服务后重新发送","Not executed: upstream was interrupted by the user":"未执行：上游被用户打断"};
+  // internal/store/tasks.go swaps the prefix when the task already had a Run.
+  for(const [message,key] of [
+    ["cannot verify the previous conversation history; start a new conversation to avoid losing context","session:handover_failed"],
+    ["conversation is busy; wait for cleanup and retry","session:busy"],
+    ["runtime checks failed; check the selected Bot and workspace","runtime:check_failed"],
+    ["could not prepare the task prompt; check conversation inputs and retry","prompt:prepare_failed"]
+  ]){
+    engineSummaries[`Task did not start: ${message}`]=startupText(key,false);
+    engineSummaries[`Could not continue the task: ${message}`]=`无法继续任务：${startupLabels[key][0]}`;
+  }
   const engineSummary=(text,english)=>!english&&Object.hasOwn(engineSummaries,String(text??"").trim())?engineSummaries[String(text).trim()]:text;
   // Only durable same-origin image resources, never provider URLs or tool-result base64.
   const generatedImage = (data, event) => {
@@ -258,7 +315,7 @@
       // not start a Run or replace the existing placeholder card before replay.
       if (event.type==="remote_execution") {
         const active=state.runs.get(event.run_id || "legacy");
-        if(data.state==="unknown" && active && !active.terminal){active.phase="cleanup_unknown";active.tools.clear();active.approvals.clear();active.questions.clear();active.pendingImages.clear();}
+        if(data.state==="unknown" && active && !active.terminal){active.phase="cleanup_unknown";active.tools.clear();active.toolStarts?.clear();active.approvals.clear();active.questions.clear();active.pendingImages.clear();}
         return true;
       }
       // Run telemetry for the pipeline cards: the Run's latest run-scoped token
@@ -277,10 +334,11 @@
         }
         return true;
       }
-      if (!["model_fallback","model_fallback_skipped","acp_account_switch","auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","persist_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
+      if (!["model_fallback","model_fallback_skipped","acp_account_switch","auto_retry_start","auto_retry_end","image_generated","run_starting","startup_phase","run_ready","text_delta","thinking_delta","assistant_message_start","assistant_message_end","task_phase","tool_execution_start","tool_execution_end","loop_round","loop_reset_wait","persist_round","task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)&&!event.type.startsWith("permission_")&&!event.type.startsWith("question_")) return true;
       const key = image?.run_id || event.run_id || "legacy";
       let run = state.runs.get(key);
       if(!run&&event.type==="tool_execution_end")return true;
+      if (run && event.type==="tool_execution_start" && data.toolCallId && run.toolCalls.has(String(data.toolCallId))) return true;
       if (!run) { run = {id:`reply:${event.task_id}:${key}`,kind:"reply",runID:image?.run_id || event.run_id || "",time:event.created_at,eventID:event.id,text:"",segments:[],status:"running",tools:new Map(),toolCalls:new Set(),completedTools:new Set(),approvals:new Set(),questions:new Set(),images:new Map(),pendingImages:new Map()}; state.runs.set(key,run); }
       if (image) { run.images.set(image.id, image); state.imageIDs.add(image.id); }
       run.lastAt=event.created_at;run.lastEventID=event.id;
@@ -297,10 +355,15 @@
       if(event.type==="auto_retry_end"){run.retry=null;if(data.success===true)run.lastRetry=null;}
       if(event.type==="model_fallback"||event.type==="model_fallback_skipped"){const f=safeFallback(data,event.type==="model_fallback_skipped");if(f)run.fallback={...f,at:event.created_at};}
       if(event.type==="loop_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && (data.max_rounds===0 || data.round<=data.max_rounds))run.loopRound={round:data.round,max:data.max_rounds};
+      // The limited Run is over, nothing of it is still open; the engine starts the next Run at resume_at.
+      if(event.type==="loop_reset_wait"){run.phase="waiting_quota_reset";run.resetWait=window.BotsTeamQuotaReset?.parse(data)||null;run.retry=null;run.tools.clear();run.toolStarts?.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();}
       if(event.type==="persist_round" && Number.isSafeInteger(data.round) && Number.isSafeInteger(data.max_rounds) && data.round>=1 && data.round<=data.max_rounds) {
         run.persistRound={round:data.round,max:data.max_rounds}; run.speechBreak=true; run.phase="responding";
       }
-      messageBoundary(run,event,data);
+      if (messageBoundary(run,event,data)) {
+        run.lastStream = "";
+        if (run.phase === "typing") run.phase = "responding";
+      }
       if(event.type==="assistant_message_end"&&event.id&&run.text)run.forkEventID=event.id; // durable Fork anchor of the last spoken message
       if(!run.messageOpen&&(interrupted(event.type)||event.type.startsWith("permission_")||event.type==="task_phase"&&data.phase==="waiting_children"))run.speechBreak=true;
       if(run.openPlans?.length&&(event.type==="task_phase"&&data.phase==="waiting_children"||event.type==="question_pending")){for(const plan of run.openPlans)plan.yieldAt=run.text.length;run.openPlans=[];}
@@ -309,16 +372,25 @@
         run.phase="typing";run.textAt=Date.parse(event.created_at)||0;run.lastStream="text";
       }
       if (event.type === "thinking_delta") {run.thinking=(run.thinking||"")+event.payload;run.thinkingVersion=(run.thinkingVersion||0)+1;run.lastStream="thinking";}
-      if (event.type === "tool_execution_start") run.lastStream="tool";
+      if (event.type === "tool_execution_start") {
+        run.lastStream="tool";
+        const topLevel=typeof data.toolCallId === "string" && !data.toolCallId.includes("/");
+        if (!run.tools.size || (topLevel && run.batchReturned && [...run.tools.keys()].every(id=>typeof id==="string" && id.includes("/")))) run.batchReturned=0;
+      }
+      if (event.type === "tool_execution_end" && run.tools.size > 1 && run.tools.has(data.toolCallId) &&
+          typeof data.toolCallId === "string" && !data.toolCallId.includes("/")) run.batchReturned++;
       if(event.type==="task_phase")run.phase=data.phase;
       // An observed, still-open GenerateImages call is the only placeholder source.
       if(event.type==="tool_execution_start") {const callKey=String(data.toolCallId||event.id||run.toolCalls.size);run.tools.set(data.toolCallId||event.id,data.toolName||"");run.toolCalls.add(callKey);run.phase="tool";if(data.toolName==="GenerateImages")run.pendingImages.set(data.toolCallId||event.id,{id:String(data.toolCallId||event.id),at:event.created_at});}
       if(event.type==="tool_execution_end") {const callKey=String(data.toolCallId||event.id||"");if(callKey){run.toolCalls.add(callKey);run.completedTools.add(callKey);}run.tools.delete(data.toolCallId||event.id);run.pendingImages.delete(data.toolCallId||event.id);if(run.phase!=="waiting_children")run.phase=run.tools.size?"tool":"responding";}
       if(["tool_execution_start","tool_execution_end"].includes(event.type)) {
         const at=Date.parse(event.created_at);
+        const callID = data.toolCallId || event.id;
+        if (event.type === "tool_execution_end") run.toolStarts?.delete(callID);
+        else if (Number.isFinite(at)) (run.toolStarts ||= new Map()).set(callID, at);
         // Only a short target (file path or command) is kept for one-line status rows.
         const args=data.args&&typeof data.args==="object"?data.args:{},text=value=>typeof value==="string"?value.slice(0,1024):"";
-        if(event.type==="tool_execution_end" && !data.isError && !data.outcomeUnconfirmed && (data.toolName==="write" || data.toolName==="edit")) {
+        if(event.type==="tool_execution_end" && !data.outcomeUnconfirmed && ((!data.isError && (data.toolName==="write" || data.toolName==="edit")) || (data.toolName==="apply_patch" && Array.isArray(data.changedPaths) && data.changedPaths.length))) {
           const paths = Array.isArray(data.changedPaths) && data.changedPaths.length ? data.changedPaths : [args.path];
           for(const path of paths) if(typeof path==="string" && path.length && path.length<=1024 && state.changedFiles.size<64) state.changedFiles.add(path);
         }
@@ -330,7 +402,7 @@
       else if(event.type.startsWith("permission_"))run.approvals.delete(data.id||event.id);
       if(event.type==="question_pending")run.questions.add(data.id||event.id);
       else if(event.type==="question_answered"||event.type==="question_cancelled")run.questions.delete(data.id||event.id);
-      if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.pendingImages.clear();}
+      if(event.type==="task_phase"&&data.phase==="waiting_children"){run.tools.clear();run.toolStarts?.clear();run.pendingImages.clear();}
       if(event.type==="task_failed"&&!event.run_id)run.startup=startupKey(data.pre_run_failure);
       if (["task_completed","task_failed","task_cancelled","task_interrupted"].includes(event.type)) {
         if(run.outcome==="completion_unconfirmed")return true; // the first committed outcome is terminal
@@ -344,7 +416,7 @@
         run.savedReply=typeof data.reply==="string" && (event.type!=="task_failed" || data.reply) ? data.reply : undefined;
         run.finalText=event.type==="task_failed" ? run.summary : run.savedReply;
         run.terminal=true;run.endedAt=event.created_at;run.endEventID=event.id;
-        run.tools.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();
+        run.tools.clear();run.toolStarts?.clear();run.approvals.clear();run.questions.clear();run.pendingImages.clear();
       }
       return true;
     }
@@ -354,6 +426,7 @@
       if(run?.phase==="cleanup_unknown")return {kind:"cleanup_unknown"};
       if(task.control?.user_interrupted)return {kind:"stopping"};
       if(task.control?.dispatch_paused)return {kind:"dispatch_paused"};
+      if((run?.phase||task.phase)==="waiting_quota_reset")return {kind:"waiting_quota_reset",wait:run?.resetWait||null};
       if(run?.approvals?.size||task.phase==="waiting_approval")return {kind:"waiting_approval"};
       if(run?.questions?.size||task.phase==="waiting_input")return {kind:"waiting_input"};
       if(run?.retry)return {kind:"retry",...run.retry};
@@ -403,7 +476,7 @@
           const anchor=plans.find(plan=>Number.isInteger(plan.textAt)&&state.runs.get(plan.ownerKey)===run);
           const blocks=speech(run,text,real.indexOf(run)>0&&real.slice(0,real.indexOf(run)).some(previous=>previous.text||previous.finalText));
           // Only a failed task's own Go summary may be localized, never a model reply that happens to match.
-          if(!unconfirmed&&run.finalText==null&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
+          if(!unconfirmed&&(run.finalText==null||run.status==="failed"&&!run.runID&&run.savedReply===undefined)&&latest&&["failed","cancelled","interrupted"].includes(task.status)&&task.result_summary&&text===task.result_summary)for(const block of blocks)if(block.text===text)block.engine=true;
           const anchorAt=splitAt(anchor),planAt=Number.isInteger(anchorAt)&&blocks.some(block=>block.start+block.text.length>anchorAt)?anchorAt:undefined;
           const pendingImages=latest&&!run.terminal&&!terminal(status)?[...(run.pendingImages?.values()||[])]:[];
           const compactions=[...state.compactions.values()].filter(item=>item.replyID===run.id||run===last&&!real.some(other=>other.id===item.replyID)).sort((a,b)=>a.eventID-b.eventID);
@@ -519,7 +592,17 @@
   }
   class ConversationUI {
     constructor(){this.scope="";this.turns=new Map();this.calls=new Map();this.footer=null;}
-    update(ref,entry,english=false,speechOnly=false){
+    tickPresence(ref, now = Date.now(), connected = true) {
+      const wait = ref?.observedWait;
+      if (!wait || ref.presence.hidden) return;
+      const text = connected ? waitText(wait,wait.english,now) : wait.english ? "Reconnecting…" : "正在重连…";
+      const quiet = !connected || !!text && !wait.count;
+      const time = ref.presenceTime;
+      if (time.textContent !== text) time.textContent = text;
+      if (time.hidden !== !text) time.hidden = !text;
+      if (ref.presence.dataset.quiet !== String(quiet)) ref.presence.dataset.quiet = String(quiet);
+    }
+    update(ref,entry,english=false,speechOnly=false,connected=true){
       renderImages(ref, entry, english);
       this.renderExpired(ref, entry, english);
       window.BotsTeamCompactionSummary?.render(ref, entry, english);
@@ -527,7 +610,7 @@
       if(!ref.presence){
         ref.presence=node("div","chat-response-state");ref.presence.setAttribute("role","status");
         const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));
-        ref.presenceLabel=node("span","response-label");ref.presenceTime=node("time","response-last-time");ref.presence.append(dots,ref.presenceLabel,ref.presenceTime);ref.authorInfo.appendChild(ref.presence);
+        ref.presenceLabel=node("span","response-label");ref.presenceTime=node("span","response-last-time");ref.presenceTime.setAttribute("aria-live","off");ref.presence.append(dots,ref.presenceLabel,ref.presenceTime);ref.authorInfo.appendChild(ref.presence);
       }
       const state=entry.activity;ref.presence.hidden=!state;if(!state)ref.presence.dataset.busy="false";ref.typingCursor.style.display=state?.kind==="typing"&&entry.text?"inline-block":"none";
       // Main team conversation is speech-only. Full replies stay inline; tools and
@@ -537,8 +620,10 @@
       const clock=last&&view?timeFormat(english?"en-GB":"zh-CN").format(last.at):"";
       const observed=last&&view?`${english?"Last observed":"最近活动"}：${view.title} · ${view.outcome} · ${clock}`:"";
       ref.lastActivityLabel.textContent=observed;
-      ref.presenceTime.hidden=!observed||!["responding","tool"].includes(state?.kind);
-      if(observed){ref.presenceTime.textContent=`· ${clock}`;ref.presenceTime.dateTime=new Date(last.at).toISOString();ref.presenceTime.title=observed;}
+      ref.observedWait=null;
+      if (!state || !speechOnly) ref.presence.dataset.quiet="false";
+      if (!speechOnly || !state) ref.presenceTime.hidden=!observed||!["responding","tool"].includes(state?.kind);
+      if(observed && !speechOnly){ref.presenceTime.textContent=`· ${clock}`;ref.presenceTime.title=observed;}
       const checkpoint=entry.persistRound, persist=checkpoint ? `∞ Persist ${checkpoint.round}/${checkpoint.max}` : "";
       if (!state && persist && entry.latest && terminal(entry.status) && entry.outcome!=="completion_unconfirmed") {
         const summary=entry.task?.result_summary || entry.summary || "";
@@ -549,7 +634,7 @@
         else if(summary.startsWith("Persist stopped"))outcome=english?"Checkpoint missing":"未收到有效验收结果";
         ref.presence.hidden=false; ref.presenceTime.hidden=true; ref.presenceLabel.textContent=persist+" · "+outcome; ref.presence.dataset.state="settled"; return;
       }
-      if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
+      if(!state && entry.loopRound) { ref.presence.hidden=false; ref.presenceTime.hidden=true; const loop=entry.loopRound, summary=entry.summary||entry.task?.result_summary||""; let outcome=english?"stopped or incomplete; not verified":"已停止或未完成，未验证"; if(entry.status==="completed")outcome=english?"model-reported, not independently verified":"模型报告结果，未独立验证"; else if(summary.includes("round limit"))outcome=english?"round limit reached; not verified":"达到轮次上限，未验证"; else if(entry.resetWait&&!entry.latest)outcome=english?"limit reached; continued after the reset":"已达限额，重置后已继续"; else if(summary.includes("Loop blocked"))outcome=english?"blocked; not verified":"遇到阻碍，未验证"; ref.presenceLabel.textContent=`Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${outcome}`; ref.presence.dataset.state="settled"; return; }
       if(!state && entry.outcome==="completion_unconfirmed" && !["cleanup_unknown","waiting_cleanup"].includes(entry.task.phase)) {
         ref.presence.hidden=false; ref.presenceTime.hidden=true;
         ref.presenceLabel.textContent=completionUnconfirmedNote(english);
@@ -559,16 +644,27 @@
       const labels={typing:["正在回复","Replying"],responding:["等待响应","Waiting for response"],starting:["正在启动","Starting"],queued:["已收到 · 等待执行","Received · queued"],waiting_children:["等待本轮成员交付","Waiting for this turn’s members"],waiting_dependency:["等待前置交付","Waiting for dependency"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_approval:["等待你的授权","Waiting for your approval"],dispatch_paused:["自动派工已暂停","Auto-dispatch paused"]};
       labels.resting=["休息中 · 等待下次检查", "Resting · awaiting next check"];
       labels.thinking=["思考中", "Thinking"]; labels.stopping=["正在停止", "Stopping"];
+      if (entry.messageOpen && !entry.lastStream) labels.responding=["等待模型输出", "Waiting for model output"];
       labels.conversation_queue = ["等待前一条回复", "Waiting for the previous response"];
+      labels.waiting_quota_reset=["等待额度重置后继续","Waiting for quota reset"];
       labels.waiting_input=["等待你的选择","Waiting for your choice"];labels.saving_attachments=["正在把附件保存到工程","Saving attachments to the project"];labels.compacting=["正在压缩上下文，完成后自动继续","Compacting context; continues automatically"];
       labels.cleanup_unknown=["已中断 · 清理待核验","Interrupted · cleanup unconfirmed"];
       labels.waiting_cleanup=["等待远端清理","Waiting for remote cleanup"];
       const startupText = state.kind === "starting" && state.startupPhase ? window.BotsTeamCapabilities?.startupLabel?.(state.startupPhase, english) : "";
-      const label=state.kind==="retry" ? retryText(state,english) : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (startupText || (labels[state.kind]||labels.responding)[english?1:0]);
+      const label=state.kind==="retry" ? retryText(state,english) : state.kind==="waiting_quota_reset"&&window.BotsTeamQuotaReset ? window.BotsTeamQuotaReset.label(state.wait,english) : state.kind==="tool" ? (window.BotsTeamTeamBlock?.actionText(entry,english) || window.BotsTeamActivity?.describe({name:state.tool,args:{}},english).title || (english?"Using tool":"正在使用工具")) : (startupText || (labels[state.kind]||labels.responding)[english?1:0]);
       const loop = entry.loopRound; const displayLabel = persist ? persist+" · "+label : loop ? `Loop ${loop.round}${loop.max ? `/${loop.max}` : ""} · ${label}` : label;
       if(ref.presenceLabel.textContent!==displayLabel)ref.presenceLabel.textContent=displayLabel;ref.presence.dataset.state=state.kind;
       ref.presence.dataset.busy=String(["typing","thinking","responding","starting","tool","queued","waiting_children","conversation_queue","workspace_queue","run_slot_queue","compacting","saving_attachments"].includes(state.kind));
-      if(speechOnly)ref.presenceTime.hidden=true;
+      if(speechOnly) {
+        const wait = !entry.task?.parent_id && observedWait(entry,state.kind);
+        if (wait) {
+          ref.observedWait={...wait,english};
+          ref.presenceTime.title=wait.count ? (english?"Since the tool call, including any approval wait. Not process CPU time.":"从工具调用开始计时，包含等待审批的时间，不代表进程实际执行时长。") : (english?"Since the latest observed activity. Silence alone does not mean failure.":"从最近一次活动事件计时，暂时没有新事件并不表示任务失败。");
+          this.tickPresence(ref, Date.now(), connected);
+        } else {
+          ref.presenceTime.hidden=true; ref.presence.dataset.quiet="false";
+        }
+      }
     }
     // "Approval expired · not run · capability" stays on the reply after settlement and
     // after a reload (rebuilt from SSE history). Continuing is the existing retry path.
@@ -668,6 +764,17 @@
   window.BotsTeamMessageProjection = Messages;
   window.BotsTeamConversationUI = ConversationUI;
   Messages.failureText=failureText;Messages.retryText=retryText;Messages.fallbackText=fallbackText;Messages.engineSummary=engineSummary;
+  Messages.recoverySettings = (run, english) => {
+    const code = safeFailure(run?.failure)?.code;
+    if (code === "model_unavailable" || ["model:not_configured", "model:resolve_failed", "member:disabled"].includes(run?.startup)) {
+      return {tab:"bots", label:english ? "Check Bot settings" : "检查 Bot 设置"};
+    }
+    if (["authentication", "permission", "not_found"].includes(code)) {
+      return {tab:"providers", label:english ? "Check providers" : "检查服务商"};
+    }
+    return null;
+  };
+  Messages.observedWait=observedWait;Messages.waitText=waitText;
   Messages.startupText=startupText;
   Messages.completionUnconfirmedLabel=completionUnconfirmedLabel;Messages.completionUnconfirmed=completionUnconfirmed;
 })();

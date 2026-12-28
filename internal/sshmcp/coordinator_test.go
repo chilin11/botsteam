@@ -172,3 +172,31 @@ func TestMemberCatalogServesKnowledgeToolsOnly(t *testing.T) {
 		t.Fatalf("member diagnostic leaked or misnamed: %s", resp)
 	}
 }
+
+func TestTaskResultCoordinatorAndMemberProblem(t *testing.T) {
+	for _, tc := range []struct{ msg, hint string }{
+		{"invalid reply_offset or reply_limit (maximum 8000 characters)", "8000"},
+		{"reply_offset exceeds reply length", "next_reply_offset"},
+		{"only a declared and completed upstream delivery can be read here", "completed upstream sibling"},
+		{"reply_only requires the same conversation", "same conversation"},
+		{"cannot inspect task from another project", "Access denied"},
+		{"task_id required", "task_id"},
+		{"invalid question_after_event_id", "question_after_event_id"},
+		{"task PRIVATE not found", "No visible record"},
+	} {
+		err := errors.New("/PRIVATE: " + tc.msg)
+		for _, got := range []string{coordinatorProblem(DeliveryTool, err), memberProblem(err)} {
+			if !strings.Contains(got, tc.hint) || strings.Contains(got, "PRIVATE") {
+				t.Fatal(tc.msg, got)
+			}
+		}
+	}
+	for _, member := range []bool{false, true} {
+		for _, args := range []string{`{"task_id":"PRIVATE","reply_limit":12000}`, `{"task_id":"PRIVATE","reply_offset":-1}`, `{"task_id":"PRIVATE","dependency_only":false}`, `{"task_id":""}`} {
+			raw := (coordinatorCatalog{member: member}).invoke(t.Context(), json.RawMessage(`1`), DeliveryTool, json.RawMessage(args), nil)
+			if !bytes.Contains(raw, []byte("8000")) || !bytes.Contains(raw, []byte("next_reply_offset")) || bytes.Contains(raw, []byte("PRIVATE")) {
+				t.Fatal(string(raw))
+			}
+		}
+	}
+}

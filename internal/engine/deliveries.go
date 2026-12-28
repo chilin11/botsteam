@@ -65,6 +65,12 @@ const maxResumeDeliveries = 9
 func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 	out, omitted := []childDelivery{}, []string{}
 	used := 2
+	remaining := 0
+	for i := range rows {
+		if store.Terminal(rows[i].Status) {
+			remaining++
+		}
+	}
 	for index := len(rows) - 1; index >= 0; index-- {
 		child := rows[index]
 		if !store.Terminal(child.Status) {
@@ -74,62 +80,54 @@ func readyDeliveries(rows []core.Task) ([]childDelivery, []string) {
 			omitted = append(omitted, child.ID)
 			continue
 		}
-		d := childDelivery{TaskID: child.ID, Status: child.Status, Summary: store.BoundText(child.ResultSummary, 1400), Source: "persisted model report; not independently verified"}
-		d.Truncated = len(d.Summary) != len(child.ResultSummary)
+		share := (12*1024-used)/min(remaining, maxResumeDeliveries-len(out)) - 1
+		remaining--
+		d := childDelivery{TaskID: child.ID, Status: child.Status, Summary: recapExcerpt(child.ResultSummary, 1400), Source: "persisted model report; not independently verified"}
+		d.Truncated = d.Summary != child.ResultSummary || strings.HasSuffix(child.ResultSummary, "\n[bounded]")
 		if h := child.Handoff; h != nil {
 			d.HandoffRevision = h.Revision
 			d.Evidence, d.Blockers = store.BoundText(h.TestEvidence, 240), store.BoundText(h.UnresolvedIssues, 240)
-			if len(h.ChangedFiles) > 0 {
-				const maxFiles = 20
-				for i, path := range h.ChangedFiles {
-					if i == maxFiles {
-						d.Truncated = true
-						d.ChangedFilesTotal = len(h.ChangedFiles)
-						break
-					}
-					d.ChangedFiles = append(d.ChangedFiles, store.BoundText(path, 160))
+			d.Truncated = d.Truncated || d.Evidence != h.TestEvidence || d.Blockers != h.UnresolvedIssues
+			d.ChangedFiles = h.ChangedFiles[:min(20, len(h.ChangedFiles))]
+			if len(d.ChangedFiles) < len(h.ChangedFiles) {
+				d.Truncated, d.ChangedFilesTotal = true, len(h.ChangedFiles)
+			}
+		}
+		size := deliverySize(d)
+		if size > 2048 {
+			prose, _ := json.Marshal(d.Summary)
+			factsLimit := 2048 - min(320, len(prose)-2)
+			d.Truncated, d.Summary = true, ""
+			if deliverySize(d) > factsLimit {
+				files := d.ChangedFiles
+				d.ChangedFiles = nil
+				if deliverySize(d) > factsLimit {
+					d.Evidence = store.BoundText(d.Evidence, 120)
+					d.Blockers = store.BoundText(d.Blockers, 120)
+				}
+				if len(files) > 0 {
+					d.ChangedFilesTotal = len(child.Handoff.ChangedFiles)
+					d.fitFiles(files, factsLimit)
 				}
 			}
+			d.fitSummary(child.ResultSummary, 2048)
+			size = deliverySize(d)
 		}
-		raw, _ := json.Marshal(d)
-		// Trim summary first so changed_files stay visible for integration/wiring batches.
-		if len(raw) > 2048 && len(d.Summary) > 600 {
-			d.Summary = store.BoundText(d.Summary, 600)
-			d.Truncated = true
-			raw, _ = json.Marshal(d)
-		}
-		for len(raw) > 2048 && len(d.ChangedFiles) > 4 {
-			if d.ChangedFilesTotal == 0 && child.Handoff != nil {
-				d.ChangedFilesTotal = len(child.Handoff.ChangedFiles)
+		// Share prose space across the batch without dropping file or check facts.
+		if size > share && len(d.Summary) > 600 {
+			compact := d
+			compact.Truncated = true
+			compact.fitSummary(child.ResultSummary, share)
+			if len(compact.Summary) >= 320 {
+				d = compact
+				size = deliverySize(d)
 			}
-			d.ChangedFiles = d.ChangedFiles[:len(d.ChangedFiles)/2]
-			d.Truncated = true
-			raw, _ = json.Marshal(d)
 		}
-		if len(raw) > 2048 && len(d.ChangedFiles) > 0 {
-			if d.ChangedFilesTotal == 0 && child.Handoff != nil {
-				d.ChangedFilesTotal = len(child.Handoff.ChangedFiles)
-			}
-			d.ChangedFiles = nil
-			d.Truncated = true
-			raw, _ = json.Marshal(d)
-		}
-		for len(raw) > 2048 && len(d.Summary) > 0 {
-			d.Summary = store.BoundText(d.Summary, len(d.Summary)/2)
-			d.Evidence = store.BoundText(d.Evidence, 120)
-			d.Blockers = store.BoundText(d.Blockers, 120)
-			d.Truncated = true
-			raw, _ = json.Marshal(d)
-		}
-		if len(raw) > 2048 {
+		if size > 2048 || used+size+1 > 12*1024 {
 			omitted = append(omitted, child.ID)
 			continue
 		}
-		if used+len(raw)+1 > 12*1024 {
-			omitted = append(omitted, child.ID)
-			continue
-		}
-		used += len(raw) + 1
+		used += size + 1
 		out = append(out, d)
 	}
 	return out, omitted
@@ -170,6 +168,9 @@ func resumedChildStates(rows []core.Task, cursor, next map[string]string) []chil
 	states := make([]childState, len(rows))
 	for i, row := range rows {
 		states[i] = childStatus(row)
+	}
+	for i, g := range reviewGates(rows) {
+		states[i].Verdict, states[i].Reverify = g.Verdict, g.NeedsReverify
 	}
 	if len(cursor) > 32 {
 		cursor = nil
@@ -217,11 +218,10 @@ func resumedChildStates(rows []core.Task, cursor, next map[string]string) []chil
 		// Send a warning even on cold reconstruction or first delivery: the
 		// same batch can include an old check and a newer fix. Only suggest
 		// reuse on a confirmed cursor match, never for an inconclusive gate.
-		first, _, _ := strings.Cut(strings.TrimSpace(row.ResultSummary), "\n")
 		switch {
 		case changedAt[row.ID].After(row.Handoff.CreatedAt):
 			states[i].PriorDelivery = "check_changed_scope_before_reuse"
-		case row.Kind == core.TaskKindReview && strings.TrimSpace(first) != "APPROVE":
+		case row.Kind == core.TaskKindReview && states[i].Verdict != "APPROVE":
 			continue
 		case cursor[row.ID] != "" && cursor[row.ID] == next[row.ID] && row.Handoff.UnresolvedIssues == "" && !needsCapabilityEscalation(&row, row.ResultSummary):
 			states[i].PriorDelivery = "reuse_if_still_applicable"
@@ -261,6 +261,20 @@ const (
 	recapBudget = 3 * 1024
 )
 
+func skipRecapTurn(r store.PriorTurn, retryOf string) bool {
+	return r.TaskID == retryOf || strings.HasPrefix(r.Request, "[Pivot] ")
+}
+
+// Engine diagnostics belong in the execution record, not in a new model's
+// conversation history. Keep the failed status and any actual delivery.
+func recapOutcome(r store.PriorTurn) string {
+	text := strings.TrimSpace(r.Outcome)
+	if r.Status == core.TaskFailed && strings.HasPrefix(text, "Execution failed: ") {
+		return ""
+	}
+	return text
+}
+
 // conversationRecap gives a new root request the last few settled turns of its own
 // conversation (project thread, or this Bot's direct chat), oldest first, bounded to
 // 3 KiB of JSON by dropping the oldest. A continuation excludes its source, whose WIP
@@ -279,14 +293,14 @@ func (e *Engine) conversationRecap(ctx context.Context, task *core.Task, retryOf
 	out := []priorTurn{}
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
-		if r.TaskID == retryOf || strings.HasPrefix(r.Request, "[Pivot] ") {
+		if skipRecapTurn(r, retryOf) {
 			continue
 		}
 		request := r.Description
 		if strings.TrimSpace(request) == "" {
 			request = r.Request
 		}
-		out = append(out, priorTurn{TaskID: r.TaskID, Request: store.BoundText(strings.TrimSpace(request), 400), Status: r.Status, Outcome: store.BoundText(strings.TrimSpace(r.Outcome), 700)})
+		out = append(out, priorTurn{TaskID: r.TaskID, Request: store.BoundText(strings.TrimSpace(request), 400), Status: r.Status, Outcome: store.BoundText(recapOutcome(r), 700)})
 	}
 	if len(out) > recapTurns {
 		out = out[len(out)-recapTurns:]

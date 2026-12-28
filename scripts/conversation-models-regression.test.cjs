@@ -143,6 +143,17 @@ test('new Gemini chats default to Off or require an explicit supported choice be
   assert.equal(f.c.modelSelection('leader').model_id,'gemini-pro'); assert.deepEqual(f.notices,[]);
 });
 
+test('choosing model and reasoning together uses one scoped write and keeps the history decision',async()=>{
+  const f=switchFixture(true),dest=f.composer.options.providers()[0].models[0];
+  f.composer.chooseReasoning(f.member,'p',dest,['low','high'],'next');
+  const high=f.buttons()[1];await high.click();assert.deepEqual(f.writes,[]);
+  const [keep]=f.buttons();assert.match(keep.children[0].textContent,/Keep full history/);
+  await keep.click();assert.deepEqual(f.writes,['model:a']);
+  assert.equal(f.c.modelSelection('leader').thinking_level,'high');assert.equal(f.c.modelSelection('leader').model_id,'next');
+  f.composer.kind='model';f.composer.chooseReasoning(f.member,'p',dest,['low','high'],'next');
+  f.composer.scope='other';await f.buttons()[1].click();assert.deepEqual(f.writes,['model:a']);
+});
+
 test('measured large Pi history: default focus keeps history; merely choosing or cancelling never sends a request',async()=>{
   const f=switchFixture();f.choose();let [keep,compact]=f.buttons();
   assert.match(keep.children[0].textContent,/Keep full history/);assert.equal(keep.focused,true);assert.match(compact.children[0].textContent,/Compact then switch/);

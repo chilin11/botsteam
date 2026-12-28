@@ -78,6 +78,26 @@ public class MemberTranscriptTest {
         assertEquals(21, tail.order);
         assertEquals(head.key, ChatState.stretches(rows).get(0).key);
     }
+    @Test public void manySpeechPartsJoinOnceWithFirstAnchorAndLastStatus() {
+        ChatState.Run run = run();
+        List<ChatState.Message> rows = new ArrayList<>();
+        StringBuilder expected = new StringBuilder();
+        for (int i = 0; i < 1200; i++) {
+            ChatState.Message part = new ChatState.Message("part:" + i, "t", "r", false, " 段落 " + i + " ", "bot", i < 1199 ? "running" : "failed", run).at("time" + i);
+            part.historical = i < 1199; part.order = 10 + i; rows.add(part);
+            if (i != 0) expected.append("\n\n");
+            expected.append("段落 ").append(i);
+        }
+        ChatState.Message next = new ChatState.Message("next", "t", "other", false, "other", "bot", "running", run());
+        rows.add(next);
+        List<ChatState.Message> shown = ChatState.stretches(rows);
+        assertEquals(2, shown.size()); assertSame(next, shown.get(1));
+        ChatState.Message joined = shown.get(0);
+        assertEquals("part:0", joined.key); assertEquals("time0", joined.time); assertEquals(10, joined.order);
+        assertEquals(expected.toString(), joined.text); assertEquals(rows.subList(0, 1200), joined.parts);
+        assertFalse(joined.historical); assertEquals("failed", joined.status);
+        assertTrue(rows.get(0).historical); assertNull(rows.get(0).parts);
+    }
     @Test public void terminalAfterThoughtDoesNotRepeatEarlierSpeechAndMissingTimeIsNotGuessed() {
         ChatState.Run r = run(); say(r, 2, "Checking."); r.append(ChatState.Kind.THOUGHT, "Later", 3, "");
         r.reply = "Checking."; r.settledOrder = 5; r.settledTime = "t5";

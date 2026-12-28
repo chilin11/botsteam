@@ -72,7 +72,7 @@ func (s *Store) GetTaskIdentity(ctx context.Context, id string) (*core.Task, err
 	defer s.mu.RUnlock()
 	var t core.Task
 	var ro int
-	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,assigned_employee_id,conversation_id,read_only,kind FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.ProjectID, &t.AssignedEmployeeID, &t.ConversationID, &ro, &t.Kind)
+	err := s.db.QueryRowContext(ctx, `SELECT id,project_id,assigned_employee_id,conversation_id,read_only,kind,parent_id,channel FROM tasks WHERE id=?`, id).Scan(&t.ID, &t.ProjectID, &t.AssignedEmployeeID, &t.ConversationID, &ro, &t.Kind, &t.ParentID, &t.Channel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -189,10 +189,10 @@ func (s *Store) taskHandoffs(ctx context.Context, ids []string) (map[string]*cor
 func (s *Store) listTasks(ctx context.Context, where string, args ...any) ([]core.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.listTasksLocked(ctx, where, args...)
+	return taskReader{s.db}.listTasksLocked(ctx, where, args...)
 }
 
-func (s *Store) listTasksLocked(ctx context.Context, where string, args ...any) ([]core.Task, error) {
+func (s taskReader) listTasksLocked(ctx context.Context, where string, args ...any) ([]core.Task, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE `+where+` ORDER BY created_at,id`, args...)
 	if err != nil {
 		return nil, err
@@ -305,11 +305,16 @@ const (
 	PreRunWorkspaceTarget
 	PreRunWorkspacePrepare
 	PreRunWorkspaceOffline
+	PreRunSessionHandover
+	PreRunSessionBusy
+	PreRunRuntimeCheck
+	PreRunPromptPrepare
 )
 
 func (f PreRunFailure) fields() map[string]string {
 	pairs := [...]struct{ stage, reason string }{
 		PreRunUnknown:          {"unknown", "unknown"},
+		PreRunPromptPrepare:    {"prompt", "prepare_failed"},
 		PreRunProjectRead:      {"project", "read_failed"},
 		PreRunProjectMissing:   {"project", "not_found"},
 		PreRunMemberRead:       {"member", "read_failed"},
@@ -320,6 +325,9 @@ func (f PreRunFailure) fields() map[string]string {
 		PreRunWorkspaceTarget:  {"workspace", "target_check_failed"},
 		PreRunWorkspacePrepare: {"workspace", "prepare_failed"},
 		PreRunWorkspaceOffline: {"workspace", "ssh_offline"},
+		PreRunSessionHandover:  {"session", "handover_failed"},
+		PreRunSessionBusy:      {"session", "busy"},
+		PreRunRuntimeCheck:     {"runtime", "check_failed"},
 	}
 	if int(f) >= len(pairs) {
 		f = PreRunUnknown
@@ -395,6 +403,24 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 			}
 		}
 	}
+	if startup != nil {
+		// An empty event run_id alone does not prove there was no earlier Run
+		// (e.g. a Leader can yield before preparation of its next attempt).
+		var hasRun bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=?)`, taskID).Scan(&hasRun); err != nil {
+			return err
+		}
+		if hasRun {
+			startup = nil
+			if reason, ok := strings.CutPrefix(summary, "Task did not start: "); ok {
+				summary = "Could not continue the task: " + reason
+				if h != nil {
+					h.Summary = summary
+					h.Headline = ""
+				}
+			}
+		}
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET status=?,result_summary=?,updated_at=? WHERE id=? AND status IN ('pending','running')`, status, summary, now, taskID)
 	if err != nil {
 		return err
@@ -431,15 +457,7 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 	}
 	output := map[string]any{"status": status, "summary": summary}
 	if startup != nil {
-		// An empty event run_id alone does not prove there was no earlier Run
-		// (e.g. a Leader can yield before preparation of its next attempt).
-		var hasRun bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=?)`, taskID).Scan(&hasRun); err != nil {
-			return err
-		}
-		if !hasRun {
-			output["pre_run_failure"] = startup.fields()
-		}
+		output["pre_run_failure"] = startup.fields()
 	}
 	if status == core.TaskFailed && runStatus == core.RunFailed && failure != nil {
 		output["pi_failure"] = failure
@@ -466,7 +484,11 @@ func (s *Store) finalizeTask(ctx context.Context, taskID, runID string, status c
 	if _, err = tx.ExecContext(ctx, `INSERT INTO events(task_id,run_id,type,payload,created_at) VALUES(?,?,?,?,?)`, taskID, runID, "task_"+string(status), string(payload), now); err != nil {
 		return err
 	}
-	return s.commitEvents(ctx, tx, taskID)
+	if err := s.commitEvents(ctx, tx, taskID); err != nil {
+		return err
+	}
+	s.scheduleStorage()
+	return nil
 }
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) error {
 	s.mu.Lock()

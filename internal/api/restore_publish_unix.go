@@ -246,6 +246,39 @@ func (s *Server) publishNativeTracked(dir, tmp, name string, mode os.FileMode, b
 	return true, false, nil
 }
 
+// publishNativeDeleteTracked atomically moves a deleted file into the recovery
+// vault while confirming its exact pre-image and removal.
+func (s *Server) publishNativeDeleteTracked(dir, name string, mode os.FileMode, before string, vault *os.File, object string) (bool, bool, error) {
+	if vault == nil {
+		return false, false, nil
+	}
+	parent, err := restoreParent(dir, filepath.ToSlash(name))
+	if err != nil {
+		return false, false, err
+	}
+	defer parent.Close()
+	old := filepath.Base(name)
+	fd := int(parent.Fd())
+	if reason := matchRestoreAt(parent, old, true, before, uint32(mode)); reason != "" {
+		return false, false, os.ErrExist
+	}
+	rename := s.nativeRename
+	if rename == nil {
+		rename = restoreRename
+	}
+	dest := int(vault.Fd())
+	if err = rename(fd, old, dest, object, false); err != nil {
+		if nativeRenameUnsupported(err) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	if parent.Sync() != nil || vault.Sync() != nil || matchRestoreAt(vault, object, true, before, uint32(mode)) != "" || matchRestoreAt(parent, old, false, fileVersion(nil), uint32(mode)) != "" {
+		return false, true, os.ErrExist
+	}
+	return true, false, nil
+}
+
 func openRecoveryVault(dir string) (*os.File, error) {
 	fd, err := unix.Open(dir, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {

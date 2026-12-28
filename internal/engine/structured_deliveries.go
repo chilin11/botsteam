@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"botsteam/internal/core"
 	"botsteam/internal/store"
@@ -14,7 +13,7 @@ import (
 
 // Only explicitly approved Pi leaders enter this path. Read the full handoff
 // projection, including headline and settlement time, in two bounded batches.
-func (e *Engine) structuredResume(ctx context.Context, t *core.Task, cursor map[string]string) (string, map[string]string, error) {
+func (e *Engine) structuredResume(ctx context.Context, t *core.Task, cursor map[string]string, readRoot string) (string, map[string]string, error) {
 	rows, err := e.childrenWithDeliveries(ctx, t.ID)
 	if err != nil {
 		return "", nil, err
@@ -23,7 +22,7 @@ func (e *Engine) structuredResume(ctx context.Context, t *core.Task, cursor map[
 	if err != nil {
 		return "", nil, err
 	}
-	return e.renderResume(ctx, t, rows, states, deliveries, omitted, next)
+	return e.renderResume(ctx, t, rows, states, deliveries, omitted, next, readRoot)
 }
 func (e *Engine) structuredPacket(ctx context.Context, t *core.Task, rows []core.Task, cursor map[string]string) ([]childState, []childDelivery, []string, map[string]string, error) {
 	if len(cursor) > 32 {
@@ -43,6 +42,22 @@ func (e *Engine) structuredPacket(ctx context.Context, t *core.Task, rows []core
 	return states, out, omitted, next, nil
 }
 func deliverySize(d childDelivery) int { b, _ := json.Marshal(d); return len(b) }
+
+// The conclusion usually opens a report; checks and limitations often close it.
+// Charge the JSON-escaped size, including the omission marker.
+func (d *childDelivery) fitSummary(text string, limit int) {
+	d.Summary = ""
+	room := limit - deliverySize(*d)
+	if room <= 0 {
+		return
+	}
+	n := sort.Search(min(room, len(text)), func(i int) bool {
+		d.Summary = recapExcerpt(text, i+1)
+		return deliverySize(*d) > limit
+	})
+	d.Summary = recapExcerpt(text, n)
+}
+
 func (d *childDelivery) markTrimmed(field string) {
 	d.Truncated = true
 	d.Trimmed = append(d.Trimmed, field)
@@ -56,15 +71,14 @@ func (d *childDelivery) fitText(field *string, text string, limit int) {
 	n := sort.Search(len(chars), func(i int) bool { *field = string(chars[:i+1]); return deliverySize(*d) > limit })
 	*field = string(chars[:n])
 }
-func structuredFacts(t core.Task, state childState, approved time.Time) childDelivery {
+func structuredFacts(t core.Task, state childState, g reviewGate) childDelivery {
 	d := childDelivery{TaskID: t.ID, Status: t.Status, Source: "persisted model report; not independently verified", Applicability: state.Applicability, Escalation: needsCapabilityEscalation(&t, t.ResultSummary)}
 	if d.Applicability == "" && state.PriorDelivery == "check_changed_scope_before_reuse" {
 		d.Applicability = state.PriorDelivery
 	}
 	if t.Kind == core.TaskKindReview {
-		g := turnGate(t, evidenceOwner{})
 		d.Verdict = g.Verdict
-		d.Reverify = g.Verdict == "CHANGES_REQUESTED" && !approved.After(g.At)
+		d.Reverify = g.NeedsReverify
 		if d.Reverify {
 			d.Blockers = g.Reason
 		}
@@ -119,13 +133,18 @@ func structuredFacts(t core.Task, state childState, approved time.Time) childDel
 			d.Trimmed = slices.DeleteFunc(d.Trimmed, func(x string) bool { return x == "test_evidence" })
 		}
 	}
+	d.fitFiles(files, 2048)
+	return d
+}
+
+// Paths are identifiers, not prose. Skip a path that does not fit; never clip it.
+func (d *childDelivery) fitFiles(files []string, limit int) {
 	for _, file := range files {
 		d.ChangedFiles = append(d.ChangedFiles, file)
-		if deliverySize(d) > 2048 {
+		if deliverySize(*d) > limit {
 			d.ChangedFiles = d.ChangedFiles[:len(d.ChangedFiles)-1]
 		}
 	}
-	return d
 }
 func deliveryRisk(d childDelivery) bool {
 	return d.Status != core.TaskCompleted || d.Reverify || d.Escalation || d.Blockers != "" || d.Applicability != ""
@@ -134,12 +153,7 @@ func packStructuredDeliveries(rows []core.Task, states []childState, cursor map[
 	if len(cursor) > 32 {
 		cursor = nil
 	}
-	var approved time.Time
-	for _, t := range rows {
-		if t.Kind == core.TaskKindReview && turnGate(t, evidenceOwner{}).Verdict == "APPROVE" && t.UpdatedAt.After(approved) {
-			approved = t.UpdatedAt
-		}
-	}
+	gates := reviewGates(rows)
 	next := map[string]string{}
 	versions := map[string]string{}
 	summaries := map[string]string{}
@@ -160,7 +174,7 @@ func packStructuredDeliveries(rows []core.Task, states []childState, cursor map[
 		if i < len(states) {
 			st = states[i]
 		}
-		candidates = append(candidates, structuredFacts(t, st, approved))
+		candidates = append(candidates, structuredFacts(t, st, gates[i]))
 	}
 	sort.SliceStable(candidates, func(i, j int) bool { return deliveryRisk(candidates[i]) && !deliveryRisk(candidates[j]) })
 	left := 12*1024 - 2
@@ -187,15 +201,15 @@ func packStructuredDeliveries(rows []core.Task, states []childState, cursor map[
 			continue
 		}
 		before := deliverySize(*d)
-		limit := min(2048, before+left)
+		limit := min(2048, before+left/(len(out)-i))
 		full := *d
 		full.Summary = text
 		full.Trimmed = d.Trimmed[1:]
-		full.Truncated = len(full.Trimmed) > 0
+		full.Truncated = len(full.Trimmed) > 0 || strings.HasSuffix(text, "\n[bounded]")
 		if deliverySize(full) <= limit {
 			*d = full
 		} else {
-			d.fitText(&d.Summary, text, limit)
+			d.fitSummary(text, limit)
 		}
 		left -= deliverySize(*d) - before
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"unicode/utf8"
 
@@ -32,6 +33,32 @@ func (s *Server) handleListEmployees(w http.ResponseWriter, r *http.Request) {
 		list = append(list, s.employeeView(emp, resolver))
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleEmployeeCompaction(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Members []store.EmployeeVersion `json:"members"`
+		Target  *int                    `json:"target"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(&req) != nil || req.Target == nil || d.Decode(new(any)) != io.EOF {
+		writeError(w, 400, "invalid compaction request")
+		return
+	}
+	s.employeeMu.Lock()
+	defer s.employeeMu.Unlock()
+	stamp, err := s.store.SetEmployeeCompaction(r.Context(), req.Members, *req.Target)
+	switch {
+	case errors.Is(err, store.ErrEmployeeChanged):
+		writeError(w, 409, err.Error())
+	case errors.Is(err, store.ErrCompactionBatch):
+		writeError(w, 400, err.Error())
+	case err != nil:
+		writeError(w, 500, "could not save compaction settings")
+	default:
+		writeJSON(w, 200, map[string]any{"members": req.Members, "target": *req.Target, "updated_at": stamp})
+	}
 }
 
 func (s *Server) handleUpsertEmployee(w http.ResponseWriter, r *http.Request) {

@@ -87,6 +87,25 @@ final class MobileProjectionChecks {
         }
         check(count == 4 && state.runs.isEmpty(), "Startup failure invented a Run or duplicated a row");
         check(state.messages("other", "", false, false).isEmpty(), "Startup notice crossed conversations");
+        startupEvent("session", "handover_failed", "无法核验此前的对话历史，请新建对话，以免丢失上下文。", "Could not verify the previous conversation history. Start a new conversation to avoid losing context.");
+        startupEvent("session", "busy", "对话正忙，请等待清理完成后重试。", "The conversation is busy. Wait for cleanup to finish, then retry.");
+        startupEvent("runtime", "check_failed", "运行环境检查未通过，请检查所选 Bot 和工作区。", "Runtime checks failed. Check the selected Bot and workspace.");
+        startupEvent("prompt", "prepare_failed", "无法准备任务提示词，请检查对话输入后重试。", "Could not prepare the task prompt. Check the conversation inputs and retry.");
+        startupEvent("session", secret, "原因未知。", "Cause unknown.");
+        startupEvent("runtime", "busy", "原因未知。", "Cause unknown.");
+    }
+    private static void startupEvent(String stage, String reason, String zh, String en) {
+        ChatState state = new ChatState("p");
+        String secret = "RAW_FIXTURE_SECRET";
+        state.event(obj("id", 1, "task_id", "t", "type", "task_failed", "payload", obj("summary", secret, "pre_run_failure", obj("stage", stage, "reason", reason, "detail", secret)).toString()));
+        state.tasks(new JSONArray().put(task("t", "failed", 0)));
+        int count = 0;
+        for (ChatState.Message m : state.messages("c", "", false, false)) {
+            if (m.user) continue;
+            check(m.notice(true).equals("任务未启动：" + zh) && m.notice(false).equals("Task did not start: " + en) && !m.text.contains(secret), "Wrong startup notice for " + stage + "/" + reason);
+            count++;
+        }
+        check(count == 1, "Missing startup notice for " + stage + "/" + reason);
     }
     private static void memberTimeline() {
         ChatState state = new ChatState("p");

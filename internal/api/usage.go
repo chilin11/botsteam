@@ -24,6 +24,15 @@ func (s *Server) handleConversationUsage(w http.ResponseWriter, r *http.Request)
 		writeUsageError(w, err)
 		return
 	}
+	if r.URL.Query().Get("summary") == "1" {
+		writeJSON(w, 200, map[string]any{
+			"rounds":         usage.Rounds,
+			"counted_rounds": usage.CountedRounds,
+			"complete":       usage.Complete,
+			"tokens":         usage.Tokens,
+		})
+		return
+	}
 	writeJSON(w, 200, usage)
 }
 

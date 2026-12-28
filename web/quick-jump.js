@@ -1,6 +1,7 @@
 // ⌘K quick jump: one keyboard panel for chats, projects, Bots and app commands.
 // It only reads what RecentRail already shares (at most one background refresh per
-// open; never /api/tasks or full-text search) and never writes. Every command runs
+// open; never /api/tasks or full-text search) and never writes. The side-chat row may
+// check its availability in the background. Every command runs
 // after the panel has closed and presses an existing visible control, so busy,
 // unsaved-edit and confirmation guards still apply.
 //
@@ -16,6 +17,8 @@
 //   search: () => HistorySearch,                  // open(query)
 //   turnReview: () => (() => boolean) | null,     // only when the latest turn has changes
 //   workbench: () => Workbench,                   // open(), select(tab)
+//   selection: () => MessageSelection,            // optional: quote / side chat about the text selected before opening
+//   sideChat: () => SideChat,                     // optional: side chat about the current chat
 //   focusComposer: () => void, dismiss: () => void, notice: text => void })
 // init also registers the "quick-jump" and "next-attention" app commands.
 (function () {
@@ -69,6 +72,7 @@
     open() {
       if (this.dialog) { this.input.focus(); return true; }
       if (document.querySelector(MODAL)) return false;
+      this.picked = this.o.selection?.()?.capture() || null; // before the input takes the focus
       // Non-modal composer popovers and menus close first, then focus is remembered.
       this.o.dismiss?.();
       const popover = byId("composer-popover");
@@ -215,6 +219,8 @@
       const tab = name => ({available: () => !!workbench && visible(byId("btn-context-files")), run: () => { workbench.open(); workbench.select(name); return true; }});
       const pending = this.pendingCount();
       return [
+        ...this.pickedCommands(),
+        ...(o.sideChat?.()?.commands() || []).map(command => ({...command, group: "session"})),
         appCommand("new-conversation", "session", "新建对话", "New chat", "mod+n", "new conversation 新对话 新会话"),
         {id: "next-attention", group: "session", zh: "下一个待我处理", en: "Next chat that needs me", kbd: "mod+shift+k", aliases: "next attention approval answer 待处理 授权 回答", count: pending,
           available: () => !!rail?.nextAttention, run: () => rail.nextAttention()},
@@ -232,7 +238,6 @@
         {id: "open-files", group: "view", zh: "打开文件", en: "Open files", aliases: "files 文件", ...tab("files")},
         {id: "needs-me", group: "view", zh: needsMe ? "只看需要我：关" : "只看需要我：开", en: needsMe ? "Only what needs me: off" : "Only what needs me: on", aliases: "filter recent needs me 筛选 最近 需要我",
           available: () => !!rail?.showNeedsMe && !!rail.filter, run: () => rail.showNeedsMe(!needsMe)},
-        control("notifications", "go", "通知", "Notifications", () => byId("btn-sidebar-inbox"), "inbox notifications 通知 收件箱"),
         control("loops", "go", "Loop 任务", "Loop tasks", () => byId("btn-new-loop"), "loop schedule 计划 定时"),
         control("workflows", "go", "工作流", "Workflows", () => byId("btn-sidebar-workflows"), "workflow 流程"),
         control("knowledge", "go", "技能与记忆", "Skills & memory", () => byId("btn-sidebar-knowledge"), "skills memory knowledge 技能 记忆"),
@@ -240,6 +245,7 @@
         appCommand("open-project", "go", "打开本地文件夹", "Open local folder", "mod+o", "open folder project 打开 文件夹 项目"),
       ];
     }
+    pickedCommands() { return (this.o.selection?.()?.commands(this.picked) || []).map(command => ({...command, group: "session"})); }
     pendingCount() {
       const actionable = this.rail()?.actionableSnapshot?.();
       return actionable?.known ? actionable.rows.length : 0;
@@ -274,6 +280,8 @@
       else if (!needs.length) first.note = this.text("目前没有需要你处理的会话", "Nothing needs you right now");
       else first.rows = needs.map(r => this.chatRow(r, rail));
       groups.push(first);
+      const picked = this.pickedCommands().filter(c => c.available());
+      if (picked.length) groups.push({label: this.text("所选文字", "Selected text"), rows: picked.map(c => this.commandRow(c))});
       if (rail) {
         const shown = new Set(needs.map(rowKey));
         const recent = (data.recent.rows || []).filter(r => !shown.has(rowKey(r)) && !this.current(r)).slice(0, LIMIT.recent);

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -190,6 +191,10 @@ func (a *attemptRun) confirmSession() (err error) {
 	if a.effective == nil {
 		return errors.New("model configuration returned no confirmed settings")
 	}
+	if !nativeACP && !a.remote && t.ParentID == "" && a.plan.kind == sessionNewTurn && (a.plan.id == "" || a.effective.SessionID != a.plan.id) {
+		a.discardClient = true
+		return errors.New("resumed Pi session identity mismatch; stopped before sending conversation context")
+	}
 	if leaderTurn && !nativeACP && a.plan.dir != "" {
 		a.confirmedPi = a.effective.SessionID != "" && a.effective.SessionID == a.plan.id
 		if a.plan.kind == sessionDelegated && (!a.confirmedPi || !a.plan.hasPiHistory()) {
@@ -202,18 +207,37 @@ func (a *attemptRun) confirmSession() (err error) {
 			return errors.New("fresh Pi session identity mismatch")
 		}
 	}
-	if nativeACP && !acpContextContinued(t, a.plan, a.effective) {
+	if err = a.restoreSwitchedInputs(); err != nil {
+		return err
+	}
+	if !nativeACP && a.plan.reason == portablePiReason {
+		if err = a.refitPiHandoff(); err != nil {
+			return err
+		}
+	}
+	coldACP := nativeACP && !acpContextContinued(a.plan, a.effective)
+	if coldACP {
 		// agy opened a new native context: nothing listed in the old memory
 		// cursor reached it, so recall starts over as for a fresh session.
 		e.resetMemoryContext(j)
+		a.nextMarker.Deliveries = nil
+		a.restoreSkillCatalog()
+	}
+	if nativeACP {
+		a.nextMarker.ACPSessionID = a.effective.SessionID
 	}
 	if nativeACP && t.ParentID == "" {
-		a.nextMarker.ACPSessionID = a.effective.SessionID
-		if err = e.restoreACPRootWith(j.ctx, t, &a.plan, &a.prompt, a.effective, "", a.lazyRebuild); err != nil {
+		if err = e.restoreACPRootWith(j.ctx, t, &a.plan, &a.prompt, a.effective, "", a.lazyRebuild, a.briefEnd); err != nil {
 			return err
 		}
-		if a.lazyRebuild != nil && len(a.prompt.instructions) > 0 {
-			_, a.rulesSHA = contextHashes(a.prompt, a.prompt.team)
+		if a.coordinatingACP {
+			a.prompt.full = acpRotationPrompt(j, a.prompt.full)
+		}
+		if coldACP && a.lazyRebuild != nil {
+			a.teamSHA, a.rulesSHA = contextHashes(a.prompt, a.prompt.team)
+			a.nextMarker.TeamSHA, a.nextMarker.RulesSHA = a.teamSHA, a.rulesSHA
+			a.nextMarker.Workflows = a.prompt.workflows != nil
+			a.nextMarker.WorkspaceMissing, a.nextMarker.SkillsSHA = a.prompt.workspaceMissing != "", a.prompt.skills.sha
 		}
 	}
 	if err = e.store.UpdateRunEffectiveState(j.ctx, runID, a.effective.ModelID, a.effective.ThinkingLevel); err != nil {
@@ -224,6 +248,54 @@ func (a *attemptRun) confirmSession() (err error) {
 		return err
 	}
 	clock.ready = time.Now()
+	return nil
+}
+
+// The brief skipped an unchanged catalog on the expectation that agy would
+// reopen the session that already has it. A new session needs it again.
+func (a *attemptRun) restoreSkillCatalog() {
+	s := a.prompt.skills
+	if a.coordinatingACP || a.plan.kind == sessionFresh || s.sha != a.plan.marker.SkillsSHA {
+		return
+	}
+	s.invoked = nil
+	catalog := acpSkillsBrief(s, sessionPlan{kind: sessionFresh}, false)
+	a.prompt.full = a.prompt.full[:a.briefEnd] + catalog + a.prompt.full[a.briefEnd:]
+	a.briefEnd += len(catalog)
+}
+
+// Replace only the generated packet immediately after the complete assignment.
+// Later steers, fallback notices and planning instructions must survive the refit.
+func (a *attemptRun) refitPiHandoff() error {
+	ctx := a.j.ctx
+	base := a.portableBase
+	if base == "" {
+		return ErrContextUnavailable
+	}
+	before, rest, ok := strings.Cut(a.prompt.full, base)
+	if !ok {
+		return ErrContextUnavailable
+	}
+	if strings.HasPrefix(rest, strings.TrimSuffix(handoffPrefix(0), "\n")) {
+		_, body, ok := strings.Cut(rest, "\n[")
+		if !ok {
+			return ErrContextUnavailable
+		}
+		body = "[" + body
+		decoder := json.NewDecoder(strings.NewReader(body))
+		var packet json.RawMessage
+		if decoder.Decode(&packet) != nil {
+			return ErrContextUnavailable
+		}
+		rest = body[decoder.InputOffset():]
+	}
+	prompt := a.prompt
+	prompt.full = before + base + rest
+	recap, err := a.e.portableChatHandoff(ctx, a.t, prompt, *a.effective)
+	if err != nil {
+		return err
+	}
+	a.prompt.full = before + base + recap + rest
 	return nil
 }
 
@@ -240,8 +312,19 @@ func (a *attemptRun) beginTurn() error {
 			acpSessionID = a.effective.SessionID
 		}
 		compacting := false
-		compacted, compactErr := e.compactBeforePrompt(j.ctx, a.client, t.ID, runID, emp, acpSessionID, a.plan.marker, func() { compacting = true; e.setPhase(j, "compacting") })
+		compacted, compactErr := e.compactBeforePrompt(j.ctx, a.client, t.ID, runID, emp, acpSessionID, a.plan.marker, func() error {
+			if !nativeACP && t.ParentID == "" && !a.plan.taskScope && a.plan.kind == sessionNewTurn {
+				a.compactBase = a.plan.beforeCompact()
+				if a.compactBase == nil {
+					return errors.New("Pi auto-compaction stopped: cannot verify original session history")
+				}
+			}
+			compacting = true
+			e.setPhase(j, "compacting")
+			return nil
+		})
 		if compactErr != nil {
+			a.discardClient = !nativeACP
 			return compactErr
 		}
 		if compacted {

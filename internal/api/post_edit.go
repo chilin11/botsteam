@@ -57,6 +57,9 @@ func (p *publishedEdit) diagnose(ctx context.Context, s *Server, run permissions
 			return diagnostics.Result{Status: "skipped", Reason: "timeout"}
 		}
 	}
+	if !edit.Private && p.before != p.after && run.AllowsTool("test_impact") {
+		p.result["impact_path"] = p.path
+	}
 	if !edit.Private && s.engine != nil {
 		s.engine.ObservePublishedEdit(run.TaskID, run.RunID, callID, p.path, fileVersion([]byte(p.before)), fileVersion([]byte(p.after)), p.existed)
 	}

@@ -33,7 +33,7 @@ import java.util.function.BooleanSupplier;
  * it exactly once. A second 401 (device removed / Token reset) is reported to the caller.
  */
 final class ApiClient implements AutoCloseable {
-    private static final int JSON_LIMIT = 12 * 1024 * 1024;
+    private static final int JSON_LIMIT = JsonBody.LIMIT;
     private static final int BODY_LIMIT = 2 * 1024 * 1024;
     private static final int ERROR_LIMIT = 64 * 1024;
     private static final long UPLOAD_LIMIT = 100L * 1024 * 1024;
@@ -42,6 +42,10 @@ final class ApiClient implements AutoCloseable {
     private final Object refreshLock = new Object();
     private final Set<HttpURLConnection> active = new HashSet<>();
     private final Set<HttpURLConnection> streams = new HashSet<>();
+    private final Set<HttpURLConnection> transcripts = new HashSet<>();
+    private static final BooleanSupplier NEVER = () -> false;
+    /** The computer's clock, sampled from ordinary answers. */
+    private final ApprovalTimer.Clock clock = new ApprovalTimer.Clock();
     // All mutable session/lifecycle state is guarded by lock; never persisted.
     private String cookie;
     private String csrf;
@@ -51,6 +55,9 @@ final class ApiClient implements AutoCloseable {
     private int authGeneration;
     private int reauthentications;
     private boolean closed;
+    /** What this computer said about version 1 sync; null when it said nothing or its routes turned out missing. */
+    private MobileSyncProtocol.Host mobileSync;
+    private boolean mobileSyncRefused;
 
     interface Events {
         void event(long id, String type, String data) throws Exception;
@@ -101,6 +108,10 @@ final class ApiClient implements AutoCloseable {
     }
 
     String origin() { return origin; }
+
+    MobileSyncProtocol.Host mobileSync() { synchronized (lock) { return mobileSyncRefused ? null : mobileSync; } }
+    /** The advertised routes are not there: older API for the rest of this sign-in. */
+    void refuseMobileSync() { synchronized (lock) { mobileSyncRefused = true; } }
 
     /** Silent re-logins performed by this client (diagnostics only). */
     int reauthentications() { synchronized (lock) { return reauthentications; } }
@@ -165,6 +176,11 @@ final class ApiClient implements AutoCloseable {
         return object(request("GET", path, null));
     }
 
+    /** A read the computer itself waits for (a GitHub lookup). */
+    JSONObject getObject(String path, int readTimeoutMillis) throws IOException {
+        return object(request("GET", path, null, readTimeoutMillis));
+    }
+
     JSONArray getArray(String path) throws IOException {
         Object value = request("GET", path, null);
         // Go nil slices serialize as null, not []. Other mismatches are errors.
@@ -178,6 +194,15 @@ final class ApiClient implements AutoCloseable {
         Object value = request("GET", path, null);
         return value == JSONObject.NULL ? new JSONArray() : value;
     }
+
+    /** {@link #get} for one chat's history; cancelTranscripts() drops it when another chat opens. */
+    Object transcript(String path, BooleanSupplier cancelled) throws IOException {
+        Object value = authorized(() -> requestOnce("GET", path, null, 15_000, cancelled));
+        return value == JSONObject.NULL ? new JSONArray() : value;
+    }
+
+    /** This phone's best estimate of the computer's current time. */
+    long serverNow() { return System.currentTimeMillis() + clock.offset(); }
 
     JSONObject send(String method, String path, JSONObject body) throws IOException {
         return object(request(method, path, body));
@@ -323,7 +348,7 @@ final class ApiClient implements AutoCloseable {
             synchronized (lock) {
                 checkOpenLocked();
                 // Commit only after the entire successful response has been validated.
-                csrf = (String) next;
+                csrf = (String) next; mobileSync = MobileSyncProtocol.Host.of(session);
             }
             return session;
         }
@@ -350,7 +375,9 @@ final class ApiClient implements AutoCloseable {
         HttpURLConnection connection = open("GET", path, "text/event-stream", 40_000, after, cancelled);
         try {
             checkOpen();
-            checkStatus(connection.getResponseCode());
+            int status = connection.getResponseCode();
+            if (status >= 400 && status != 401 && status != 403) throw new Failure(status, "The event stream was refused (HTTP " + status + ").", errorBody(connection));
+            checkStatus(status);
             checkOpen();
             requireType(connection, "text/event-stream");
             try (InputStream in = connection.getInputStream()) {
@@ -372,6 +399,12 @@ final class ApiClient implements AutoCloseable {
     void cancelStreams() {
         ArrayList<HttpURLConnection> pending;
         synchronized (lock) { pending = new ArrayList<>(streams); streams.clear(); }
+        for (HttpURLConnection connection : pending) disconnect(connection);
+    }
+
+    void cancelTranscripts() {
+        ArrayList<HttpURLConnection> pending;
+        synchronized (lock) { pending = new ArrayList<>(transcripts); transcripts.clear(); }
         for (HttpURLConnection connection : pending) disconnect(connection);
     }
 
@@ -406,6 +439,10 @@ final class ApiClient implements AutoCloseable {
     }
 
     private Object requestOnce(String method, String path, JSONObject body, int readTimeout) throws IOException {
+        return requestOnce(method, path, body, readTimeout, NEVER);
+    }
+
+    private Object requestOnce(String method, String path, JSONObject body, int readTimeout, BooleanSupplier cancelled) throws IOException {
         if (method == null) throw new Failure(0, "An HTTP method is required.");
         method = method.toUpperCase(Locale.ROOT);
         switch (method) {
@@ -430,7 +467,8 @@ final class ApiClient implements AutoCloseable {
                     throw new Failure(0, "The JSON request exceeds the 2 MiB limit.");
                 }
             }
-            connection = open(method, path, "application/json", readTimeout, 0);
+            long sent = System.currentTimeMillis();
+            connection = open(method, path, "application/json", readTimeout, 0, cancelled);
             if (bytes != null) {
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 connection.setDoOutput(true);
@@ -443,6 +481,7 @@ final class ApiClient implements AutoCloseable {
             }
             checkOpen();
             int status = connection.getResponseCode();
+            clock.sample(connection.getHeaderFieldDate("Date", 0), sent, System.currentTimeMillis());
             if (status >= 400 && status != 401 && status != 403) {
                 throw new Failure(status, "The API request failed (HTTP " + status + ").", errorBody(connection));
             }
@@ -454,21 +493,10 @@ final class ApiClient implements AutoCloseable {
             if (connection.getContentLengthLong() > JSON_LIMIT) {
                 throw new Failure(0, "The JSON response exceeds the 12 MiB limit.");
             }
-            ByteArrayOutputStream result = new ByteArrayOutputStream();
-            try (InputStream in = connection.getInputStream()) {
-                byte[] buffer = new byte[8192];
-                int count;
-                while ((count = in.read(buffer)) != -1) {
-                    checkOpen();
-                    if (count > JSON_LIMIT - result.size()) {
-                        throw new Failure(0, "The JSON response exceeds the 12 MiB limit.");
-                    }
-                    result.write(buffer, 0, count);
-                }
-            }
+            byte[] result = JsonBody.read(connection.getInputStream(), encodings(connection), JSON_LIMIT, this::checkOpen);
             checkOpen();
             try {
-                JSONTokener parser = new JSONTokener(result.toString(StandardCharsets.UTF_8.name()));
+                JSONTokener parser = new JSONTokener(new String(result, StandardCharsets.UTF_8));
                 Object value = parser.nextValue();
                 if (parser.nextClean() != 0 || !(value instanceof JSONObject
                         || value instanceof JSONArray || value == JSONObject.NULL)) {
@@ -491,7 +519,7 @@ final class ApiClient implements AutoCloseable {
 
     private HttpURLConnection open(String method, String path, String accept,
                                     int readTimeout, long after) throws IOException {
-        return open(method, path, accept, readTimeout, after, () -> false);
+        return open(method, path, accept, readTimeout, after, NEVER);
     }
 
     private HttpURLConnection open(String method, String path, String accept,
@@ -500,7 +528,7 @@ final class ApiClient implements AutoCloseable {
         synchronized (lock) {
             checkOpenLocked();
             // Checked under the same lock as stream registration/cancelStreams: no late open on pause.
-            if (cancelled.getAsBoolean()) throw new java.io.InterruptedIOException("Stream cancelled");
+            if (cancelled.getAsBoolean()) throw new java.io.InterruptedIOException("Read cancelled");
             if (!method.equals("GET") && csrf == null) {
                 throw new Failure(0, "Refresh the session before sending a write request.");
             }
@@ -513,13 +541,14 @@ final class ApiClient implements AutoCloseable {
                 connection.setUseCaches(false);
                 connection.setRequestMethod(method);
                 connection.setRequestProperty("Accept", accept);
-                connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setRequestProperty("Accept-Encoding", accept.equals("application/json") && JsonBody.compressible(method, path) ? "gzip" : "identity");
                 connection.setRequestProperty("Cookie", cookie);
                 if (!method.equals("GET")) connection.setRequestProperty("X-Botsteam-CSRF", csrf);
                 if (after > 0) connection.setRequestProperty("Last-Event-ID", Long.toString(after));
                 // Registration and the closed check are atomic with respect to close().
                 active.add(connection);
                 if (accept.equals("text/event-stream")) streams.add(connection);
+                else if (cancelled != NEVER) transcripts.add(connection);
                 return connection;
             } catch (IOException | RuntimeException failure) {
                 disconnect(connection);
@@ -571,6 +600,13 @@ final class ApiClient implements AutoCloseable {
         return true;
     }
 
+    private static java.util.List<String> encodings(HttpURLConnection connection) {
+        java.util.List<String> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, java.util.List<String>> header : connection.getHeaderFields().entrySet())
+            if ("Content-Encoding".equalsIgnoreCase(header.getKey())) out.addAll(header.getValue());
+        return out;
+    }
+
     private static JSONObject object(Object value) throws Failure {
         if (value instanceof JSONObject) return (JSONObject) value;
         throw new Failure(0, "Expected a JSON object response.");
@@ -605,17 +641,7 @@ final class ApiClient implements AutoCloseable {
             if (connection.getContentLengthLong() > ERROR_LIMIT) return "";
             InputStream in = connection.getErrorStream();
             if (in == null) return "";
-            ByteArrayOutputStream result = new ByteArrayOutputStream();
-            try (InputStream stream = in) {
-                byte[] buffer = new byte[4096];
-                int count;
-                while ((count = stream.read(buffer)) != -1) {
-                    checkOpen();
-                    if (count > ERROR_LIMIT - result.size()) return "";
-                    result.write(buffer, 0, count);
-                }
-            }
-            return result.toString(StandardCharsets.UTF_8.name());
+            return new String(JsonBody.read(in, encodings(connection), ERROR_LIMIT, this::checkOpen), StandardCharsets.UTF_8);
         } catch (IOException | RuntimeException unreadable) {
             return "";
         }
@@ -647,7 +673,7 @@ final class ApiClient implements AutoCloseable {
         try {
             if (!reuse) disconnect(connection);
         } finally {
-            synchronized (lock) { active.remove(connection); streams.remove(connection); }
+            synchronized (lock) { active.remove(connection); streams.remove(connection); transcripts.remove(connection); }
         }
     }
 

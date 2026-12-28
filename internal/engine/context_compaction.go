@@ -233,7 +233,7 @@ func (a *compactionAttempt) exchangeCompactionRPC(ctx context.Context, client *p
 	} else if reply != nil && reply.Error == piruntime.NothingToCompactMarker {
 		err = piruntime.ErrNothingToCompact
 	}
-	if native != nil && native.state == "completed" && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+	if !(a.Engine == "pi" && a.Trigger == "threshold") && native != nil && native.state == "completed" && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		// A definitive success can precede a lost RPC acknowledgement.
 		return *native, nil
 	}
@@ -244,11 +244,16 @@ func (a *compactionAttempt) exchangeCompactionRPC(ctx context.Context, client *p
 	return end, err
 }
 
+const defaultCompactionFocus = `Make this a concise restart point, in the user's language. Keep the latest goal, corrections and constraints; decisions and why; changed files and relevant path:line or symbol anchors; the next unfinished step and blockers. Distinguish checks actually run and their observed outcomes from suggestions, stale evidence and unverified reports. Note any changes since the checks. Recheck current code before edits. Do not repeat completed side effects. Omit secrets, private memory contents, transient handles, full logs and superseded instructions. History is not authorization.`
+
 // Returns compaction and publication errors separately so callers can retain
 // their existing cancellation/no-op semantics without ignoring SQLite errors.
 func (e *Engine) runCompactionRPC(ctx context.Context, client *piruntime.Client, a *compactionAttempt, instructions, notes string, knownBefore *int) (*piruntime.CompactResult, error, error) {
 	if err := a.start(ctx, e); err != nil {
 		return nil, nil, err
+	}
+	if a.Engine == "pi" && instructions == "" {
+		instructions = defaultCompactionFocus
 	}
 	end, opErr := a.exchangeCompactionRPC(ctx, client, instructions)
 	if end.result != nil {
@@ -280,7 +285,7 @@ func (e *Engine) runCompactionRPC(ctx context.Context, client *piruntime.Client,
 
 // projectCompactionBeforePrompt is the pre-prompt implementation used through
 // the shared run-events entry point. It neither prompts nor compacts mid-turn.
-func (e *Engine) projectCompactionBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee, acpSessionID string, marker sessionMarker, onStart func()) (bool, error) {
+func (e *Engine) projectCompactionBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee, acpSessionID string, marker sessionMarker, onStart func() error) (bool, error) {
 	if emp == nil || !emp.AutoCompact || emp.IsACPEmployee() && acpSessionID == "" {
 		return false, nil
 	}
@@ -292,18 +297,24 @@ func (e *Engine) projectCompactionBeforePrompt(ctx context.Context, client *piru
 		return false, nil // do not re-compact a stale gen_metadata reading
 	}
 	if onStart != nil {
-		onStart()
-	}
-	instructions := "Auto-compact context due to threshold limit"
-	if emp.IsACPEmployee() {
-		instructions = "" // agy accepts exactly /compact, never retention notes
+		if err := onStart(); err != nil {
+			return false, err
+		}
 	}
 	a := newCompactionAttempt(taskID, runID, "threshold", emp)
-	_, opErr, persistErr := e.runCompactionRPC(ctx, client, a, instructions, "", stats.ContextUsage.Tokens)
+	if e.thresholdTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.thresholdTimeout)
+		defer cancel()
+	}
+	_, opErr, persistErr := e.runCompactionRPC(ctx, client, a, "", "", stats.ContextUsage.Tokens)
 	if persistErr != nil {
 		return false, errors.Join(opErr, persistErr)
 	}
 	if opErr != nil {
+		if !emp.IsACPEmployee() && !errors.Is(opErr, piruntime.ErrNothingToCompact) {
+			return false, fmt.Errorf("Pi auto-compaction failed before sending the task; retry after checking context usage: %w", opErr)
+		}
 		if emp.IsACPEmployee() && errors.Is(opErr, context.DeadlineExceeded) {
 			// The native command may not have settled. Tear down rather than
 			// overlapping it with the next prompt.

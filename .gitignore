@@ -20,6 +20,14 @@ build-*/
 *.db-shm
 *.log
 .botsteam/
+.env
+.env.*
+*.pem
+*.p12
+*.key
+
+# Personal macOS launcher scripts
+*.command
 
 # Temporary files & OS metadata
 *.tmp
@@ -44,9 +52,8 @@ android/local.properties
 *.jks
 *.keystore
 
-# The pinned official Pi release tree is tracked whole (scripts/pi-engine.cjs verify)
+# The pinned official Pi release tree is tracked (scripts/pi-engine.cjs verify)
 !resources/pi-engine/assets/
-!resources/pi-engine/examples/extensions/doom-overlay/doom/build/
 
 # Local Pi agent plans/state (never part of the product)
 .pi/

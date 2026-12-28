@@ -3,12 +3,59 @@ package engine
 import (
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
+	"botsteam/internal/store"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"time"
 )
+
+type sessionClient interface {
+	Close() error
+	WaitClosed(context.Context) error
+}
+
+func (a *attemptRun) closeSessionClient(client sessionClient) error {
+	err := client.Close()
+	if a.remote || !errors.Is(err, piruntime.ErrCleanupUnknown) {
+		return err
+	}
+	// Use the same admission and history-deletion fence as idle compaction.
+	// A delayed local join must not occupy the last global run slot.
+	e, t := a.e, a.t
+	fence := &chatCompaction{task: t, done: make(chan struct{}), cancel: func() {}}
+	e.mu.Lock()
+	if e.compactions == nil {
+		e.compactions = make(map[string]*chatCompaction)
+	}
+	e.compactions[t.ID] = fence
+	e.mu.Unlock()
+	a.releaseLane()
+	if waitErr := client.WaitClosed(context.Background()); waitErr != nil {
+		err = errors.Join(piruntime.ErrCleanupUnknown, waitErr)
+	} else {
+		err = client.Close()
+	}
+	e.mu.Lock()
+	if errors.Is(err, piruntime.ErrCleanupUnknown) {
+		a.retainSession = true
+	} else {
+		delete(e.compactions, t.ID)
+	}
+	fence.err = err
+	close(fence.done)
+	e.signalLocked()
+	e.mu.Unlock()
+	return err
+}
+
+func (a *attemptRun) removeTerminalSession() {
+	if a.plan.taskScope && !a.retainSession {
+		_ = os.RemoveAll(a.plan.dir)
+	}
+}
 
 // teardown stops the process, drains events and persists the outcome, in that order.
 // It returns the attempt's final result.
@@ -31,7 +78,10 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 	cleanup, cancel := e.cleanupContext()
 	defer cancel()
 	var cleanupErr error
-	if a.client != nil {
+	// An unsettled compact may block the command loop. Close it directly;
+	// neither Abort nor a usage probe is safe on that stream. A rejected
+	// preflight also has no active turn to abort or settle.
+	if a.client != nil && !a.discardClient {
 		if result != nil || j.ctx.Err() != nil || a.yielded {
 			abortErr := a.client.Abort(cleanup)
 			if abortErr != nil && cleanup.Err() != nil {
@@ -49,7 +99,10 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 			e.emitRunUsage(cleanup, t.ID, runID, stats, a.usageSettled)
 		}
 		stop()
-		cleanupErr = errors.Join(cleanupErr, a.client.Close())
+	}
+	if a.client != nil {
+		closeErr := a.closeSessionClient(a.client)
+		cleanupErr = errors.Join(cleanupErr, closeErr)
 		clock.span("process_stop_ms", teardown, time.Now())
 		if result == nil && a.usageSettled && !a.yielded && j.ctx.Err() == nil {
 			// An independently failed stream/process is not successful
@@ -104,7 +157,7 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 		}
 	default:
 	}
-	if a.prompted && !remoteUnknown {
+	if a.prompted && !remoteUnknown && !a.retainSession {
 		e.persistMemoryAttempt(cleanup, j, a.plan, &a.nextMarker, a.promptAccepted)
 	}
 	// Only a clean yielded Run can safely retry a steer that Pi never
@@ -131,6 +184,23 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 	if j.target != nil {
 		cleanupErr = errors.Join(cleanupErr, e.finishBoundRun(cleanup, runID, *j.target, cleanupErr == nil))
 	}
+	if cleanupErr == nil && !remoteUnknown && !a.executionStarted && (a.rejectedHistory != "" || a.compactBase != nil && !a.prompted) {
+		history, kind := a.rejectedHistory, "run_prompt_rejected"
+		if a.compactBase != nil {
+			verified := a.compactBase.verifiedHistory(a.plan)
+			if !a.prompted {
+				history, kind = verified, "run_compaction_verified"
+			} else if history != verified {
+				history = ""
+			}
+		}
+		if history != "" && a.client.FinalWireError() == nil && a.plan.recoveryDigest() == history && a.plan.validRecoveryHistory() {
+			payload, _ := json.Marshal(store.RejectedPrompt{PreviousTask: a.plan.marker.TaskID, History: history})
+			cleanupErr = e.emit(cleanup, t.ID, runID, kind, string(payload))
+		} else if a.compactBase != nil {
+			cleanupErr = errors.New("Pi session history could not be verified after compaction; start a new conversation")
+		}
+	}
 	e.baselines.Delete(runID)
 	e.usageUncertain.Delete(runID)
 	rotation := e.acpRotationAfter(cleanup, j, t, emp, a.plan.dir, a.plan.id, result, cleanupErr == nil && !remoteUnknown && !a.yielded)
@@ -138,8 +208,12 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 	if rotation == nil {
 		fallback = e.fallbackAfter(cleanup, j, t, p, emp, runID, result, cleanupErr == nil && !remoteUnknown && !a.yielded)
 	}
-	if a.plan.taskScope && fallback == nil && rotation == nil && !(a.yielded && j.ctx.Err() == nil && cleanupErr == nil) {
-		_ = os.RemoveAll(a.plan.dir) // terminal: nothing will resume a task-scoped session
+	var reset *loopResetWait
+	if rotation == nil && fallback == nil && cleanupErr == nil && !remoteUnknown && !a.yielded {
+		reset = a.resetAfterLimit(cleanup, result)
+	}
+	if !remoteUnknown && fallback == nil && rotation == nil && !(a.yielded && j.ctx.Err() == nil && cleanupErr == nil) {
+		a.removeTerminalSession()
 	}
 	e.mu.Lock()
 	j.stuck = nil
@@ -191,6 +265,15 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 		}
 		return
 	}
+	if reset != nil && t.Loop.JobID == "" {
+		saving := time.Now()
+		if err := e.closeFailedAttempt(cleanup, t, runID, result, "loop_reset_wait", reset, observed); err != nil {
+			return err
+		}
+		reset.observed, j.loopReset = observed, reset
+		clock.span("persist_ms", saving, time.Now())
+		return errLoopReset
+	}
 	a.stopBeforeSnap()
 	if !a.yielded && j.planning == 0 {
 		// Publish the final tree before terminal readers can observe the outcome.
@@ -215,6 +298,9 @@ func (a *attemptRun) teardown(attemptErr error) (result error) {
 		result = nil
 	}
 	persistErr = errors.Join(persistErr, e.finishCommandOrigin(terminal, runID, j.ctx.Err() != nil || status == core.TaskCancelled, a.prompted && a.usageSettled && cleanupErr == nil && !remoteUnknown && rs == core.RunSettled && persistErr == nil))
+	if reset != nil && status == core.TaskFailed && persistErr == nil && j.ctx.Err() == nil {
+		persistErr = e.emit(terminal, t.ID, runID, "loop_outcome", reset.Code+":"+strconv.Itoa(reset.ResetSeconds))
+	}
 	result = errors.Join(result, cleanupErr, persistErr)
 	return result
 }

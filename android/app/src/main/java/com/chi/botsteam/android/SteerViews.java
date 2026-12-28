@@ -10,6 +10,13 @@ import java.util.function.Function;
 /** Presentation only. Delivery and outcome are independent, never an approval or a resend. */
 final class SteerViews {
     private SteerViews() {}
+    static String receipt(String status, boolean zh) {
+        switch (status) {
+            case "delivered": return zh ? "已送达 Bot 上下文" : "Delivered to Bot context";
+            case "failed": return zh ? "送达未确认 · 不会自动重发" : "Delivery unconfirmed · not automatically resent";
+            default: return zh ? "已排队 · 尚未送达" : "Queued · not yet delivered";
+        }
+    }
 
     static void bind(TextView view, NativeUi ui, boolean zh, ChatState chat, SteerState.Entry entry,
                      SpannableStringBuilder receipt, boolean expanded, Function<String, String> names,

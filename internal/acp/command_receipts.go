@@ -100,7 +100,7 @@ func (b *bridge) reconcileCommands(ctx context.Context, after int64) {
 	b.mu.Lock()
 	pending := make(map[string]bool)
 	for id, st := range b.tools {
-		if st.name == "bash" && !st.ended {
+		if st.nativeCommand() && !st.ended {
 			pending[id] = true
 		}
 	}

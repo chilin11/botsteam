@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,5 +214,160 @@ func TestMainHandoverSkipsStartedTurnThatNeverSentPrompt(t *testing.T) {
 				t.Fatalf("handover source %q file %q, want %s with history", got.marker.TaskID, got.file, done.ID)
 			}
 		})
+	}
+}
+
+func handoverFixture(t *testing.T) (*Engine, *core.Project, *core.Employee, *core.Task, *core.Task) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := store.Open(filepath.Join(t.TempDir(), "handover.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(s, Options{SessionDir: t.TempDir(), PiPath: "/nonexistent/offline-pi"})
+	t.Cleanup(func() { e.Close(ctx); s.Close() })
+	p, err := s.GetProject(ctx, "proj_botsteam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emp, err := s.GetEmployee(ctx, "bot_frontend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.CreateConversation(ctx, p.ID, "handover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeTask := func(id string) *core.Task {
+		row := &core.Task{ID: id, ProjectID: p.ID, ConversationID: c.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Channel: core.ChannelProject, Title: id}
+		if err := s.CreateTask(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	prev := makeTask("task_before")
+	if err = s.CreateRun(ctx, &core.Run{ID: "run_before", TaskID: prev.ID, EmployeeID: emp.ID, Status: core.RunRunning, EffectiveModel: "confirmed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.RecordEvent(ctx, prev.ID, "run_before", "run_prompt_input", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.FinalizeTaskWithReply(ctx, prev.ID, "run_before", core.TaskCompleted, core.RunSettled, "short summary", "", nil, "confirmed choice"); err != nil {
+		t.Fatal(err)
+	}
+	return e, p, emp, prev, makeTask("task_after")
+}
+
+func TestMainHandoverACPHeaderIsNotPiHistory(t *testing.T) {
+	e, p, emp, prev, next := handoverFixture(t)
+	ctx := context.Background()
+	plan := e.planSession(ctx, prev, emp)
+	if err := plan.writeMarker(sessionMarker{TaskID: prev.ID, ACPSessionID: "agy-native"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(plan.dir, "history_"+plan.id+".jsonl")
+	header := fmt.Sprintf("{\"type\":\"session\",\"id\":%q,\"cwd\":%q}\n", plan.id, plan.dir)
+	if err := os.WriteFile(path, []byte(header), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func() (sessionPlan, error) {
+		return e.prepareMainHandover(ctx, next, p, emp, e.planSession(ctx, next, emp), "")
+	}
+	got, err := prepare()
+	if err != nil || got.kind != sessionFresh || got.reason != portablePiReason || got.id == plan.id || got.file != "" {
+		t.Fatal(got, err)
+	}
+	assembled, err := e.prepareAttemptPrompt(ctx, "", next, p, emp, t.TempDir(), got, false, false, false)
+	if err != nil || strings.Contains(assembled.prompt.full, "conversation_recap") || strings.Count(assembled.prompt.full, "confirmed choice") != 1 || !strings.Contains(assembled.prompt.full, next.Title) {
+		t.Fatal(assembled.prompt.full, err)
+	}
+	emp.ProviderID = core.ACPProviderID
+	if same, err := prepare(); err != nil || same.kind != sessionNewTurn || same.file != path {
+		t.Fatal(same, err)
+	}
+	emp.ProviderID = "offline"
+	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = prepare(); err == nil {
+		t.Fatal("corrupt checkpoint became portable history")
+	}
+}
+
+func TestMainHandoverLegacyACPCheckpointNeedsNativeSidecar(t *testing.T) {
+	e, p, emp, prev, next := handoverFixture(t)
+	ctx := t.Context()
+	plan := e.planSession(ctx, prev, emp)
+	if err := plan.writeMarker(sessionMarker{TaskID: prev.ID}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(plan.dir, "history_"+plan.id+".jsonl")
+	header := fmt.Sprintf("{\"type\":\"session\",\"id\":%q,\"cwd\":%q}\n", plan.id, plan.dir)
+	if err := os.WriteFile(path, []byte(header), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(provider string) (sessionPlan, error) {
+		emp.ProviderID = provider
+		return e.prepareMainHandover(ctx, next, p, emp, e.planSession(ctx, next, emp), "")
+	}
+	if _, err := prepare(core.ACPProviderID); err == nil {
+		t.Fatal("a Pi log without history was accepted as an ACP chat")
+	}
+	if err := os.WriteFile(path+".account.acp.json", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := prepare(core.ACPProviderID); err != nil || got.kind != sessionNewTurn || got.file != path {
+		t.Fatal("upgraded ACP chat was blocked", got, err)
+	}
+	if got, err := prepare("offline"); err != nil || got.kind != sessionFresh || got.reason != portablePiReason {
+		t.Fatal("upgraded ACP chat lost its context when moved to Pi", got, err)
+	}
+}
+
+func TestMainHandoverDamagedForkFailsClosed(t *testing.T) {
+	e, p, emp, _, next := handoverFixture(t)
+	ctx := context.Background()
+	s := e.store
+	if err := s.MigrateFork(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRun(ctx, &core.Run{ID: "run_branch", TaskID: next.ID, EmployeeID: emp.ID, Status: core.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	anchor := store.ForkAnchor{Directory: "c-source", SessionID: "bt-source", Digest: strings.Repeat("a", 64)}
+	ev, err := s.RecordForkAssistantEnd(ctx, next.ID, "run_branch", `{"index":1}`, anchor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.FinalizeTaskWithReply(ctx, next.ID, "run_branch", core.TaskCompleted, core.RunSettled, "ok", "", nil, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	const cid = "conv_handover_fork"
+	key := forkThreadKey(cid, emp.ID, false)
+	dir := filepath.Join(e.opts.SessionDir, key)
+	digest, err := prepareForkFiles(dir, "bt-fork", cid, []byte("{\"type\":\"session\",\"id\":\"bt-fork\",\"cwd\":\"/\"}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CommitFork(ctx, store.ForkCommit{SourceTaskID: next.ID, EventID: ev.ID, RequestID: "key", ConversationID: cid, SourceAnchor: anchor, EntryID: "abc12345", Body: "anchor reply", SeedDirectory: key, SeedSessionID: "bt-fork", SeedSHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := &core.Task{ID: "task_branch", ProjectID: p.ID, ConversationID: cid, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Channel: core.ChannelProject, Title: "branch"}
+	if err = s.CreateTask(ctx, branch); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.prepareMainHandover(ctx, branch, p, emp, e.planSession(ctx, branch, emp), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.validateForkPlan(ctx, branch, emp, plan); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(plan.file, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.validateForkPlan(ctx, branch, emp, plan); !errors.Is(err, store.ErrForkContext) {
+		t.Fatal(err)
 	}
 }

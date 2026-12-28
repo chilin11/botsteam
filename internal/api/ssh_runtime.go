@@ -195,7 +195,7 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 		writeError(w, 403, "valid enabled SSH tool required")
 		return
 	}
-	var logArgs sshLogArgs
+	var logArgs runLogArgs
 	if json.Unmarshal(req.Args, &logArgs) == nil && strings.HasPrefix(logArgs.Path, runlog.Prefix) {
 		s.serveSSHLog(ctx, w, r, run, req.Name, req.CallID, logArgs)
 		return
@@ -262,7 +262,11 @@ func (s *Server) serveSSHTool(ctx context.Context, w http.ResponseWriter, r *htt
 				remoteError(w, err)
 				return
 			}
-			writeJSON(w, 200, out)
+			warning := s.services.Permissions.ReadConflicts(run, []string{clean})[clean]
+			writeJSON(w, 200, struct {
+				remotessh.LinePage
+				Warning string `json:"concurrent_edit_warning,omitempty"`
+			}{out, warning})
 		} else {
 			if !allowSearchStart(w, clean) {
 				return
@@ -423,11 +427,6 @@ func (s *Server) sameSSHSession(ctx context.Context, run permissions.Run, io rem
 	return !binding.closed && binding.tools != nil && binding.tools.Owns(io)
 }
 
-type sshLogArgs struct {
-	Path string `json:"path"`
-	runlog.Query
-}
-
 func (s *Server) bindSSHLog(ctx context.Context, run permissions.Run, b *remoteToolBinding, tools *remotessh.ToolRun, ref string) bool {
 	if !run.AllowsTool("read") || !run.AllowsPermission("file_read") || run.Context == nil || run.Context.Err() != nil || !strings.HasPrefix(ref, runlog.Prefix) || len(ref) != len(runlog.Prefix)+48 {
 		return false
@@ -453,13 +452,16 @@ func (s *Server) ServeSSHRunLog(ctx context.Context, w http.ResponseWriter, r *h
 	var req struct {
 		Name   string     `json:"name"`
 		CallID string     `json:"call_id"`
-		Args   sshLogArgs `json:"args"`
+		Args   runLogArgs `json:"args"`
 	}
 	if decodeToolEnvelope(w, r, &req) {
 		s.serveSSHLog(ctx, w, r, run, req.Name, req.CallID, req.Args)
 	}
 }
-func (s *Server) serveSSHLog(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run, name, id string, args sshLogArgs) {
+func (s *Server) serveSSHLog(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run, name, id string, args runLogArgs) {
+	if !args.validFilters(w) {
+		return
+	}
 	deny := func() { writeError(w, 403, "run log unavailable") }
 	svc := s.services.Remote
 	if svc == nil || s.services.Permissions == nil || (name != "read" && name != "grep") || !run.AllowsTool(name) || !run.AllowsPermission("file_read") || !permissions.IsRemoteRootKey(run.Root) || run.Context == nil || id == "" || len(id) > 128 || strings.ContainsRune(id, 0) || !strings.HasPrefix(args.Path, runlog.Prefix) {

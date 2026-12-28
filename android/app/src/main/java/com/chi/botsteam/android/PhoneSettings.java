@@ -93,6 +93,14 @@ final class PhoneSettings {
         addSwitch(ui, card, zh ? "触觉反馈" : "Haptic feedback",
                 zh ? "遵守系统设置；流式回复和同步不会振动。" : "Respects system haptics. Streaming and sync stay silent.",
                 NativeHaptics.enabled(context), checked -> { NativeHaptics.setEnabled(context, checked); if (checked) NativeHaptics.tick(card); });
+        card.addView(ui.rule());
+        TranscriptCache cache = TranscriptCache.get(context);
+        addSwitch(ui, card, zh ? "本地加密缓存聊天正文" : "Keep encrypted chat copies",
+                zh ? "最近的会话先显示本机副本，再同步。只加密保存在这台手机，7 天未打开自动删除；关闭会立即清除全部副本和密钥。" : "Recent chats open from this phone’s copy, then sync. Encrypted, on this phone only, deleted after 7 days unopened. Turning this off removes every copy and its key at once.",
+                cache.enabled(), checked -> TranscriptCache.run(() -> {
+                    try { cache.setEnabled(checked); }
+                    catch (Exception incomplete) { card.post(() -> android.widget.Toast.makeText(context, zh ? "聊天副本未能完全清除，请重新开关一次。" : "The chat copies could not be fully removed. Turn this on and off again.", android.widget.Toast.LENGTH_LONG).show()); }
+                }));
     }
 
     static LinearLayout card(NativeUi ui, LinearLayout parent, int padding) {

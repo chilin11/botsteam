@@ -62,20 +62,23 @@ type leaderTakeover struct {
 	Dependencies  []string           `json:"dependency_task_ids,omitempty"`
 	Truncated     bool               `json:"truncated,omitempty"`
 	UserDecisions []questionDecision `json:"user_decisions,omitempty"`
-	// Characters the failed Run already streamed; read them with task_result
-	// (partial_output) before redoing: the work may be complete already.
-	PartialOutputChars int `json:"partial_output_chars,omitempty"`
+	takeoverOutput
+}
+
+type takeoverOutput struct {
+	ReplyAvailable     bool `json:"reply_available,omitempty"`
+	PartialOutputChars int  `json:"partial_output_chars,omitempty"`
 }
 
 // Transfer bounded persisted work, never a member's chat. Full briefs, upstream
 // handoffs and outcomes remain available through task_result when omitted/clipped.
-func leaderTakeoverPacket(rows []core.Task, control *core.TaskControl, decisions map[string]questionDecisionPage, partial map[string]int) ([]leaderTakeover, []string) {
+func leaderTakeoverPacket(rows []core.Task, control *core.TaskControl, decisions map[string]questionDecisionPage, outputs map[string]takeoverOutput) ([]leaderTakeover, []string) {
 	var out []leaderTakeover
 	var omitted []string
 	used := 2
 	for _, child := range leaderTakeoverCandidates(rows, control) {
 		work := leaderTakeover{TaskID: child.ID, EmployeeID: child.AssignedEmployeeID, Title: store.BoundText(child.Title, 512), Kind: child.Kind, ReadOnly: child.ReadOnly, Brief: store.BoundText(child.Description, 2400), Dependencies: child.DependencyTaskIDs}
-		work.PartialOutputChars = partial[child.ID]
+		work.takeoverOutput = outputs[child.ID]
 		if decisions != nil {
 			page := decisions[child.ID]
 			if page.Next != 0 {

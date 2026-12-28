@@ -7,7 +7,30 @@
   const thinkingLabel = (level, english) => (english ? { off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "max" } : { off: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "超高", max: "max" })[level] || level;
   // Verified against the bundled Pi via RPC without a prompt/model request.
   // These are custom-model fallbacks, not vendor capability claims.
-  const settingsTabs=["providers","bots","image-generation","skills","plugins","mcp","permissions","remote-ssh","remote-access","notifications","appearance"];
+  const settingsTabs=["providers","bots","efficiency","image-generation","skills","plugins","mcp","permissions","remote-ssh","remote-access","notifications","appearance","storage"];
+  // Search static labels only, never credentials, drafts or project content.
+  const destinations = [
+    ["bots", "cfg-auto-compact", "自动压缩上下文", "Auto-compact context", "自动整理长对话 阈值 触发用量 tokens threshold summary"],
+    ["bots", "cfg-fallback-model", "备用模型", "Fallback model", "备选 切换 限流 backup"],
+    ["bots", "role-model-selected", "选择模型", "Choose model", "主模型 模型选择 model id"],
+    ["bots", "cfg-thinking", "思考深度", "Thinking depth", "推理强度 reasoning"],
+    ["bots", "cfg-enabled", "接收新任务", "Accept new tasks", "启用 停用 禁用 enable disable"],
+    ["bots", "cfg-instructions", "角色指令", "Role instructions", "提示词 prompt"],
+    ["bots", "cfg-dispatch-focus", "任务分工", "Delegation focus", "委派 分派"],
+    ["bots", "role-capabilities-chips", "工具与协作能力", "Tools and capabilities", "工具权限 shell browser"],
+    ["efficiency", "cache-warming-settings", "缓存保活", "Cache warming", "缓存保温 缓存预热"],
+    ["efficiency", "usage-refresh", "对话用量", "Conversation usage", "缓存读取 命中率 tokens"],
+    ["efficiency", "efficiency-slots", "并发与排队", "Concurrency and queue", "并行 parallel"],
+    ["efficiency", "efficiency-team", "批量设置自动压缩", "Batch auto-compaction", "多个成员 bulk"],
+    ["providers", "web-search-settings", "联网搜索", "Web search", "搜索引擎"],
+    ["providers", "btn-provider-new", "添加服务商", "Add provider", "API key 密钥 接口地址 base url"],
+    ["permissions", "permission-preset", "项目授权预设", "Project permissions", "授权模式 信任 审批 approvals"],
+    ["appearance", "appearance-theme", "主题", "Theme", "深色 浅色 暗色 dark light"],
+    ["appearance", "appearance-font-family", "正文字体", "Text font", "font family"],
+    ["appearance", "appearance-language", "界面语言", "Language", "中文 英文 english chinese"],
+    ["appearance", "appearance-chat-size", "聊天字号", "Chat font size", "字体大小"],
+    ["appearance", "appearance-code-size", "代码字号", "Code font size", "字体大小"],
+  ];
   const piDefaults = Object.freeze({contextWindow:128000, maxTokens:16384, reasoning:false});
   // App preference: undeclared reasoning starts enabled; an explicit false is authoritative.
   const reasoningEnabled = model => !!model && model.reasoning !== false;
@@ -53,7 +76,7 @@
       this._dirty = !!value;
       if (typeof document !== "undefined") document.querySelector?.("#pane-providers .provider-save-bar")?.classList.toggle("is-dirty", this._dirty);
     }
-    get busy() { return !!this._busy || !!this.imageGeneration?.busy || !!this.cacheWarming?.busy || !!this.permissionDefaults?.busy || !!this.webSearch?.busy; }
+    get busy() { return !!this._busy || !!this.imageGeneration?.busy || !!this.cacheWarming?.busy || !!this.efficiency?.busy || !!this.permissionDefaults?.busy || !!this.webSearch?.busy; }
     set busy(value) { this._busy = !!value; }
     el(id) { return document.getElementById(id); }
     setChoice(id, value) {
@@ -74,6 +97,9 @@
       return data;
     }
     init() {
+      this.bindSettingsSearch();
+      if(window.BotsTeamEfficiency) this.efficiency = new window.BotsTeamEfficiency(this);
+      this.el("provider-efficiency").addEventListener("click", () => { if (this.selectTab("efficiency")) this.el("tab-btn-efficiency").focus(); });
       if(window.BotsTeamCacheWarming){this.cacheWarming=new window.BotsTeamCacheWarming({api:this.options.api,language:this.options.language});this.cacheWarming.mount(this.el("cache-warming-settings"));}
       if(window.BotsTeamWebSearch){this.webSearch=new window.BotsTeamWebSearch({api:this.options.api,language:this.options.language});this.webSearch.mount(this.el("web-search-settings"));}
       if (window.BotsTeamPermissionDefaults) { this.permissionDefaults = new window.BotsTeamPermissionDefaults({api: this.options.api, language: this.options.language, onChange: () => this.options.onPermissionDefaults?.()}); this.permissionDefaults.mount(); }
@@ -82,14 +108,21 @@
         this.imageGeneration = new window.BotsTeamImageGeneration({api:this.options.api, language:this.options.language, openProviders:() => { if (this.selectTab("providers")) this.el("tab-btn-providers").focus(); }});
         this.imageGeneration.mount(this.el("image-generation-settings"));
       }
+      if (window.BotsTeamStorage) { this.storage = new window.BotsTeamStorage({api: this.options.api, language: this.options.language}); this.storage.mount(this.el("storage-settings")); }
       if (window.BotsTeamRemoteAccess) this.remoteAccess = new window.BotsTeamRemoteAccess({api: this.options.api, language: this.options.language});
       if (window.BotsTeamRemote) this.remoteSSH = new window.BotsTeamRemote({
         api: this.options.api, language: this.options.language, notice: this.options.notice,
         onOpen: this.options.onRemoteProjectOpen, onReady: this.options.onRemoteReady
       });
       this.renderPresets();
-      this.el("prov-model-search").addEventListener("input", event => { this.modelQuery = event.target.value.toLowerCase().trim(); this.modelLimit = 60; this.renderModels(); });
-      this.el("btn-close-model-editor").addEventListener("click", () => { this.editingModelId=""; this.renderModels(); });
+      this.el("prov-model-search").addEventListener("input", event => { this.modelQuery = event.target.value.toLowerCase().trim(); this.modelLimit = 60; this.el("prov-models-chips").scrollTop=0; this.renderModels(); });
+      this.el("prov-model-selection-count").addEventListener("click", () => {
+        this.selectedOnly=!this.selectedOnly; this.modelLimit=60; this.el("prov-models-chips").scrollTop=0; this.renderModels();
+      });
+      this.el("btn-close-model-editor").addEventListener("click", () => {
+        this.parametersOpen=false; this.renderModels();
+        (this.el("prov-models-chips").querySelector?.(`[data-model-id="${CSS.escape(this.editingModelId)}"] .model-row-edit`) || this.el("prov-model-search")).focus();
+      });
       this.el("btn-model-select-all").addEventListener("click", () => this.selectModels("all"));
       this.el("btn-model-select-none").addEventListener("click", () => this.selectModels("none"));
       this.el("btn-model-invert").addEventListener("click", () => this.selectModels("invert"));
@@ -108,6 +141,22 @@
       });
       this.el("btn-provider-new").addEventListener("click", () => this.openChooser ? this.openChooser() : this.edit(null));
       this.bindWizard?.(); // web/provider-wizard.js
+      for (const id of ["prov-id-input", "prov-url-input", "prov-key-input", "prov-api-select", "prov-auth-select"]) {
+        this.el(id).addEventListener(id.endsWith("select") ? "change" : "input", () => {
+          this.clearInference?.();
+          if (id !== "prov-id-input" && this.lastDiscovery && this.lastDiscovery === this.discoverySignature?.()) return;
+          this.discoveryRun = (this.discoveryRun || 0) + 1;
+          this.discovery = null; this.pendingRecommend = false; this.lastDiscovery = "";
+          if (id === "prov-url-input" || id === "prov-id-input") {
+            this.modelEpoch = (this.modelEpoch || 0) + 1;
+            this.catalogHints = {};
+            if (id === "prov-url-input") this.catalog = clone(this.models);
+            this.renderModels();
+          }
+          this.el("prov-models-chips").querySelectorAll(".model-not-listed").forEach(el => el.remove());
+          this.feedback(); this.providerNext();
+        });
+      }
       this.el("prov-preset-select").addEventListener("change", e => this.applyPreset(e.target.value));
       ["prov-id-input", "prov-url-input", "prov-api-select", "prov-key-input"].forEach(id => {
         this.el(id).addEventListener("input", () => { this.dirty = true; });
@@ -162,6 +211,79 @@
     setTheme(value) {
       window.BotsTeamTheme.apply(value);
     }
+    bindSettingsSearch() {
+      const input = this.el("settings-search"), menu = this.el("settings-matches");
+      const sections = settingsTabs.map(tab => [tab, "", this.el(`tab-btn-${tab}`).title || tab]);
+      let matches = [], active = 0;
+      const close = () => {
+        menu.hidden = true; input.setAttribute("aria-expanded", "false");
+        input.removeAttribute("aria-activedescendant");
+      };
+      const highlight = index => {
+        active = index;
+        Array.from(menu.children).forEach((row, i) => row.setAttribute("aria-selected", String(i === active)));
+        const row = menu.children[active];
+        input.setAttribute("aria-activedescendant", row.id);
+        row.scrollIntoView?.({block:"nearest"});
+      };
+      this.resetSearch = () => { input.value = ""; close(); };
+      const choose = ([tab, id]) => {
+        if (this.busy || this.options.roleBusy?.()) return;
+        if (tab === "providers" && this.providerView === "editor" && !this.backToProviders()) return;
+        if (tab !== this.tab && !this.selectTab(tab)) return;
+        this.resetSearch();
+        if (!id) this.el(`pane-${tab}`).parentElement?.scrollTo(0, 0);
+        const target = id && this.el(id);
+        const details = target && target.closest("details");
+        if (details && target.tagName !== "SUMMARY") details.open = true;
+        const group = target && (target.closest(".role-context") || target.closest(".grok-form-group, .setting-row") || target);
+        const control = group && [target, ...group.querySelectorAll('button, input, [tabindex="0"]')].find(el =>
+          !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+        (control || this.el(`tab-btn-${tab}`)).focus({preventScroll:true});
+        if (group && group.getClientRects().length) group.scrollIntoView({block:"center"});
+      };
+      const render = () => {
+        const query = input.value.trim().toLowerCase();
+        if (!query) { close(); return; }
+        const words = query.split(/\s+/);
+        matches = [...sections, ...destinations].filter(([tab, id, ...terms]) => {
+          const section = !id || words.length > 1 ? this.el(`tab-btn-${tab}`).textContent : "";
+          const labels = [tab, section, ...terms].join(" ").toLowerCase();
+          return words.every(word => labels.includes(word));
+        });
+        menu.replaceChildren();
+        input.removeAttribute("aria-activedescendant");
+        matches.forEach((item, index) => {
+          const [tab, id, zh, en] = item, title = this.el(`tab-btn-${tab}`).textContent.trim();
+          const row = node("div", "settings-match", id ? this.text(zh, en) : title);
+          row.id = `settings-match-${index}`; row.setAttribute("role", "option");
+          if (id) row.appendChild(node("span", "", title));
+          row.addEventListener("mousedown", event => event.preventDefault());
+          row.addEventListener("click", () => choose(item));
+          menu.appendChild(row);
+        });
+        if (!matches.length) {
+          const empty = node("div", "settings-match", this.text("未找到设置，试试「模型」或「权限」", "No results. Try “model” or “permissions”."));
+          empty.setAttribute("role", "option"); empty.setAttribute("aria-disabled", "true"); menu.appendChild(empty);
+        }
+        menu.hidden = false; input.setAttribute("aria-expanded", "true");
+        if (matches.length) highlight(0);
+      };
+      input.addEventListener("input", render);
+      input.addEventListener("focus", render);
+      input.addEventListener("blur", close);
+      input.addEventListener("keydown", event => {
+        if (event.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
+        if (event.key === "Escape" && input.value) {
+          event.preventDefault(); event.stopPropagation(); this.resetSearch(); return;
+        }
+        if (menu.hidden || !matches.length) return;
+        if (event.key === "Enter") { event.preventDefault(); choose(matches[active]); }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault(); highlight((active + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+        }
+      });
+    }
     selectTab(tab) {
       if (this.busy || this.options.roleBusy?.()) return false;
       tab = settingsTabs.includes(tab) ? tab : "providers";
@@ -176,6 +298,7 @@
         this.webSearch?.hide();
       }
       if (tab !== "remote-access") this.remoteAccess?.leave();
+      if (tab !== "storage") this.storage?.hide();
       if (tab !== "remote-ssh") this.remoteSSH?.hideManager();
       this.tab = settingsTabs.includes(tab) ? tab : "providers";
       settingsTabs.forEach(key => {
@@ -189,34 +312,38 @@
       });
       this.el("pane-providers").parentElement?.scrollTo(0, 0);
       if (this.tab === "permissions") { this.permissionDefaults?.load(); this.options.onPermissions?.(); this.computerPermissions?.show(); }
-      if(this.tab==="providers"){this.cacheWarming?.load();this.webSearch?.load();this.focusChooser?.();}
+      if(this.tab==="providers"){this.webSearch?.load();this.focusChooser?.();}
+      if(this.tab==="efficiency"){this.cacheWarming?.load();this.efficiency?.show();}
+      else this.efficiency?.hide();
       if(this.tab==="skills"){this.loadSkills();this.options.onSkills?.();}
       if(this.tab==="plugins")this.options.onPlugins?.();
       if(this.tab==="mcp")this.options.onMCP?.();
       if(this.tab==="remote-access")this.remoteAccess?.load();
       if(this.tab==="remote-ssh")this.remoteSSH?.mountManager(this.el("remote-ssh-settings"));
       if(this.tab==="image-generation")this.imageGeneration?.show();
+      if(this.tab==="storage")this.storage?.show();
       if(this.tab==="notifications")window.BotsTeamNotifications?.renderSettings(this.el("notification-settings"));
       return true;
     }
     // Call only after the app's unsaved-settings guard permits closing.
-    hide() { this.computerPermissions?.hide(); this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.webSearch?.hide(); this.backToProviders?.(true); }
+    hide() { this.resetSearch?.(); this.efficiency?.hide(); this.computerPermissions?.hide(); this.storage?.hide(); this.remoteSSH?.hideManager(); this.remoteAccess?.leave(); this.imageGeneration?.hide(); this.cacheWarming?.hide(); this.webSearch?.hide(); this.backToProviders?.(true); }
     async load() {
       const sequence = ++this.sequence;
       try {
-        this.cacheWarming?.load();
         if(this.tab==="providers")this.webSearch?.load();
         this.catalogStatus().catch(()=>{});
         const [providers] = await Promise.all([this.json("/api/providers"), this.loadSubscriptions?.(), this.loadAntigravity?.()]);
         if (sequence !== this.sequence) return;
-        this.providers = Array.isArray(providers) ? providers : [];
+        if (!Array.isArray(providers)) throw new Error(this.text("未收到有效的服务商列表。", "Invalid provider list."));
+        this.providers = providers;
         this.options.onProviders(this.providers);
         this.renderProviders();
         if (!this.loaded) {
           // A slow initial load must not erase a draft typed in the meantime.
-          if (!this._dirty && !this.workBuddy) { this.edit(null, true); this.setProviderView?.("list"); }
+          if (!this._dirty && !this.workBuddy && !this.busy && this.providerView!=="editor") { this.edit(null, true); this.setProviderView?.("list"); }
           this.loaded = true;
         }
+        return providers;
       } catch (error) {
         if (sequence === this.sequence) this.feedback(error.message, true);
       }
@@ -239,6 +366,9 @@
       this.closeSubscription?.();
       this.modelEpoch=(this.modelEpoch||0)+1;
       this.selected = provider ? provider.id : null;
+      this.clearInference?.(); this.selectedOnly=false; this.parametersOpen=false;
+      this.keyCleared=false; this.keyEndpoint=""; this.unverifiedSave=false;
+      this.discovery = null; this.discoveryRun = (this.discoveryRun || 0) + 1;
       this.idAuto = !provider; this.lastDiscovery = ""; this.catalogHints = {}; this.pendingRecommend = false; clearTimeout(this.discoveryTimer);
       if (this.el("provider-chooser")?.hidden === false) this.closeChooser?.();
       this.models = clone(provider?.models || []);
@@ -284,6 +414,8 @@
       this.setChoice("prov-api-select", preset.api);
       this.el("prov-url-input").value = preset.baseUrl;
       this.el("prov-key-input").value = preset.group === "local" ? preset.id : "";
+      this.keyEndpoint = preset.baseUrl.replace(/\/+$/, "");
+      this.providerNext();
       this.renderProtocolHint();
       this.dirty = true;
       this.el("provider-editing-label").textContent = preset.id || this.text("新服务商", "New provider");
@@ -318,12 +450,21 @@
         list.appendChild(button);
       }
     }
-    filteredModels() { return this.catalog.filter(model => `${model.id} ${model.name || ""}`.toLowerCase().includes(this.modelQuery)); }
+    filteredModels() {
+      const terms=this.modelQuery.split(/\s+/).filter(Boolean), selected=this.selectedOnly && new Set(this.models.map(model=>model.id));
+      return this.catalog.filter(model=>{
+        if(selected && !selected.has(model.id))return false;
+        if(!terms.length)return true;
+        const value=`${model.id} ${model.name || ""}`.toLowerCase();
+        return terms.every(term=>value.includes(term));
+      });
+    }
     selectModel(id, selected) {
       if (this.busy) return;
       const model = this.catalog.find(item => item.id === id);
       if (selected && model && !this.models.some(item => item.id === id)) this.models.push(clone(model));
       if (!selected) this.models = this.models.filter(item => item.id !== id);
+      this.pendingRecommend=false; this.feedback();
       this.dirty = true; this.renderModels();
     }
     selectModels(action) {
@@ -333,18 +474,19 @@
         const include = action === "all" || (action === "invert" && !selected.has(model.id));
         if (include) selected.set(model.id, clone(model)); else selected.delete(model.id);
       }
-      this.models = [...selected.values()]; this.dirty = true; this.renderModels();
+      this.pendingRecommend=false; this.feedback(); this.models = [...selected.values()]; this.dirty = true; this.renderModels();
     }
     updateModel(id, patch) {
       this.catalog = this.catalog.map(model => model.id === id ? { ...model, ...patch } : model);
       this.models = this.models.map(model => model.id === id ? { ...model, ...patch } : model);
       this.dirty = true;
       const row = this.el("prov-models-chips").querySelector?.(`[data-model-id="${CSS.escape(id)}"] .model-catalog-meta`);
-      if(row){const model=effectiveModel(this.catalog.find(item=>item.id===id));row.textContent=this.modelSummary(model);}
+      if(row)row.textContent=this.modelSummary(this.catalog.find(item=>item.id===id));
     }
     modelSummary(model) {
-      const value=effectiveModel(model),reason=value.reasoning?thinkingLabel(defaultThinking(value),this.options.language()==="en"):this.text("无推理","No reasoning");
-      return `${Number(value.contextWindow).toLocaleString()} ctx · ${reason}`;
+      const value=effectiveModel(model),reason=value.reasoning?this.text("思考 ","Thinking ")+thinkingLabel(defaultThinking(value),this.options.language()==="en"):this.text("无推理","No reasoning");
+      const source=model.contextWindow?this.text("自定","Custom"):model.botsteam?.capacityDefaults?.contextWindow?this.text("目录","Catalog"):this.text("默认","Default");
+      return `${source} ${Number(value.contextWindow).toLocaleString()} ctx · ${reason}`;
     }
     renderModelFields(model, parent) {
       const english=this.options.language()==="en";
@@ -389,25 +531,80 @@
       }
       parent.appendChild(node("p","model-defaults-note",this.text("未声明的 Reasoning 默认开启，明确关闭或能力排除优先。自动容量来自 models.dev 离线目录，手动值优先；目录可显式刷新，仅影响后续任务。未知资料采用 Pi 通用兜底 128,000 / 16,384，不代表官方上限。快选按十进制 K/M。","Undeclared Reasoning defaults on; explicit exclusions win. Automatic capacities use the offline models.dev catalog; manual overrides take precedence. Explicit catalog refresh affects future runs only. Unknown metadata uses the generic Pi fallback 128,000 / 16,384, not a published limit. Presets use decimal K/M.")));
     }
+    providerNext() {
+      const box = this.el("provider-next"), t = this.text.bind(this);
+      const state = this.discovery, selected = this.models.length;
+      const missing = state?.ids ? this.models.filter(m => !state.ids.has(m.id)).length : 0;
+      let status = t("未获取模型列表", "Model list not checked");
+      if (state?.loading) status = t("正在获取模型列表…", "Checking model list…");
+      else if (state?.failed) status = t("列表获取失败", "Model list unavailable");
+      else if (state?.ids) status = t(`列表返回 ${state.ids.size} 个模型`, `${state.ids.size} listed models`);
+      const next = this.keyCleared ? t("地址已变更，已清除刚输入的密钥。请为新地址重新输入密钥，免密服务可手动获取。", "Address changed. Re-enter the key for this endpoint, or fetch manually for a keyless service.")
+        : this.unverifiedSave ? t("未核实保存结果，请重新打开设置核对后再操作。", "Save unverified. Reopen settings and check before making further changes.")
+        : state?.loading ? t("正在查询目录，已有选择会保留。", "Checking the catalog. Your selection is kept.")
+        : state?.failed ? t("可核对地址和认证，或手动添加 ID 后单独测试。", "Check the address and credentials, or add an ID manually to test it.")
+        : state?.ids?.size===0 ? t("列表为空。请核对账号权限，或手动添加模型 ID。", "Empty list. Check account access or add a model ID manually.")
+        : missing ? t(`所选模型有 ${missing} 个不在列表中，请核对 ID 或访问权限。`, `${missing} selected models are not listed. Check their IDs or access.`)
+        : !this.el("prov-url-input").value.trim() ? t("先填写接口地址。", "Enter the endpoint first.")
+        : !selected && !state && !this.selected && !this.el("prov-key-input").value.trim() ? t("填入 API Key 会自动获取列表。免密服务可直接点「获取模型」。", "Enter an API key to load models, or fetch directly for a keyless service.")
+        : !selected ? t("勾选模型或手动添加 ID。", "Select models or add IDs manually.")
+        : !this._dirty && this.selected ? t("已保存。可前往「模型与角色」分配模型。", "Saved. Assign models in Models and roles.")
+        : t("保存后，前往「模型与角色」分配模型。", "Save, then assign models in Models and roles.");
+      const offerTest = selected && !this.keyCleared && !this.unverifiedSave;
+      box.replaceChildren(node("strong", "", status + t(` · 已选 ${selected}`, ` · ${selected} selected`)), node("span", "", next + (offerTest ? t(" 列表不验证推理，可点模型旁的「测试」。", " Listing does not test inference. Use Test next to a selected model.") : "")));
+      box.classList.toggle("is-warning", !!this.keyCleared || !!this.unverifiedSave || !!missing || !!state?.failed || state?.ids?.size===0);
+    }
+    modelFacts(model) {
+      const hints = this.catalogHints?.[model.id], facts = [];
+      if (hints?.deprecated) facts.push(this.text("已弃用", "Deprecated"));
+      if (hints?.toolCall) facts.push(this.text("工具调用", "Tools"));
+      if ((model.input || model.botsteam?.capacityDefaults?.input)?.includes("image")) facts.push(this.text("图像输入", "Image input"));
+      const price = hints?.price;
+      if (price && [price.input,price.output].every(n => Number.isFinite(n) && n >= 0)) {
+        facts.push(this.text(`参考价 $${price.input} 输入 · $${price.output} 输出 / 百万 Token`, `Base USD per 1M tokens: $${price.input} in · $${price.output} out`));
+      }
+      return facts.join(" · ");
+    }
     renderModels() {
-      const list=this.el("prov-models-chips"),scroll=list.scrollTop||0,filtered=this.filteredModels();list.replaceChildren();
-      this.el("prov-model-search").placeholder=this.text("搜索模型 ID 或名称","Search model ID or name");
-      this.el("prov-model-selection-count").textContent=this.text(`已选 ${this.models.length} / ${this.catalog.length}`,`${this.models.length} / ${this.catalog.length} selected`);
+      this.providerNext();
+      const list=this.el("prov-models-chips"),scroll=list.scrollTop||0,filtered=this.filteredModels();
+      const focus=list.contains?.(document.activeElement)?document.activeElement:null, cardID=focus?.closest(".model-catalog-card")?.dataset.modelId;
+      list.replaceChildren();
+      this.el("prov-model-search").placeholder=this.selectedOnly?this.text("搜索已选模型","Search selected"):this.text("搜索模型 ID 或名称","Search models");
+      const filter=this.el("prov-model-selection-count");
+      filter.textContent=this.selectedOnly?this.text(`显示全部 ${this.catalog.length}`,`Show all ${this.catalog.length}`):this.text(`只看已选 ${this.models.length}`,`Selected only · ${this.models.length}`);
+      filter.setAttribute("aria-pressed",String(!!this.selectedOnly));filter.disabled=this.busy||(!this.selectedOnly&&!this.models.length);
+      this.el("btn-model-invert").hidden=!!this.selectedOnly;
+      this.el("btn-model-select-all").hidden=!!this.selectedOnly;
       for(const id of["btn-model-select-all","btn-model-select-none","btn-model-invert"])this.el(id).disabled=this.busy||!filtered.length;
       if(!filtered.length)list.appendChild(node("p","settings-empty",this.catalog.length?this.text("没有匹配的模型。","No matching models."):this.text("先获取模型，或手动添加 ID。","Fetch models or add an exact ID.")));
       const selected=new Set(this.models.map(model=>model.id));
+      this.el("model-price-note").hidden = !filtered.slice(0,this.modelLimit).some(model => this.catalogHints?.[model.id]?.price);
       for(const model of filtered.slice(0,this.modelLimit)){
         const card=node("div","model-catalog-card"+(selected.has(model.id)?" is-selected":""));card.dataset.modelId=model.id;
         const row=node("label","model-catalog-row"),checkbox=node("input");checkbox.type="checkbox";checkbox.checked=selected.has(model.id);checkbox.disabled=this.busy;checkbox.setAttribute("aria-label",`${this.text("选择","Select")} ${model.id}`);checkbox.addEventListener("change",()=>this.selectModel(model.id,checkbox.checked));
-        const identity=node("span","model-catalog-identity");identity.appendChild(node("span","model-catalog-id",model.id));
+        const identity=node("span","model-catalog-identity");identity.title=model.id;identity.appendChild(node("span","model-catalog-id",model.id));
         if (model.name && model.name !== model.id) identity.appendChild(node("span", "model-catalog-name", model.name));
+        if (this.discovery?.ids && !this.discovery.ids.has(model.id)) identity.appendChild(node("span", "model-not-listed", this.text("本次列表未返回", "Not returned in this list")));
+        const facts = this.modelFacts(model);
+        if (facts) identity.appendChild(node("span", "model-facts", facts));
         row.append(checkbox,identity,node("span","model-catalog-meta",this.modelSummary(model)));
-        const edit=node("button","model-row-edit",this.text("参数","Edit"));edit.type="button";edit.disabled=this.busy;edit.setAttribute("aria-label",`${this.text("编辑参数","Edit parameters")} · ${model.id}`);edit.setAttribute("aria-expanded",String(this.editingModelId===model.id));
-        edit.addEventListener("click",()=>{this.editingModelId=model.id;this.renderModels();this.el("model-editor").scrollIntoView?.({block:"nearest"});});card.append(row,edit);list.appendChild(card);
+        card.appendChild(row);
+        if(checkbox.checked && this.checkInference){
+          const test=node("button","model-check",this.text("测试","Test"));test.type="button";test.disabled=this.busy||!!this.checkingModel;
+          test.setAttribute("aria-label",this.text("测试推理，可能计费","Test inference, may incur charges")+` · ${model.id}`);
+          test.addEventListener("click",()=>this.checkInference(model.id));card.appendChild(test);
+        }
+        const edit=node("button","model-row-edit",this.text("参数","Edit"));edit.type="button";edit.disabled=this.busy;edit.setAttribute("aria-label",`${this.text("编辑参数","Edit parameters")} · ${model.id}`);edit.setAttribute("aria-expanded",String(!!this.parametersOpen&&this.editingModelId===model.id));
+        edit.addEventListener("click",()=>{this.editingModelId=model.id;this.parametersOpen=true;this.renderModels();this.el("btn-close-model-editor").focus();this.el("model-editor").scrollIntoView?.({block:"nearest"});});card.appendChild(edit);list.appendChild(card);
       }
       if(filtered.length>this.modelLimit){const more=node("button","text-btn model-show-more",this.text("显示更多模型","Show more models"));more.type="button";more.addEventListener("click",()=>{this.modelLimit+=60;this.renderModels();});list.appendChild(more);}
       list.scrollTop=scroll;
-      const model=this.catalog.find(item=>item.id===this.editingModelId),editor=this.el("model-editor"),fields=this.el("model-fields-body");editor.hidden=!model;fields.replaceChildren();
+      if(cardID && !this.busy){
+        const selector=focus.type==="checkbox"?"input":focus.classList.contains("model-check")?".model-check":".model-row-edit";
+        (list.querySelector(`[data-model-id="${CSS.escape(cardID)}"] ${selector}`)||this.el("prov-model-search")).focus({preventScroll:true});
+      }
+      const model=this.catalog.find(item=>item.id===this.editingModelId),editor=this.el("model-editor"),fields=this.el("model-fields-body");editor.hidden=!model||!this.parametersOpen;fields.replaceChildren();
       if(model){this.el("model-editor-id").textContent=model.id;this.renderModelFields(model,fields);}
     }
     addModel() {
@@ -415,7 +612,11 @@
       const input = this.el("prov-model-add-input"), id = input.value.trim(); if (!id) return;
       if (!this.catalog.some(model => model.id === id)) this.catalog.push({ id, name: id, reasoning:true });
       if (!this.models.some(model => model.id === id)) this.models.push(clone(this.catalog.find(model => model.id === id)));
-      this.dirty = true; this.editingModelId=id; this.modelQuery = ""; this.el("prov-model-search").value = ""; this.renderModels(); input.value = "";
+      this.dirty = true; this.feedback(); this.editingModelId=id; this.parametersOpen=false; this.modelQuery = ""; this.el("prov-model-search").value = "";
+      const position=this.filteredModels().findIndex(m=>m.id===id);
+      if(position>=this.modelLimit){this.modelQuery=id.toLowerCase();this.el("prov-model-search").value=id;}
+      this.renderModels(); input.value = "";
+      this.el("prov-models-chips").querySelector?.(`[data-model-id="${CSS.escape(id)}"] input`)?.focus();
       this.fillCatalogDefaults([id]);
     }
     draft() {
@@ -469,35 +670,47 @@
     async discover(options = {}) {
       const auto = options.auto === true;
       if (this.busy) return;
+      if(!auto) clearTimeout(this.discoveryTimer);
       const run = this.discoveryRun = (this.discoveryRun || 0) + 1, selected = this.selected;
       const stale = () => auto && (run !== this.discoveryRun || selected !== this.selected || this.busy || options.signature !== this.discoverySignature?.());
       try {
         const draft = this.draft();
         this.validate(draft);
         if (!auto) this.setBusy(true);
+        this.discovery = {loading:true}; this.providerNext();
+        this.el("prov-models-chips").querySelectorAll(".model-not-listed").forEach(el => el.remove());
         this.feedback(this.text("正在获取模型…", "Fetching models…"));
-        const data = await this.json("/api/providers/test", { method: "POST", body: draft });
+        const {id,api,baseUrl,apiKey,authHeader}=draft;
+        const data = await this.json("/api/providers/test", { method: "POST", body: {id,api,baseUrl,apiKey,authHeader} });
         if (stale()) return;
-        const existing = new Map(this.catalog.map(model => [model.id, model]));
+        if(!Array.isArray(data.models)) throw new Error(this.text("接口没有返回模型列表。", "No model list in the response."));
+        this.discovery = {ids:new Set(data.models.map(m => m.id))};
+        const retained = new Set(this.models.map(model => model.id));
+        const existing = new Map(this.catalog.filter(model => retained.has(model.id) || this.discovery.ids.has(model.id)).map(model => [model.id, model]));
         for (const model of data.models || []) {
+          if(retained.has(model.id)) continue;
           const previous=existing.get(model.id);
           const merged={...model,...previous};
           for(const key of ["contextWindow","maxTokens"])if(previous?.[key]===undefined)delete merged[key];
           existing.set(model.id,merged);
         }
         this.catalog = [...existing.values()];
-        this.models=this.models.map(model=>clone(existing.get(model.id)||model));
-        this.dirty = true;
+        if (!auto && !draft.apiKey) this.keyCleared=false;
         // Only a brand-new provider with nothing chosen yet gets recommendations.
         this.pendingRecommend = !this.selected && !this.models.length; this.lastPicked = 0;
         this.renderModels();
         await this.fillCatalogDefaults();
         if (stale()) return;
         const count = data.models?.length || 0;
-        this.feedback(this.lastPicked
-          ? this.text(`已连接 · 获取到 ${count} 个模型，已勾选推荐的 ${this.lastPicked} 个，可再调整；保存后生效。`, `Connected · ${count} models found; ${this.lastPicked} recommended models selected. Adjust if needed, then save.`)
-          : this.text(`已连接 · 获取到 ${count} 个模型。${this.models.length ? "已勾选的模型保持不变。" : "请勾选要使用的模型后保存。"}`, `Connected · ${count} models found. ${this.models.length ? "Your selection is unchanged." : "Select the models to use, then save."}`));
-      } catch (error) { if (!stale()) this.feedback(window.BotsTeamProviderWizard?.friendlyError(error.message, this.text.bind(this)) || error.message, true); }
+        this.feedback(!count ? this.text("列表为空，可手动添加模型 ID。", "Empty list. You can add a model ID manually.") : this.lastPicked
+          ? this.text(`列表可用 · 获取到 ${count} 个模型，已勾选推荐的 ${this.lastPicked} 个，可再调整；保存后生效。`, `List available · ${count} models found; ${this.lastPicked} recommended models selected. Adjust if needed, then save.`)
+          : this.text(`列表可用 · 获取到 ${count} 个模型。${this.models.length ? "已勾选的模型保持不变。" : "请勾选要使用的模型后保存。"}`, `List available · ${count} models found. ${this.models.length ? "Your selection is unchanged." : "Select the models to use, then save."}`));
+      } catch (error) {
+        if (!stale()) {
+          this.discovery = {failed:true}; this.providerNext();
+          this.feedback(window.BotsTeamProviderWizard?.friendlyError(error.message, this.text.bind(this)) || error.message, true);
+        }
+      }
       finally { if (!auto) this.setBusy(false); }
     }
     async save() {
@@ -507,17 +720,37 @@
         this.validate(draft);
         this.setBusy(true);
         this.feedback(this.text("正在保存…", "Saving…"));
-        await this.json("/api/providers", { method: "POST", body: draft });
+        clearTimeout(this.discoveryTimer);
+        this.discoveryRun = (this.discoveryRun || 0) + 1;
+        this.lastDiscovery=""; this.pendingRecommend=false;
+        if (this.discovery?.loading) this.discovery = null;
+        const ack=await this.json("/api/providers", { method: "POST", body: draft });
+        this.unverifiedSave=true;
+        if (ack?.ok !== true || ack.id !== draft.id) {
+          this.feedback(this.text("保存回执未确认，请重新打开设置核对。", "Save not confirmed. Reopen settings to verify."),true);
+          return;
+        }
+        this.keyCleared=false;
         this.selected = draft.id;
-        this.dirty = false;
+        this.clearInference?.();
         this.el("prov-key-input").value = "";
         this.el("prov-key-input").type = "password";
         this.el("btn-prov-toggle-key").setAttribute("aria-pressed", "false");
         this.el("provider-editing-label").textContent = draft.id;
-        this.el("btn-prov-delete").hidden = false;
-        this.el("btn-prov-duplicate").hidden = false;
-        await this.load();
-        this.el("prov-key-input").placeholder = this.text("留空保留已保存的密钥", "Leave blank to keep the saved key");
+        const providers=await this.load(), saved=providers?.find(p=>p.id===draft.id && !p.kind);
+        const models=saved?.models || [];
+        this.unverifiedSave = !saved || saved.api!==draft.api || saved.baseUrl!==draft.baseUrl ||
+          (draft.authHeader!==undefined && !!saved.authHeader!==draft.authHeader) || (!!draft.apiKey&&!saved.apiKey) ||
+          models.length!==draft.models.length || draft.models.some((m,i)=>models[i]?.id!==m.id);
+        this.dirty=this.unverifiedSave;
+        this.el("btn-prov-delete").hidden = this.unverifiedSave;
+        this.el("btn-prov-duplicate").hidden = this.unverifiedSave;
+        this.el("prov-key-input").placeholder = saved?.apiKey ? this.text("留空保留已保存的密钥", "Leave blank to keep the saved key") : this.text("输入 API Key（本地服务可留空）", "API key (optional for local services)");
+        this.providerNext();
+        if(this.unverifiedSave){
+          this.feedback(this.text("已收到写入回执，但未能核对连接和模型列表。请重新打开设置检查，未自动重试。", "Write acknowledged, but the connection and model list could not be verified. Reopen settings to check. No automatic retry."),true);
+          return;
+        }
         this.feedback(this.text("已保存。新配置用于后续任务。", "Saved. Changes apply to subsequent tasks."));
       } catch (error) { this.feedback(error.message, true); }
       finally { this.setBusy(false); }
@@ -536,9 +769,9 @@
           const app={...model.botsteam};delete app.capacityDefaults;if(defaults)app.capacityDefaults=defaults;
           return {...model,botsteam:app};
         };
-        this.catalog=this.catalog.map(fill);this.models=this.models.map(model=>clone(this.catalog.find(item=>item.id===model.id)||model));
+        this.catalog=this.catalog.map(fill);this.models=this.models.map(fill);
         this.catalogHints={...this.catalogHints,...data.hints};
-        if(this.pendingRecommend&&!this.selected&&!this.models.length&&window.BotsTeamProviderWizard){const ids=window.BotsTeamProviderWizard.recommend(this.catalog,this.catalogHints);this.models=ids.map(id=>clone(this.catalog.find(item=>item.id===id)));this.lastPicked=ids.length;this.pendingRecommend=false;if(ids.length){this.editingModelId=ids[0];this.dirty=true;}}
+        if(this.pendingRecommend&&!this.selected&&!this.models.length&&window.BotsTeamProviderWizard){const ids=window.BotsTeamProviderWizard.recommend(this.catalog.filter(model=>this.discovery?.ids?.has(model.id)),this.catalogHints);this.models=ids.map(id=>clone(this.catalog.find(item=>item.id===id)));this.lastPicked=ids.length;this.pendingRecommend=false;if(ids.length){this.editingModelId=ids[0];this.dirty=true;}}
         this.renderCatalogStatus(data.catalog);
         const editor=this.el("model-editor");if(!editor.contains?.(document.activeElement))this.renderModels();
         else editor.querySelectorAll("input[data-model-field]").forEach(input=>{const model=this.catalog.find(item=>item.id===this.editingModelId);if(document.activeElement!==input&&model?.[input.dataset.modelField]===undefined)input.value=capacity(model,input.dataset.modelField);});

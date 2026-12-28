@@ -21,6 +21,110 @@ import (
 	"botsteam/internal/store"
 )
 
+func TestBundledChecklistCompletionCheck(t *testing.T) {
+	for _, mode := range []string{"closed", "corrected", "still-open", "command-warning"} {
+		t.Run(mode, func(t *testing.T) {
+			list := func(status string) scheduledReply {
+				return scheduledReply{Tool: "todo_write", Args: map[string]any{"todos": []map[string]string{
+					{"content": "Read", "status": "completed"}, {"content": "Check fixture", "status": status}, {"content": "Withdrawn", "status": "cancelled"},
+				}}}
+			}
+			queue := make(chan func(), 1)
+			f := newScheduledFixture(t, func(req scheduledModelRequest, n int) scheduledReply {
+				_, user, _ := req.text()
+				if mode == "command-warning" {
+					switch n {
+					case 1:
+						return scheduledReply{Tool: "bash", Args: map[string]any{"command": "exit 7"}}
+					case 2:
+						return list("completed")
+					}
+					if !strings.Contains(string(req.Messages[len(req.Messages)-1].Content), "failed or was blocked") {
+						t.Error("missing command warning in final tool result")
+					}
+					return scheduledReply{Text: "Command exited 7"}
+				}
+				switch n {
+				case 1:
+					if mode == "closed" {
+						return list("completed")
+					}
+					return list("in_progress")
+				case 2:
+					if mode == "corrected" {
+						select {
+						case enqueue := <-queue:
+							enqueue()
+						case <-time.After(5 * time.Second):
+							t.Error("missing correction")
+						}
+					}
+					return scheduledReply{Text: "First answer"}
+				case 3:
+					if !strings.Contains(user, "checklist positions [2]") || strings.Contains(user, "LOOP_STATUS") {
+						t.Errorf("wrong repair prompt: %s", user)
+					}
+					if mode == "corrected" {
+						if strings.Count(user, "Only check locally") != 1 {
+							t.Error("checklist continuation lost or duplicated a queued correction")
+						}
+						return list("completed")
+					}
+				}
+				return scheduledReply{Text: "Final answer"}
+			})
+			task, err := f.eng.SubmitTask(f.ctx, engine.SubmitTaskRequest{ProjectID: "proj_botsteam", Title: "Check fixture", Mode: core.ModeDirect, AssignedEmployeeID: "bot_frontend"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "corrected" {
+				id := task.ID
+				queue <- func() {
+					if _, err := f.db.QueueSteer(f.ctx, "steer_checklist", id, "", "Only check locally"); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			for !store.Terminal(task.Status) {
+				time.Sleep(20 * time.Millisecond)
+				if task, err = f.db.GetTask(f.ctx, task.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, calls, answer, wantPrompts := core.TaskCompleted, int32(4), "Final answer", 2
+			if mode == "closed" {
+				calls, answer, wantPrompts = 2, "First answer", 1
+			} else if mode == "command-warning" {
+				calls, answer, wantPrompts = 3, "Command exited 7", 1
+			} else if mode == "still-open" {
+				want, calls = core.TaskFailed, 3
+				if task.Handoff == nil || !strings.Contains(task.Handoff.UnresolvedIssues, "items [2] remain open") {
+					t.Fatal(task.Handoff)
+				}
+			}
+			events, err := f.db.ListEvents(f.ctx, task.ID, 0, 500)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, prompts := "", 0
+			for _, ev := range events {
+				if ev.Type == "run_prompt_accepted" {
+					if run != "" && run != ev.RunID {
+						t.Fatal("repair started a different run")
+					}
+					run, prompts = ev.RunID, prompts+1
+				}
+			}
+			if prompts != wantPrompts {
+				t.Fatal("unexpected continuation count", prompts)
+			}
+			if task.Status != want || f.requests.Load() != calls || !strings.Contains(task.ResultSummary, answer) {
+				t.Fatalf("%d calls: %+v", f.requests.Load(), task)
+			}
+		})
+	}
+}
+
 // Real bundled Pi + control.ts: the model calls todo_write twice; Go must record
 // both full-list replacements as todo_update events and return the progress text.
 func TestBundledPiTodoWriteRecordsChecklist(t *testing.T) {

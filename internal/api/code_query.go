@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"botsteam/internal/codeindex"
 	"botsteam/internal/codequery"
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
@@ -30,7 +33,10 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 		writeError(w, 400, "invalid bounded code query")
 		return
 	}
+	builtinOnly := false
 	switch q.Operation {
+	case "read_symbol":
+		builtinOnly = true
 	case "go_batch", "go_symbol_references", "go_search", "go_package_api", "find_symbol", "find_referencing_symbols", "get_symbols_overview", "find_code", "find_code_by_rule":
 	default:
 		writeError(w, 400, "unknown code query operation")
@@ -82,12 +88,14 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 			return
 		}
 		path := p.RootPath
-		if target, ok := engine.PreparedExecution(run.Context); ok {
+		execGen := "main"
+		if targetExec, ok := engine.PreparedExecution(run.Context); ok {
 			if err := s.validateRunRoot(ctx, run); err != nil {
 				writeError(w, 409, err.Error())
 				return
 			}
-			path = target.Root
+			path = targetExec.Root
+			execGen = fmt.Sprintf("%s:%d", targetExec.Ref.BindingID, targetExec.Ref.Generation)
 		}
 		root, err := filepath.EvalSymlinks(path)
 		if err != nil || root != run.Root {
@@ -100,20 +108,54 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 			return
 		}
 		target = "local " + root
-		execute = func(ctx context.Context, q codequery.Request) (codequery.Result, error) {
-			if err := s.validateRunRoot(ctx, run); err != nil {
-				return codequery.Result{}, err
+		if builtinOnly {
+			execute = func(ctx context.Context, q codequery.Request) (codequery.Result, error) {
+				if err := s.validateRunRoot(ctx, run); err != nil {
+					return codequery.Result{}, err
+				}
+				now, err := os.Lstat(root)
+				if err != nil || !os.SameFile(st, now) {
+					return codequery.Result{}, os.ErrNotExist
+				}
+				rootDir, err := os.OpenRoot(root)
+				if err != nil {
+					return codequery.Result{}, err
+				}
+				defer rootDir.Close()
+				ws := codeindex.Workspace{
+					FS:              codeindex.RootFS(rootDir),
+					Hide:            s.localIndexHide(root),
+					Identity:        run.ProjectID + ":" + root + ":" + execGen,
+					PermissionScope: runPermissionScope(run),
+				}
+				return codequery.RunBuiltinSymbol(ctx, &s.codeIndex, ws, q.Args)
 			}
-			now, err := os.Lstat(root)
-			if err != nil || !os.SameFile(st, now) {
-				return codequery.Result{}, os.ErrNotExist
+		} else {
+			poolScope := codequery.PoolScope{
+				ProjectID:           run.ProjectID,
+				CanonicalRoot:       root,
+				FSIdentity:          fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano()),
+				ExecutionGeneration: execGen,
+				AuthorityEpoch:      "local",
+				PermissionScope:     runPermissionScope(run),
 			}
-			return codequery.RunPrepared(ctx, root, q)
+			execute = func(ctx context.Context, q codequery.Request) (codequery.Result, error) {
+				if err := s.validateRunRoot(ctx, run); err != nil {
+					return codequery.Result{}, err
+				}
+				now, err := os.Lstat(root)
+				if err != nil || !os.SameFile(st, now) {
+					return codequery.Result{}, os.ErrNotExist
+				}
+				return s.ensureCodeQueryPool().RunPrepared(ctx, poolScope, root, q)
+			}
 		}
 	}
-	if err = s.services.Permissions.Ask(ctx, run, "mcp_execute", permissions.SafeText("Code query: "+q.Operation+" @ "+target, 1024), "Run a fixed code-analysis tool on the project host. First use may download pinned dependencies to that user's private tools directory; language servers may fetch dependencies and write indexes. No sudo. Not an OS sandbox."); err != nil {
-		writeError(w, 403, err.Error())
-		return
+	if !builtinOnly {
+		if err = s.services.Permissions.Ask(ctx, run, "mcp_execute", permissions.SafeText("Code query: "+q.Operation+" @ "+target, 1024), "Run a fixed code-analysis tool on the project host. First use may download pinned dependencies to that user's private tools directory; language servers may fetch dependencies and write indexes. No sudo. Not an OS sandbox."); err != nil {
+			writeError(w, 403, err.Error())
+			return
+		}
 	}
 	out, err := execute(ctx, q)
 	if err != nil {
@@ -121,4 +163,17 @@ func (s *Server) serveCodeQuery(ctx context.Context, w http.ResponseWriter, run 
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+func runPermissionScope(run permissions.Run) string {
+	return fmt.Sprintf("caps=%s;ro=%t;rev=%t", strings.Join(run.ToolCapabilities, ","), run.ReadOnly, run.ReviewOnly)
+}
+
+func (s *Server) localIndexHide(root string) func(string, bool) bool {
+	return func(rel string, dir bool) bool {
+		if s.allowedFile(root, rel) != nil {
+			return true
+		}
+		return false
+	}
 }

@@ -184,6 +184,9 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 		raw = json.RawMessage(`{}`)
 	}
 	if len(raw) > 32<<10 || !schema.accepts(raw) {
+		if name == DeliveryTool {
+			return toolResult(id, true, taskResultArguments)
+		}
 		if name == "memory_save" && len(raw) <= 32<<10 {
 			// Preserve actionable diagnostics even when the generated schema
 			// rejects these fields before a store call.
@@ -217,7 +220,7 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 		var input interface{ MemoryInputReason() string }
 		if errors.As(err, &input) {
 			switch reason := input.MemoryInputReason(); reason {
-			case "summary_invalid", "summary_too_long", "summary_sync_required", "invalid_pin_tier", "invalid_pin_transition", "possible_credential", "invalid_scope", "invalid_request":
+			case "summary_invalid", "summary_too_long", "summary_sync_required", "invalid_pin_tier", "invalid_pin_transition", "possible_credential", "invalid_scope", "invalid_request", "revision_pair_required":
 				return memoryProblem(id, "invalid_input", reason)
 			}
 		}
@@ -232,6 +235,9 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 	// RawMessage fields; preserve exactly the JSON shape of the native Pi tool.
 	payload, err := json.Marshal(value)
 	if err != nil || len(payload) > maxPayload {
+		if name == DeliveryTool {
+			return toolResult(id, true, "Result too large. Request reply_only=true from offset 0 and follow only positive next_reply_offset values.")
+		}
 		return toolResult(id, true, "Unsupported or oversized coordinator result")
 	}
 	return toolResult(id, false, string(payload))
@@ -241,6 +247,12 @@ func (c coordinatorCatalog) invoke(ctx context.Context, id json.RawMessage, name
 func memoryProblem(id json.RawMessage, code, reason string) []byte {
 	problem := map[string]any{"ok": false, "code": code, "reason": reason}
 	switch reason {
+	case "summary_invalid":
+		problem["hint"] = "Use one single-line sentence without semicolons (; or ；), or clear summary with an empty string."
+	case "summary_too_long":
+		problem["hint"] = "Shorten summary to at most 120 Unicode characters."
+	case "revision_pair_required":
+		problem["hint"] = "For new records omit replaces_id and expected_revision; edits require both and a positive revision."
 	case "employee_core_limit":
 		problem["hint"] = "Free a slot in that tier first; do not automatically evict another entry."
 	case "summary_sync_required":
@@ -250,10 +262,39 @@ func memoryProblem(id json.RawMessage, code, reason string) []byte {
 	return toolResult(id, true, string(raw))
 }
 
+const taskResultArguments = "Use task_id (nonempty string), optional reply_only (boolean), reply_limit (integer 0–8000; 0 defaults to 6000), and nonnegative integer reply_offset and question_after_event_id. Only page with next_reply_offset > 0."
+
+func taskResultProblem(s string) string {
+	switch {
+	case strings.Contains(s, "task not found;"):
+		return "Use an exact task_id from this conversation, not a plan key or run ID."
+	case strings.Contains(s, "reply_offset exceeds reply length"):
+		return "reply_offset exceeds the saved text. Restart at 0 with reply_only=true; only use next_reply_offset > 0 from the preceding page, never estimate it."
+	case strings.Contains(s, "invalid reply_offset"), strings.Contains(s, "invalid reply_limit"), strings.Contains(s, "invalid question_after_event_id"), strings.Contains(s, "task_id required"):
+		return taskResultArguments
+	case strings.Contains(s, "declared and completed upstream delivery"):
+		return "Members may only read a declared and completed upstream sibling in this conversation. Use its exact dependency task_id; changing reply_only cannot grant access."
+	case strings.Contains(s, "reply_only requires the project coordinator"):
+		return "This task is not the project coordinator. Use only declared completed upstream deliveries."
+	case strings.Contains(s, "reply_only requires the same conversation"):
+		return "Only results from the same conversation are readable. Use a task_id from this chat."
+	case strings.Contains(s, "reply metadata exceeds transport budget"):
+		return "Reply metadata is too large to send. Use the task summary instead; do not retry this page."
+	case strings.Contains(s, "cannot restore a persisted user decision"), strings.Contains(s, "user decision exceeds"):
+		return "User decisions could not be restored. Use reply_only=true for the saved reply without decisions."
+	}
+	return ""
+}
+
 // Fixed diagnostics: never echo names, paths, driver errors or task contents.
 // Engine validation sometimes wraps the reason with the model's task key.
 func coordinatorProblem(tool string, err error) string {
 	s := strings.ToLower(err.Error())
+	if tool == DeliveryTool {
+		if hint := taskResultProblem(s); hint != "" {
+			return hint
+		}
+	}
 	switch {
 	case strings.Contains(s, "inactive or unauthorized"):
 		return "This coordinator Run is inactive or has already delegated. End this turn; do not retry."
@@ -299,6 +340,9 @@ func coordinatorProblem(tool string, err error) string {
 // memberProblem: fixed diagnostics for the member catalog, same rule as above.
 func memberProblem(err error) string {
 	s := strings.ToLower(err.Error())
+	if hint := taskResultProblem(s); hint != "" {
+		return hint
+	}
 	switch {
 	case strings.Contains(s, "inactive or unauthorized"):
 		return "This Run is no longer active, or this tool is not available for this task. Do not retry."

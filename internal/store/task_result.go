@@ -9,9 +9,10 @@ import (
 // TaskFinalReply is the authoritative assistant text, never a handoff or stream preview.
 // Old, interrupted and execution-failed tasks may have no saved final reply.
 type TaskFinalReply struct {
-	Text    string
-	RunID   string
-	EventID int64
+	Text       string
+	RunID      string
+	EventID    int64
+	ReadSource *DeliveryVersion `json:"-"`
 }
 
 // terminalEvent is a task's latest terminal event; nil when none exists.
@@ -101,6 +102,28 @@ func (s *Store) GetTaskStreamedText(ctx context.Context, taskID string) (*TaskSt
 	if err != nil {
 		return nil, err
 	}
+	return s.streamedText(ctx, taskID, runID)
+}
+
+// A failed task can still have a settled reply. In that case task_result
+// serves reply, not partial_output; don't load a superseded stream for its size.
+func (s *Store) FailedTaskOutput(ctx context.Context, taskID string) (bool, *TaskStreamedText, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var reply bool
+	var run sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT
+		coalesce((SELECT CASE WHEN json_valid(payload) THEN json_type(payload,'$.reply')='text' AND json_extract(payload,'$.reply')<>'' END
+		 FROM events WHERE task_id=?1 AND type='task_failed' ORDER BY id DESC LIMIT 1),0),
+		(SELECT run_id FROM events WHERE task_id=?1 AND type='text_delta' ORDER BY id DESC LIMIT 1)`, taskID).Scan(&reply, &run)
+	if err != nil || reply || !run.Valid {
+		return reply, nil, err
+	}
+	partial, err := s.streamedText(ctx, taskID, run.String)
+	return false, partial, err
+}
+
+func (s *Store) streamedText(ctx context.Context, taskID, runID string) (*TaskStreamedText, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM events WHERE task_id=? AND type='text_delta' AND run_id=? ORDER BY id`, taskID, runID)
 	if err != nil {
 		return nil, err

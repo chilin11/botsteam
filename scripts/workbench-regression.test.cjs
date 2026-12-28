@@ -15,6 +15,7 @@ class Element {
   addEventListener(key,fn) {this.listeners[key]=fn;}
   querySelectorAll(selector) {return descendants(this).filter(el=>selector==='input:checked'?el.tagName==='input'&&el.checked:el.tagName===selector);}
   remove() {this.parent.children=this.parent.children.filter(c=>c!==this);}
+  after(child) {const list=this.parent.children;list.splice(list.indexOf(this)+1,0,child);child.parent=this.parent;}
   insertBefore(child,before) { if(child.parent)child.parent.children=child.parent.children.filter(node=>node!==child);const index=this.children.indexOf(before);this.children.splice(index<0?this.children.length:index,0,child);child.parent=this;return child; }
 }
 const response = (data,ok=true)=>({ok,json:async()=>data});
@@ -282,6 +283,21 @@ test('native scoped Browser never auto-navigates from background completion, pre
   w.setFiles(['index.html','private-B.html']);
   assert.deepEqual(navigations,[]);assert.equal(w.files.has('index.html'),true,'file metadata still refreshes');
   w.navigate('http://localhost:3000/user-chosen');assert.deepEqual(navigations,['http://localhost:3000/user-chosen']);
+});
+
+test('the side-chat tab is temporary: never saved, leaves the browser like any other tab, and gives the previous tab back',()=>{
+  const f=fixture(),saved=[],nav=new Element('nav'),panes=new Element();let picks=0;
+  const create=f.document.createElement,byId=f.document.getElementById,made=[];f.document.createElement=tag=>{const el=create(tag);made.push(el);return el;};f.document.getElementById=id=>made.findLast(el=>el.id===id)||byId(id);
+  for(const tab of ['preview','files','member']){nav.append(f.el(`workbench-tab-${tab}`));panes.append(f.el(`workbench-pane-${tab}`));}
+  f.options.layout={tab:'preview',opened:true,setOpen(){},selectTab(tab){this.tab=tab;saved.push(tab);}};
+  const w=f.workbench();w.nativeBrowser={cancelPick(){picks++;},sync:async()=>{}};const content=new Element('section'),side=()=>nav.children[3];
+  w.select('side');assert.equal(w.tab,'preview','no side chat, no tab');assert.deepEqual(saved,['preview']);
+  w.setSidePane(content,true);const pane=panes.children[3];assert.equal(w.tab,'side');assert.equal(picks,1);assert.deepEqual(saved,['preview']);assert.equal(side().textContent,'Side chat');
+  assert.deepEqual([pane.attributes.role,pane.attributes['aria-labelledby'],side().attributes['aria-controls']],['tabpanel',side().id,pane.id]);assert.equal(pane.children[0],content);assert.deepEqual([pane.hidden,f.el('workbench-pane-preview').hidden,side().attributes['aria-selected']],[false,true,'true']);
+  side().listeners.click();w.setSidePane(content);assert.equal(nav.children.length,4,'one tab');
+  w.reset(f.options.project());assert.equal(w.tab,'preview');assert.equal(w.setSidePane(null),true,'a project switch is not the reader leaving the tab');assert.equal(nav.children.length,3);assert.equal(panes.children.length,3);
+  w.select('files');w.setSidePane(content,true);assert.equal(w.setSidePane(null),true);assert.equal(w.tab,'files');
+  w.setSidePane(content,true);w.select('member');assert.equal(w.setSidePane(null),false);assert.equal(w.tab,'member');assert.equal(w.setSidePane(null),false);assert.deepEqual(saved,['preview','files','member']);
 });
 
 test('member transcript keeps speech/tool order, collapses tool details and keeps a row open across live updates', () => {

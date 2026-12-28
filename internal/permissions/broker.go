@@ -35,6 +35,7 @@ func ValidCapability(s string) bool { return capabilities[s] }
 type Run struct {
 	// Different endpoints of one ACP Run may have different AutoApprove policies.
 	registration     *byte
+	sideChat         *sideChatAccess
 	BindingRevision  int64               `json:"-"`
 	RunID            string              `json:"run_id"`
 	TaskID           string              `json:"task_id"`
@@ -42,6 +43,7 @@ type Run struct {
 	ProjectID        string              `json:"project_id"`
 	EmployeeID       string              `json:"employee_id"`
 	Root             string              `json:"-"`
+	SSH              SSHWorkspace        `json:"-"`
 	Context          context.Context     `json:"-"`
 	MCPServers       []string            `json:"-"` // immutable Go-owned server allowlist, never model input
 	MCPAllowedTools  map[string][]string `json:"-"` // restricted servers only; also excludes their shared resource access
@@ -137,7 +139,11 @@ func randomID() string {
 	return hex.EncodeToString(b[:])
 }
 func (b *Broker) Register(ctx context.Context, run Run) (string, func()) {
-	if run.ReviewOnly {
+	if run.IsSideChat() {
+		run.AutoApprove, run.ReviewOnly = false, false
+		run.TaskID, run.TaskTitle = "", ""
+	}
+	if run.ReviewOnly || run.IsSideChat() {
 		run.ReadOnly = true
 		run.MCPServers = nil
 		run.MCPAllowedTools = nil
@@ -217,12 +223,12 @@ func (b *Broker) Lookup(token string) (Run, error) {
 }
 func (b *Broker) activeLocked(run Run) bool {
 	_, ok := b.activeRunLocked(run)
-	return ok
+	return ok && !run.IsSideChat()
 }
 
 func (b *Broker) activeRunLocked(run Run) (Run, bool) {
 	for _, r := range b.runs {
-		if (run.registration == nil || r.registration == run.registration) && r.RunID == run.RunID && r.ProjectID == run.ProjectID && r.Root == run.Root && (r.Context == nil || r.Context.Err() == nil) && b.bindingCurrentLocked(r) {
+		if r.sideChat == run.sideChat && (run.registration == nil || r.registration == run.registration) && r.RunID == run.RunID && r.ProjectID == run.ProjectID && r.Root == run.Root && (r.Context == nil || r.Context.Err() == nil) && b.bindingCurrentLocked(r) {
 			return r, true
 		}
 	}
@@ -249,45 +255,66 @@ func (b *Broker) BeginSSHFile(ctx context.Context, run Run, callID, authority, p
 	if authority == "" {
 		return errors.New("SSH authority required")
 	}
-	return b.beginFile(ctx, run, callID, fileKey{authority, path}, path)
+	return b.beginFile(ctx, run, callID, sshKey(authority, path), path)
 }
 
-func (b *Broker) beginFile(ctx context.Context, run Run, callID string, key fileKey, resource string) error {
-	b.mu.Lock()
-	if !b.activeLocked(run) {
-		b.mu.Unlock()
-		return ErrInactive
-	}
+func (b *Broker) claimLocked(key fileKey) *claim {
 	c := b.claims[key]
 	if c == nil && key.authority == "" {
 		for held, other := range b.claims {
 			if held.authority == "" && fileidentity.Equal(held.path, key.path) {
-				key, c = held, other
+				c = other
 				break
 			}
 		}
 	}
+	return c
+}
+
+func (b *Broker) reserveLocked(run Run, key fileKey, resource string) (*claim, error) {
+	if (key.authority != "") != IsRemoteRootKey(run.Root) {
+		return nil, ErrDenied
+	}
+	if key.authority != "" && !validRemoteAbsolute(key.path) {
+		return nil, ErrDenied
+	}
+	if key.authority != "" && run.SSH != (SSHWorkspace{}) {
+		if !run.validSSH() || key.authority != run.SSH.AuthorityID || run.SSH.relative(resource) == "" {
+			return nil, ErrDenied
+		}
+	}
+	c := b.claimLocked(key)
 	if c != nil && c.runID != run.RunID {
 		if b.liveRunLocked(c.runID) {
 			title := b.runTitleLocked(c.runID)
-			b.mu.Unlock()
-			return fmt.Errorf("%w: %s is owned by member %s (task %s%s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, c.employeeID, c.taskID, formatTaskTitleSuffix(title))
+			return nil, fmt.Errorf("%w: %s is owned by member %s (task %s%s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, c.employeeID, c.taskID, formatTaskTitleSuffix(title))
 		}
 		c = nil
 	}
-	if c == nil && key.authority == "" {
-		if owner, ok := b.scopeOwnerLocked(run, resource); ok {
-			b.mu.Unlock()
-			return fmt.Errorf("%w: %s is within the declared write scope of member %s (task %s%s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, owner.EmployeeID, owner.TaskID, formatTaskTitleSuffix(owner.TaskTitle))
-		}
+	if owner, ok := b.scopeOwnerLocked(run, resource); ok {
+		return nil, fmt.Errorf("%w: %s is within the declared write scope of member %s (task %s%s) running in parallel; do not edit it or work around this with shell. Continue with your own files and report the needed change", ErrClaimed, resource, owner.EmployeeID, owner.TaskID, formatTaskTitleSuffix(owner.TaskTitle))
 	}
 	if c == nil {
 		c = &claim{runID: run.RunID, taskID: run.TaskID, employeeID: run.EmployeeID, key: key, resource: resource, gate: make(chan struct{}, 1)}
 		b.claims[key] = c
 	}
 	c.pending++
+	return c, nil
+}
+
+func (b *Broker) beginFile(ctx context.Context, run Run, callID string, key fileKey, resource string) error {
+	b.mu.Lock()
+	live, ok := b.activeRunLocked(run)
+	if !ok || live.IsSideChat() {
+		b.mu.Unlock()
+		return ErrInactive
+	}
+	c, err := b.reserveLocked(live, key, resource)
 	b.mu.Unlock()
-	err := b.begin(ctx, run, callID, c)
+	if err != nil {
+		return err
+	}
+	err = b.begin(ctx, live, callID, c)
 	if err != nil {
 		b.mu.Lock()
 		b.finishClaim(c, false)
@@ -401,6 +428,10 @@ func pathMatchesOwnedScopes(root, resource string, owned []string) bool {
 	if rel == ".." || strings.HasPrefix(rel, "../") {
 		return false
 	}
+	return matchesScope(rel, owned)
+}
+
+func matchesScope(rel string, owned []string) bool {
 	lowRel := strings.ToLower(rel)
 	for _, scope := range owned {
 		lowScope := strings.ToLower(scope)
@@ -422,7 +453,7 @@ func (b *Broker) scopeOwnerLocked(run Run, resource string) (FileOwnership, bool
 		if run.ProjectID != "" && other.ProjectID != "" && other.ProjectID != run.ProjectID {
 			continue
 		}
-		if pathMatchesOwnedScopes(other.Root, resource, other.OwnedPaths) {
+		if matchesDeclaration(run, other, resource) {
 			return FileOwnership{
 				RunID:      other.RunID,
 				TaskID:     other.TaskID,
@@ -442,15 +473,7 @@ func (b *Broker) FileOwner(run Run, resource string) (FileOwnership, bool) {
 	key := fileKey{path: fileidentity.Local(resource)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	c := b.claims[key]
-	if c == nil {
-		for held, other := range b.claims {
-			if held.authority == "" && fileidentity.Equal(held.path, key.path) {
-				c = other
-				break
-			}
-		}
-	}
+	c := b.claimLocked(key)
 	if c != nil && c.runID != run.RunID && b.liveRunLocked(c.runID) {
 		return FileOwnership{
 			RunID:      c.runID,
@@ -619,7 +642,7 @@ func (b *Broker) askStatus(ctx context.Context, run Run, capability, resource, r
 		b.mu.Unlock()
 		return "", ErrInactive
 	}
-	if !registered.AllowsPermission(capability) {
+	if registered.IsSideChat() || !registered.AllowsPermission(capability) {
 		b.mu.Unlock()
 		return "", ErrDenied
 	}

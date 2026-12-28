@@ -146,10 +146,23 @@ func TestSSHReadLinesAndShellLogLoopback(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(f.remoteRoot, "build-log"), []byte(text), 0600); err != nil {
 		t.Fatal(err)
 	}
+	_, release := broker.Register(ctx, permissions.Run{RunID: "peer", TaskID: "PRIVATE", ProjectID: run.ProjectID, Root: run.Root, SSH: run.SSH, OwnedPaths: []string{"build-log"}})
+	defer release()
 	w := post("read", "lines", map[string]any{"path": "build-log", "offset": 2, "limit": 1})
 	var lines remotessh.LinePage
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &lines) != nil || lines.Content != "界😀\r" || lines.Offset != 2 || lines.TotalLines != 4404 || !lines.Truncated {
 		t.Fatalf("read page: %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"concurrent_edit_warning":"teammate_scope"`) || strings.Contains(w.Body.String(), "PRIVATE") {
+		t.Fatal("missing or unsafe SSH warning")
+	}
+	batch := callRuntimeEndpoint(t, srv, token, "/api/runtime/tool", map[string]any{"name": "read_batch", "call_id": "batch-read", "args": map[string]any{"files": []any{map[string]any{"path": "build-log", "ranges": [][]int{{2, 2}}}}}})
+	if batch.Code != 200 || !strings.Contains(batch.Body.String(), `"write_conflict":"teammate_scope"`) || strings.Contains(batch.Body.String(), "PRIVATE") {
+		t.Fatalf("SSH batch: %d %.300s", batch.Code, batch.Body.String())
+	}
+	release()
+	if row := post("read", "after", map[string]any{"path": "build-log", "limit": 1}); row.Code != 200 || strings.Contains(row.Body.String(), "concurrent_edit_warning") {
+		t.Fatal("expired SSH warning")
 	}
 	w = post("bash", "build", map[string]any{"command": "cat build-log"})
 	var result remotessh.ShellResult

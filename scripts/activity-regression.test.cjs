@@ -38,6 +38,18 @@ test('one Projection diagnostic per Run deduplicates replay and late calls do no
   p.clear();for(let i=1;i<=3;i++)p.ingest(event('model_observation',obs(i),{id:i}));assert.equal(entry(p).observations.size,3);
 });
 
+test('a valid deduplicated delivery keeps request diagnostics and reports bytes only for the settled first call',()=>{
+  const A=load(),p=new A.Projection();
+  p.ingest(event('model_observation',obs(1,{delivery_saved_bytes:15381}),{id:1}));
+  p.ingest(event('model_observation',obs(2),{id:2}));
+  const lines=A.diagnosticLines(entry(p),true).join('\n');
+  assert.match(lines,/15381 B/);assert.match(lines,/Latest request #2/);assert.equal(entry(p).observations.size,2);
+  for(const [i,value] of [0,33554433,'secret',1.5,12].entries()){
+    p.ingest(event('model_observation',obs(i===4?2:1,{delivery_saved_bytes:value}),{id:3+i,run_id:'invalid'+i}));
+    assert.equal(p.tasks.get('task').runs.get('invalid'+i)?.entries.length||0,0);
+  }
+});
+
 test('run speed metadata does not replace or leak into existing request diagnostics',()=>{
   const p=new (load().Projection)(), speed={output_tokens:20,duration_ms:250,measured_calls:1,partial:false};
   assert.equal(p.ingest(event('model_observation',obs(1,{tokens:{output:20},response_duration_ms:250,run_speed:speed}))),true);
@@ -88,4 +100,15 @@ test('completed write trace offers one current file action per literal path, not
   assert.equal(links(root),1,'expanded arguments must not repeat the file link');
   root._open=false;
   for(const extra of [{isError:true},{outcomeUnconfirmed:true},{toolName:'read'}]){render(extra);assert.equal(links(root),0);}
+});
+
+test('tool outcomes distinguish command exits and safe reasons without exposing arbitrary labels',()=>{
+  const A=load();
+  const view=(toolName,errorCode,extra={})=>A.describe(A.merge(null,event('tool_execution_end',{toolName,toolCallId:'c',isError:true,errorCode,...extra})),true);
+  assert.match(view('grep','search_options').outcome,/File searches/);
+  assert.match(view('web_search','rate_limited').outcome,/rate limited/);
+  assert.match(view('bash','command_exit',{exitCode:1}).outcome,/Non-zero command exit · exit 1/);
+  assert.match(view('memory_save','revision_pair_required').outcome,/ID and revision/);
+  assert.doesNotMatch(JSON.stringify(view('read','PRIVATE',{summary:'PRIVATE'})),/PRIVATE/);
+  assert.equal(view('grep','permission_denied',{isError:false}).outcome,'Completed');
 });

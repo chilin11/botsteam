@@ -93,7 +93,8 @@ public final class SmokeTestRunner extends Instrumentation {
     private static final java.util.concurrent.atomic.AtomicInteger offlineLogins = new java.util.concurrent.atomic.AtomicInteger();
     private static volatile String failHomePath = "";
     private static volatile CountDownLatch loginEntered, loginRelease, attachEntered, attachRelease;
-    private static volatile CountDownLatch inboxGate;
+    private static volatile CountDownLatch inboxGate, snapshotGate;
+    private static volatile FixtureConnection delayedSnapshot;
     private static volatile boolean scopedFixture, failQuestions;
     /** A newer computer: bounded task pages, plan-first drafts and sidebar status (boundedHistory scenario only). */
     private static volatile boolean pagedFixture;
@@ -390,9 +391,38 @@ public final class SmokeTestRunner extends Instrumentation {
         question = false; onMain(() -> invokeWith("refreshScope", new Class<?>[]{boolean.class}, true));
         await(() -> findText("Which implementation should we use?") == null);
         check(findText("Allow once") != null, "Empty questions erased permissions");
+        if (scoped) checkReassignedContinuation();
         openDrawer(); botsTab(); await(() -> findInDrawer("Frontend") != null);
         check(!a.tasks.containsKey("task_b"), "Drawer's full task list replaced scoped transcript");
     }
+    private void checkReassignedContinuation() throws Exception {
+        String id = "task_current1", route = "/api/tasks/" + id + "/retry";
+        synchronized (LOCK) {
+            for (JSONObject t : tasks) if (id.equals(t.optString("id"))) {
+                t.put("status", "failed").put("created_at", "2026-11-01T23:59:30Z").put("control", obj("revision", 4));
+            }
+            JSONArray items = new JSONArray().put(obj("path", "src/app.go", "status", "ok", "lines", "4-16, 32"))
+                    .put(obj("path", "src/actions.go", "status", "error"));
+            event(id, "run_current", "run_starting", "bot_leader");
+            event(id, "run_current", "tool_execution_end", obj("type", "tool_execution_end", "toolName", "read_batch", "toolCallId", "batch1", "batchItems", 2, "batchComplete", 1, "toolItems", items).toString());
+            event(id, "run_current", "task_failed", obj("status", "failed", "summary", "Interrupted by a provider error").toString());
+        }
+        onMain(() -> invokeWith("refreshScope", new Class<?>[]{boolean.class}, true));
+        await(() -> findText("Continue") != null && field("chat", ChatState.class).runs.containsKey(id + ":run_current"));
+        onMain(() -> invokeWith("activityDetails", new Class<?>[]{String.class}, id + ":run_current"));
+        await(() -> inDialog("detailSheet", "Batch read") != null);
+        onMain(() -> tap(inDialog("detailSheet", "Batch read")));
+        await(() -> inDialog("detailSheet", "src/app.go · L4-16, 32") != null && inDialog("detailSheet", "Failed") != null);
+        capture("batch-read"); invoke("closeDetail");
+        onMain(() -> { invokeWith("chooseExplicitTarget", new Class<?>[]{String.class}, "bot_frontend"); invokeNow("followConversationTarget"); });
+        clickText("Continue");
+        await(() -> count(route, "POST") == 1 && !field("continueBusy", Boolean.class));
+        JSONObject request = lastPost(route).getJSONObject("body");
+        check(request.optInt("revision") == 4 && "bot_frontend".equals(request.optString("assigned_employee_id")), "Wrong continuation target");
+        await(() -> !field("team", Boolean.class) && "bot_frontend".equals(field("botId", String.class)) && allText().contains("Continued and finished."));
+        capture("switched-bot");
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         String shots = arguments == null ? null : arguments.getString("shots");
@@ -423,6 +453,28 @@ public final class SmokeTestRunner extends Instrumentation {
             AppNotifications.prefs(getTargetContext()).edit().putBoolean(AppNotifications.ASKED, true).commit();
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             await(() -> field("connectButton", TextView.class).isEnabled()); capture("00-connect");
+            if (arguments != null && ("true".equals(arguments.getString("reconnectReads")) || "true".equals(arguments.getString("offlineStart")))) {
+                boolean offline = "true".equals(arguments.getString("offlineStart"));
+                reconnectReads(offline); onMain(activity::finish); activity = null;
+                result.putString("stream", offline ? "\nOK: first default network after offline launch resumed the original chat.\n" : "\nOK: blocked reads, duplicate network callbacks, foreground recovery, memory pressure and draft retention passed.\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("workQuality"))) {
+                workQuality("zh".equals(language)); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: code wrap, dispatch focus, execution filters and parallel updates passed.\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("readingPosition"))) {
+                onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+                readingPosition(); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: long history restored on the first frame.\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
+            if (arguments != null && "true".equals(arguments.getString("chatStream"))) {
+                chatStream("zh".equals(language)); onMain(activity::finish); activity = null;
+                result.putString("stream", "\nOK: streaming, reading anchor, jump to latest and queued work passed.\n");
+                finish(Activity.RESULT_OK, result); return;
+            }
             if (arguments != null && "true".equals(arguments.getString("steerFollowup"))) {
                 steerFollowup("zh".equals(language)); onMain(activity::finish); activity = null;
                 result.putString("stream", "\nOK: Steer follow-up and foreground replay passed.\n");
@@ -655,6 +707,68 @@ public final class SmokeTestRunner extends Instrumentation {
         getTargetContext().getContentResolver().delete(target, null, null);
         onMain(activity::finish); activity = null;
     }
+    private void workQuality(boolean zh) throws Exception {
+        String root = "task_quality", run = "run_current", failed = "task_check", parallel = "task_docs";
+        String checkTitle = zh ? "验证离线安装" : "Check offline installation";
+        String code = "\nval result = verifyRelease(project, listOf(\"arm64-v8a\", \"x86_64\"), requireOfflineInstall = true)\ncheck(result.ok)";
+        synchronized (LOCK) {
+            tasks.clear(); events.clear();
+            tasks.add(task(root, "proj_native", "conv_a", "project", "running", zh ? "检查安装包和使用文档" : "Verify package and documentation").put("created_at", java.time.Instant.now().minusSeconds(90).toString()));
+            tasks.add(task(parallel, "proj_native", "conv_a", "project", "running", zh ? "检查使用文档" : "Review documentation").put("parent_id", root).put("assigned_employee_id", "bot_frontend"));
+            tasks.add(task(failed, "proj_native", "conv_a", "project", "failed", checkTitle).put("parent_id", root).put("assigned_employee_id", "bot_gpt"));
+            event(root, "", "team_plan", obj("tasks", new JSONArray().put(obj("key", "docs", "task_id", parallel)).put(obj("key", "check", "task_id", failed))).toString());
+            event(root, run, "text_delta", (zh ? "正在核对离线安装条件。" : "Checking the offline installation requirements.") + "\n\n```kotlin\n" + code + "\n```");
+            event(parallel, run, "run_starting", "bot_frontend");
+            event(failed, run, "tool_execution_end", obj("toolName", "read", "toolCallId", "read", "args", obj("path", "manifest.xml")).toString());
+            event(failed, run, "tool_execution_end", obj("toolName", "bash", "toolCallId", "test", "args", obj("command", "./gradlew --offline test"), "exitCode", 1, "isError", true, "summary", "Offline dependency unavailable").toString());
+            event(failed, run, "tool_execution_end", obj("toolName", "read_batch", "toolCallId", "batch", "batchItems", 3, "batchComplete", 2, "resultIncomplete", true).toString());
+            event(failed, run, "task_failed", obj("status", "failed").toString());
+        }
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        projectsTab(); clickInDrawer("Native workspace");
+        await(() -> findText(code) != null && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        waitForIdleSync();
+        TextView text = findText(code); android.widget.HorizontalScrollView scroll = (android.widget.HorizontalScrollView) text.getParent();
+        String wrap = zh ? "换行" : "Wrap", unwrap = zh ? "不换行" : "Unwrap";
+        onMain(() -> { check(scroll.canScrollHorizontally(1), "Wide code did not start scrollable"); tap(findText(wrap)); });
+        await(() -> findText(unwrap) != null && !scroll.canScrollHorizontally(1) && text.getLineCount() > 3);
+        capture("quality-code");
+        onMain(() -> {
+            check(code.contentEquals(text.getText()), "Soft wrap modified code");
+            tap(findText(unwrap));
+        });
+        await(() -> scroll.canScrollHorizontally(1)); invoke("backgroundTasks");
+        String locate = zh ? "定位问题" : "Find issue";
+        await(() -> inDialog("tasksSheet", locate) != null); waitForIdleSync();
+        onMain(() -> tap(inDialog("tasksSheet", locate))); waitForIdleSync();
+        View node = inDialog("tasksSheet", checkTitle);
+        onMain(() -> check(node != null && node.getGlobalVisibleRect(new Rect()), "Issue not revealed in graph"));
+        capture("quality-dispatch"); onMain(() -> tap(node));
+        String filter = zh ? "只看异常 · 2" : "Issues only · 2";
+        await(() -> inDialog("detailSheet", filter) != null);
+        View kept = inDialog("detailSheet", "manifest.xml");
+        onMain(() -> { tap(inDialog("detailSheet", filter)); check(!kept.isShown(), "Successful call not filtered"); tap(inDialog("detailSheet", "./gradlew --offline test")); });
+        View output = inDialog("detailSheet", "Offline dependency unavailable");
+        event(parallel, run, "text_delta", "Documentation updated.");
+        event(parallel, run, "todo_update", obj("todos", new JSONArray().put(obj("content", "Verify links", "status", "in_progress"))).toString());
+        await(() -> inDialog("tasksSheet", zh ? "0/1 步" : "0/1 steps") != null);
+        onMain(() -> {
+            check(node == inDialog("tasksSheet", checkTitle), "Parallel activity replaced dispatch card");
+            check(output != null && output.isShown() && output == inDialog("detailSheet", "Offline dependency unavailable"), "Parallel updates replaced the open tool");
+        });
+        capture("quality-detail");
+        onMain(() -> { tap(inDialog("detailSheet", zh ? "显示全部记录" : "Show all records")); check(kept.isShown(), "Filter lost the original timeline"); });
+        invoke("closeDetail"); invoke("closeTasks");
+        await(() -> activity.hasWindowFocus());
+        onMain(() -> tap(findText(wrap)));
+        await(() -> !scroll.canScrollHorizontally(1) && text.getLineCount() > 3);
+        onMain(() -> {
+            tap(findText(activity.getString(R.string.copy_code)));
+            ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+            check(code.contentEquals(clipboard.getPrimaryClip().getItemAt(0).getText()), "Copy lost whitespace");
+        });
+    }
+
     private void thoughtTimeline() throws Exception {
         onMain(() -> MobileProjectionChecks.run(activity));
         String id = "task_timeline", run = "run_current", opening = "I’ll check the document.", reply = "The document is ready.";
@@ -843,10 +957,24 @@ public final class SmokeTestRunner extends Instrumentation {
         onMain(() -> {
             stats[0] = list.getCount(); stats[1] = list.getChildCount();
             check(stats[1] > 0 && stats[1] < 35, "Offscreen projects inflated: " + stats[1]);
-            findEdit(field("drawer", View.class)).setText("Perf project 319");
+            EditText input = findEdit(field("drawer", View.class)); input.requestFocus(); input.setText("Perf project 319");
+            activity.getSystemService(InputMethodManager.class).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
         });
         await(() -> findInDrawer("Perf project 319") != null && list.getCount() == 2);
-        onMain(() -> findEdit(field("drawer", View.class)).setText("")); await(() -> findInDrawer("Native workspace") != null);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            await(() -> list.getRootWindowInsets().isVisible(WindowInsets.Type.ime()));
+            waitForIdleSync(); capture("drawer-keyboard");
+            onMain(() -> {
+                View match = findInDrawer("Perf project 319"); Rect visible = new Rect();
+                check(match != null && match.getGlobalVisibleRect(visible) && visible.height() == match.getHeight(), "Keyboard covered the search result");
+            });
+        }
+        onMain(() -> {
+            View drawer = field("drawer", View.class);
+            check(find(drawer, "Clear search", true).performClick() && findEdit(drawer).length() == 0, "Clear did not restore the list");
+            invokeNow("hideKeyboard");
+        });
+        await(() -> findInDrawer("Native workspace") != null && list.getCount() == stats[0]);
         AtomicReference<View> first = new AtomicReference<>();
         onMain(() -> { first.set(findInDrawer("Native workspace")); invokeNow("closeDrawerNow"); invokeWith("openDrawer", new Class<?>[]{boolean.class}, false); });
         await(() -> !field("drawerMoving", Boolean.class) && !field("listSyncing", Boolean.class));
@@ -1059,7 +1187,7 @@ public final class SmokeTestRunner extends Instrumentation {
         invoke("closePanel");
     }
     private void localization(boolean zh) throws Exception {
-        String coordinator = zh ? "协调员" : "Coordinator";
+        String coordinator = zh ? "协调" : "Coordinator";
         onMain(() -> {
             field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN);
             field("connectButton", TextView.class).performClick();
@@ -1076,8 +1204,28 @@ public final class SmokeTestRunner extends Instrumentation {
         onMain(() -> invokeWith("openAvailability", new Class<?>[]{String.class}, zh ? "成员启用状态" : "Member availability"));
         await(() -> inDialog("availabilitySheet", zh ? "安排团队交接。" : "Coordinates team handoffs.") != null);
         onMain(() -> field("availabilitySheet", Dialog.class).dismiss());
-        onMain(() -> invokeWith("openSearch", new Class<?>[]{String.class}, "native"));
+        invoke("closePanel"); openDrawer();
+        int searches = count("/api/history/search", "GET");
+        onMain(() -> {
+            EditText input = findEdit(field("drawer", View.class)); input.setText("native");
+            input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+            findEdit(field("panelLayer", View.class)).onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        });
         await(() -> allText().contains(coordinator + " · " + (zh ? "最终回复" : "Final reply")));
+        check(count("/api/history/search", "GET") == searches + 1, "Repeated submit restarted the search");
+        capture("sidebar-history");
+        onMain(() -> {
+            TextView snippet = findText("…Your native project is ready…");
+            check(snippet.getText() instanceof android.text.Spanned && ((android.text.Spanned) snippet.getText())
+                    .getSpans(0, snippet.length(), android.text.style.BackgroundColorSpan.class).length == 1, "Search match was not highlighted");
+            EditText query = findEdit(field("panelLayer", View.class)); query.setText("older");
+            query.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        });
+        String older = zh ? "继续搜索较早记录" : "Search older history";
+        await(() -> findText(older) != null && findText(older).getGlobalVisibleRect(new Rect()));
+        clickText(older);
+        await(() -> findText("…older reply…") != null);
+        check(count("/api/history/search", "GET") == searches + 3, "Sparse page was skipped or searched twice");
     }
     private View inDialog(String name, String text) { Dialog dialog = field(name, Dialog.class); return dialog == null || dialog.getWindow() == null ? null : find(dialog.getWindow().getDecorView(), text, false); }
     private Uri mediaFile(String name, byte[] data) throws Exception {
@@ -1187,6 +1335,59 @@ public final class SmokeTestRunner extends Instrumentation {
         if (view instanceof EditText) return (EditText) view;
         if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) { EditText found = findEdit(((ViewGroup) view).getChildAt(i)); if (found != null) return found; }
         return null;
+    }
+    private void reconnectReads(boolean offline) throws Exception {
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        projectsTab(); clickInDrawer("Native workspace");
+        await(() -> allText().contains("A native response") && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE && !field("refreshing", Boolean.class));
+        ChatState selected = field("chat", ChatState.class);
+        long cursor = selected.cursor;
+        int posts = count("/api/tasks", "POST");
+        onMain(() -> field("composer", EditText.class).setText("Keep this draft"));
+        android.net.ConnectivityManager service = activity.getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network active = service.getActiveNetwork();
+        if (offline) {
+            check(active == null, "Launch this scenario without a default network");
+            int streams = count("/api/events", "GET"), reads = count("/api/tasks", "GET");
+            android.util.Log.i("BotsTeamSmoke", "Restore emulator network now");
+            await(() -> service.getActiveNetwork() != null && count("/api/events", "GET") > streams && count("/api/tasks", "GET") > reads
+                    && selected.taskSyncGeneration == field("taskSyncGeneration", Integer.class) && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+            check(selected == field("chat", ChatState.class) && param(last("/api/events").optString("query"), "after_id").equals(String.valueOf(cursor)), "Offline launch lost its chat or cursor");
+            check(count("/api/tasks", "POST") == posts, "Network arrival resubmitted work");
+            return;
+        }
+        check(active != null, "This scenario requires a default network");
+        Field callback = ForegroundNetwork.class.getDeclaredField("callback"); callback.setAccessible(true);
+        android.net.ConnectivityManager.NetworkCallback watch = (android.net.ConnectivityManager.NetworkCallback) callback.get(field("network", ForegroundNetwork.class));
+        for (boolean background : new boolean[]{false, true}) {
+            int streams = count("/api/events", "GET"), reads = count("/api/tasks", "GET");
+            CountDownLatch gate = new CountDownLatch(1); delayedSnapshot = null; snapshotGate = gate;
+            try {
+                onMain(() -> invokeWith("readTaskSnapshot", new Class<?>[]{boolean.class}, true));
+                await(() -> delayedSnapshot != null);
+                onMain(() -> {
+                    if (background) {
+                        callActivityOnPause(activity);
+                        ChatCache cache = field("chatViews", ChatCache.class);
+                        cache.open("other", "inactive"); activity.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
+                        check(cache.size() == 1 && selected == cache.open(selected.project, selected.conversation, selected.employee), "Lost active chat under memory pressure");
+                        callActivityOnResume(activity);
+                        watch.onLost(active); watch.onAvailable(active);
+                    } else {
+                        watch.onAvailable(active); watch.onLost(active); watch.onAvailable(active); watch.onAvailable(active);
+                    }
+                });
+                await(() -> count("/api/tasks", "GET") >= reads + 2 && selected.taskSyncGeneration == field("taskSyncGeneration", Integer.class)
+                        && !field("refreshing", Boolean.class) && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+                check(delayedSnapshot.disconnected, "Replaced snapshot still connected");
+                check(count("/api/events", "GET") == streams + 1, "Missing or duplicate reconnect");
+                check(param(last("/api/events").optString("query"), "after_id").equals(String.valueOf(cursor)), "Cursor was reset");
+            } finally { snapshotGate = null; gate.countDown(); }
+            await(() -> delayedSnapshot.returnedLate); waitForIdleSync();
+            onMain(() -> check(!selected.tasksFailed && !selected.tasks.isEmpty() && selected == field("chat", ChatState.class)
+                    && "Keep this draft".contentEquals(field("composer", EditText.class).getText()), "Late response damaged the recovered chat"));
+        }
+        check(count("/api/tasks", "POST") == posts, "Recovery resubmitted work"); capture("recovered-draft");
     }
     private void connectionLifecycle() throws Exception {
         await(() -> field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE); drainWork();
@@ -1539,6 +1740,68 @@ public final class SmokeTestRunner extends Instrumentation {
         Thread.sleep(400); check(count("/api/projects/open-remote", "POST") == 1, "open-remote was sent again");
         sshConnected = wasConnected;
     }
+    private void chatStream(boolean zh) throws Exception {
+        String id = "task_stream", run = "run_current";
+        JSONObject root = task(id, "proj_native", "conv_a", "project", "running", zh ? "检查手机上的聊天体验" : "Check the chat on a phone");
+        JSONObject member = task("task_layout", "proj_native", "conv_a", "project", "running", "Layout").put("parent_id", id).put("assigned_employee_id", "bot_frontend").put("mode", "direct");
+        JSONObject later = task("task_next", "proj_native", "conv_a", "project", "pending", zh ? "再检查夜间模式" : "Check dark mode next").put("phase", "conversation_queue").put("created_at", "2026-11-01T11:15:00Z");
+        StringBuilder body = new StringBuilder();
+        for (int i = 1; i <= 18; i++) body.append(zh ? "第 " + i + " 段：检查不同屏幕尺寸下的阅读位置。\n\n" : "Paragraph " + i + ": checking the reading position at different screen sizes.\n\n");
+        synchronized (LOCK) {
+            tasks.clear(); events.clear(); tasks.add(root); tasks.add(member); tasks.add(later);
+            event(id, run, "run_starting", "bot_leader"); event(id, run, "text_delta", body.toString());
+        }
+        onMain(() -> { field("urlInput", EditText.class).setText(ORIGIN); field("tokenInput", EditText.class).setText(TOKEN); field("connectButton", View.class).performClick(); });
+        projectsTab(); clickInDrawer("Native workspace");
+        await(() -> allText().contains(zh ? "第 18 段" : "Paragraph 18") && field("connectionPolicy", ConnectionPolicy.class).state() == ConnectionPolicy.State.LIVE);
+        waitForIdleSync();
+        TranscriptScroll scroll = field("messageScroll", TranscriptScroll.class);
+        TextView target = field("targetButton", TextView.class);
+        int[] read = new int[1]; Object[] avatar = new Object[1];
+        String count = zh ? "3 项任务 · 1 项排队" : "3 tasks · 1 queued";
+        onMain(() -> {
+            check(findText(count) != null, "Queued and active work not distinguished");
+            check(scroll.following() && !scroll.canScrollVertically(1) && scroll.getScrollY() > 600, "Long chat did not start at the bottom");
+            EditText draft = field("composer", EditText.class); draft.setText(zh ? "保留这条草稿" : "Keep this draft");
+            avatar[0] = target.getCompoundDrawablesRelative()[0];
+            scroll.scrollBy(0, -Math.round(84 * scroll.getResources().getDisplayMetrics().density)); read[0] = scroll.getScrollY();
+            check(!scroll.following() && scroll.jump.isShown() && scroll.jump.length() == 0, "A short upward scroll did not pause following");
+        });
+        String tail = zh ? "小屏测试已经通过。" : "The small-screen check passed.";
+        event(id, run, "text_delta", tail);
+        await(() -> allText().contains(tail) && scroll.jump.length() > 0); waitForIdleSync();
+        onMain(() -> {
+            check(scroll.getScrollY() == read[0], "Streaming pulled reader to the end");
+            check(scroll.jump.getTop() >= scroll.getBottom(), "Reply indicator covered the transcript");
+            check(avatar[0] != null && target.getCompoundDrawablesRelative()[0] == avatar[0], "Streaming rebuilt the target avatar");
+            check(field("stopButton", View.class).getGlobalVisibleRect(new Rect()), "Stop not visible");
+        });
+        capture("stream-reading");
+        onMain(() -> { scroll.jump.performClick(); check(!scroll.canScrollVertically(1) && !scroll.jump.isShown(), "Jump did not reach the exact end"); });
+        String lastLine = zh ? "继续验证下一种布局。" : "Checking the next layout.";
+        event(id, run, "text_delta", "\n\n" + lastLine);
+        await(() -> allText().contains(lastLine)); waitForIdleSync();
+        onMain(() -> {
+            check(scroll.following() && !scroll.canScrollVertically(1), "Jump did not resume following");
+            check(field("composer", EditText.class).getText().toString().equals(zh ? "保留这条草稿" : "Keep this draft"), "Draft lost while following");
+            field("workStrip", ChatWorkStrip.class).queue.performClick();
+        });
+        await(() -> field("workStrip", ChatWorkStrip.class).queue.isSelected()); capture("stream-queue");
+        onMain(() -> { field("workStrip", ChatWorkStrip.class).queue.performClick(); tap(findText(count)); });
+        await(() -> field("tasksSheet", Dialog.class) != null && field("tasksSheet", Dialog.class).isShowing());
+        check(count("/api/tasks", "POST") == 0 && count("/api/team/stop", "POST") == 0, "Inspecting work caused a write");
+        invoke("closeTasks");
+        waitForIdleSync();
+        onMain(() -> { scroll.scrollTo(0, scroll.getScrollY() / 2); read[0] = scroll.getScrollY(); });
+        synchronized (LOCK) {
+            root.put("status", "completed");
+            event(id, run, "task_completed", obj("status", "completed", "reply", body.toString() + tail + "\n\n" + lastLine).toString());
+        }
+        await(() -> findText(zh ? "收起" : "Collapse") != null && findText(zh ? "收起" : "Collapse").isShown());
+        waitForIdleSync();
+        onMain(() -> check(scroll.getScrollY() == read[0], "Settling a visible reply folded it under the reader"));
+    }
+
     private void steerFollowup(boolean zh) throws Exception {
         JSONObject root = task("task_guide", "proj_native", "conv_a", "project", "running", zh ? "更新登录页面" : "Update the login screen");
         JSONObject child = task("task_ui", "proj_native", "conv_a", "project", "running", "Login").put("parent_id", "task_guide")
@@ -2091,7 +2354,7 @@ public final class SmokeTestRunner extends Instrumentation {
         private byte[] response;
         private int status = 200;
         private Feed feed;
-        private volatile boolean disconnected;
+        private volatile boolean disconnected, returnedLate;
         FixtureConnection(URL url) { super(url); }
         private void route() throws IOException {
             synchronized (LOCK) {
@@ -2146,6 +2409,7 @@ public final class SmokeTestRunner extends Instrumentation {
                         JSONObject created = task(next, owner.optString("project_id"), owner.optString("conversation_id"), owner.optString("channel"), "completed",
                                 owner.optString("description") + "\n\nExplicit user continuation of " + id + ". Inspect current files.\nPrior WIP (unverified):\nhalf\nUser changes:\n" + body.optString("instructions"));
                         put(created, "created_at", "2026-11-02T00:00:0" + continueSequence + "Z"); put(created, "assigned_employee_id", body.optString("assigned_employee_id")); put(control, "replacement_task_id", next);
+                        if (!owner.optString("assigned_employee_id").equals(body.optString("assigned_employee_id")) || owner.optString("mode").equals("direct")) put(created, "mode", "direct");
                         tasks.add(created); event(next, "run_continue", "run_starting", body.optString("assigned_employee_id"));
                         event(next, "run_continue", "task_completed", obj("status", "completed", "reply", "Continued and finished.").toString());
                         status = 201; response = created.toString().getBytes(StandardCharsets.UTF_8); return;
@@ -2356,6 +2620,13 @@ public final class SmokeTestRunner extends Instrumentation {
                     case "/api/history/projects/direct_fixture": value = obj("id", "direct_fixture", "name", "Frontend", "root_path", "", "mode", "direct", "default_employee_id", "bot_frontend"); break;
                     case "/api/history/projects/proj_native": value = obj("id", "proj_native", "name", "Native project", "root_path", "/fixture/project", "mode", "leader", "leader_employee_id", "bot_leader", "default_employee_id", "bot_frontend"); break;
                     case "/api/history/search":
+                        if (param(url.getQuery(), "q").equals("older")) {
+                            String before = param(url.getQuery(), "before");
+                            check(before.equals("0") || before.equals("40"), "Unexpected sparse cursor");
+                            value = before.equals("0") ? obj("hits", new JSONArray(), "next_before", 40)
+                                    : obj("hits", new JSONArray().put(obj("task_id", "task_old", "project_id", "proj_native", "conversation_id", "conv_a", "conversation_title", "Native workspace", "source", "reply", "snippet", "…older reply…")), "next_before", 0);
+                            break;
+                        }
                         check(!param(url.getQuery(), "q").isEmpty() && param(url.getQuery(), "before").equals("0"), "Search query/cursor");
                         value = obj("hits", new JSONArray().put(obj("task_id", "task_old", "project_id", "proj_native", "project_name", "Native project", "conversation_id", "conv_a", "conversation_title", "Native workspace",
                                 "channel", "project", "employee_id", "bot_leader", "employee_name", "Leader", "title", "Review the project", "source", "reply", "snippet", "…Your native project is ready…", "archived", false, "loop_id", "")), "next_before", 0, "scanned", 3); break;
@@ -2401,6 +2672,16 @@ public final class SmokeTestRunner extends Instrumentation {
         @Override public int getResponseCode() throws IOException {
             if (loginOffline && url.getPath().equals("/api/remote-access/login")) { offlineLogins.incrementAndGet(); throw new java.net.ConnectException("Fixture computer offline"); }
             route();
+            CountDownLatch delayed = snapshotGate;
+            if (delayed != null && url.getPath().equals("/api/tasks") && getRequestMethod().equals("GET")) {
+                snapshotGate = null; delayedSnapshot = this;
+                // A transport can finish late even after the client cancelled the request.
+                long until = android.os.SystemClock.elapsedRealtime() + 15000;
+                while (delayed.getCount() > 0 && android.os.SystemClock.elapsedRealtime() < until) {
+                    try { delayed.await(100, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+                }
+                returnedLate = true; throw new IOException("Delayed snapshot");
+            }
             CountDownLatch gate = inboxGate;
             if (gate != null && url.getPath().equals("/api/questions")) { try { if (!gate.await(12, TimeUnit.SECONDS)) throw new IOException("Slow inbox timed out"); } catch (InterruptedException stopped) { throw new IOException(stopped); } }
             CountDownLatch entered = url.getPath().equals("/api/remote-access/login") ? loginEntered : url.getPath().equals("/api/direct/attach") ? attachEntered : null;

@@ -13,9 +13,11 @@ import (
 
 // Store encapsulates SQLite database operations for botsteam.
 type Store struct {
-	db   *sql.DB
-	mu   sync.RWMutex
-	wake eventWake
+	db          *sql.DB
+	mu          sync.RWMutex
+	wake        eventWake
+	storage     storageMaintenance
+	historyBoot string
 }
 
 // Open initializes SQLite, runs migrations, and seeds default records if empty.
@@ -61,16 +63,37 @@ func Open(dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sync conversations and search index: %w", err)
 	}
+	if err := s.initMobileHistory(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize mobile history: %w", err)
+	}
+	if err := s.initStorage(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize storage settings: %w", err)
+	}
 	return s, nil
 }
 
 // Close closes the underlying SQLite database.
 func (s *Store) Close() error {
+	s.stopStorage()
 	return s.db.Close()
 }
 
 func (s *Store) migrate() error {
+	var empty bool
+	if err := s.db.QueryRow(`SELECT page_count<=1 AND NOT EXISTS(SELECT 1 FROM sqlite_master) FROM pragma_page_count`).Scan(&empty); err != nil {
+		return err
+	}
+	// The driver has already initialized the WAL header. Rebuild only an
+	// empty database; existing databases require explicit offline maintenance.
+	if empty {
+		if _, err := s.db.Exec(`PRAGMA auto_vacuum=INCREMENTAL; VACUUM`); err != nil {
+			return err
+		}
+	}
 	schema := `
+	CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS employees (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,

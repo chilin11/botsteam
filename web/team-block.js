@@ -76,18 +76,46 @@
     if (english) return h ? `${h}h ${m}m` : m ? `${m}m ${sec}s` : `${sec}s`;
     return h ? `${h} 小时 ${m} 分` : m ? `${m} 分 ${sec} 秒` : `${sec} 秒`;
   }
+  function parallelAction(tools, english) {
+    if (tools.size < 2) return "";
+    const counts = new Map();
+    let total = 0;
+    for (const [id, name] of tools) {
+      if (typeof id !== "string" || !id || id.includes("/")) continue;
+      total++;
+      const kind = ["bash","powershell"].includes(name) ? "command" : ["write","edit","apply_patch"].includes(name) ? "change"
+        : ["read","read_batch","code_context"].includes(name) ? "read" : ["grep","find","ls","code_query"].includes(name) ? "search" : "other";
+      counts.set(kind,(counts.get(kind)||0)+1);
+    }
+    if (total < 2) return "";
+    const parts = [];
+    let rest = total;
+    for (const [kind, zh, en] of [["change","改动","Edit"],["command","命令","Command"],["read","读取","Read"],["search","查找","Search"],["other","工具","Tool"]]) {
+      const n = counts.get(kind);
+      if (!n) continue;
+      parts.push(pick(english,zh,en) + (n > 1 ? ` ×${n}` : ""));
+      rest -= n;
+      if (parts.length === 2) break;
+    }
+    return parts.join(" · ") + (rest ? ` +${rest}` : "");
+  }
   function actionText(run, english, options = {}) {
     if (run?.retry) return window.BotsTeamMessageProjection.retryText(run.retry, english);
+    if (run?.phase === "waiting_quota_reset") return window.BotsTeamQuotaReset.base(run.resetWait?.code, english);
     if (run?.phase === "starting") return pick(english, "启动中", "Starting");
     const describe = window.BotsTeamActivity?.describe, last = run?.lastActivity, open = run?.tools?.size > 0;
-    let text = "";
-    if (open) {
+    let text = open ? parallelAction(run.tools,english) : "";
+    if (open && !text) {
       const current = last && !last.ended ? last : {tool: [...run.tools.values()].at(-1), args: {}};
       const args = current.args || {}, title = (describe && describe({name: current.tool, args: {}}, english).title) || current.tool || pick(english, "调用工具", "Tool");
       const redact = window.BotsTeamActivity?.redact || (value => String(value)), object = args.path ? redact(options.path ? options.path(args.path) : args.path)
         : args.command ? redact(String(args.command).split("\n")[0].trim()).slice(0, 40) : "";
       text = object ? `${title} · ${object}` : title;
-    } else text = run?.lastStream === "text" ? pick(english, "撰写中", "Writing") : pick(english, "思考中", "Thinking");
+    } else if (!open) {
+      if (run?.messageOpen && !run.lastStream) text = pick(english,"等待模型输出","Waiting for model output");
+      else if (run?.lastStream === "tool" || run?.messageOpen === false || run?.phase === "responding" && !run.lastStream) text = pick(english,"等待响应","Waiting for response");
+      else text = run?.lastStream === "text" ? pick(english, "撰写中", "Writing") : pick(english, "思考中", "Thinking");
+    }
     const todos = options.todos;
     if (Array.isArray(todos) && todos.length) {
       const counted = todos.filter(item => item.status !== "cancelled"), done = counted.filter(item => item.status === "completed").length;
@@ -133,8 +161,11 @@
   }
   // Aggregate only counts and per-Bot stop ownership, never the reply bodies.
   function model(plans, tasksByID, nameOf, english = false, extraTasks = []) {
+    return groupMembers(taskNodes(plans, tasksByID, nameOf, english, extraTasks), tasksByID, nameOf);
+  }
+  function groupMembers(nodes, tasksByID, nameOf) {
     const rows = new Map();
-    for (const node of taskNodes(plans, tasksByID, nameOf, english, extraTasks)) {
+    for (const node of nodes) {
       const task = tasksByID.get(node.work.task_id), employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "";
       if (!rows.has(employeeID)) rows.set(employeeID, []);
       rows.get(employeeID).push({work: node.work, task, node});
@@ -178,13 +209,25 @@
     const total = rows.length, settled = rows.filter(row => !row.live && row.known !== false).length;
     const failed = rows.filter(row => row.state === "failed").length, waiting = rows.filter(row => row.state === "approval").length;
     const allSettled = total > 0 && settled === total, allOk = allSettled && rows.every(row => SETTLED_OK.includes(row.state));
-    const issues = [failed ? pick(english, `${failed} 项失败`, `${failed} failed`) : "", waiting ? pick(english, `${waiting} 项等你`, `${waiting} waiting for you`) : ""].filter(Boolean);
+    const other = rows.filter(row => ["changes", "blocked", "stopped"].includes(row.state)).length;
+    const issues = [failed ? pick(english, `${failed} 项失败`, `${failed} failed`) : "", waiting ? pick(english, `${waiting} 项等你`, `${waiting} waiting for you`) : "", other ? pick(english, `${other} 项需复核`, `${other} to review`) : ""].filter(Boolean);
     let progress = `${settled} / ${total} ${pick(english, "完成", "done")}`;
     if (issues.length) progress = issues.join(" · ");
     else if (allSettled) { const took = duration(times.end - times.start, english); progress += took ? ` · ${took}` : ""; }
     return {total, settled, failed, waiting, allSettled, allOk, progress, tone: issues.length ? "rose" : ""};
   }
 
+  function liveWork(node, task, run, todos, english) {
+    const title = task.title || node.work.title || "";
+    const working = node.state === "running" && !run?.terminal && !run?.retry && !["starting","compacting","saving_attachments"].includes(task.phase);
+    if (!working) return {title, detail:""};
+    const list = Array.isArray(todos) ? todos : [];
+    const current = list.find(item => item.status === "in_progress")?.content?.trim();
+    const pending = list.filter(item => item.status === "pending" && item.content?.trim());
+    const left = pending.length;
+    const next = left ? pick(english, `待办 ${left} 项 · ${pending[0].content}`, `${left} pending · ${pending[0].content}`) : "";
+    return {title:current || title, detail:next};
+  }
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   const reconcile = (parent, desired) => { for (let i = 0; i < desired.length; i++) if (parent.children[i] !== desired[i]) parent.insertBefore(desired[i], parent.children[i] || null); for (const node of Array.from(parent.children)) if (!desired.includes(node)) node.remove(); };
 
@@ -360,9 +403,8 @@
   // activity, and published checklists (never fabricated or time-estimated).
   // Each card answers, from observed data only: how long (Run wall time), progress
   // (the member's published checklist; tool steps are activity, not progress),
-  // speed (request-paired output tok/s) and usage (Run-scoped tokens). The status
-  // line is the task state only - per-file operations are too short to matter -
-  // except a Run silent for a minute, which is a stall signal, not an estimate.
+  // speed (request-paired output tok/s) and usage (Run-scoped tokens). A long
+  // open call has its own clock; quiet time is neither a failure nor an ETA.
   const QUIET_MS = 60000;
   function nodeProgress(node, runs, todos, pathFn, english, task, now = Date.now()) {
     const P = window.BotsTeamPipeline;
@@ -372,9 +414,15 @@
     const todoTotal = activeTodos.length, todoDone = activeTodos.filter(item => item.status === "completed").length;
     const latest = list.at(-1);
     let status = node.state === "running" && latest?.retry ? actionText(latest, english) : node.label, quiet = false;
-    if (node.state === "running" && m.live && latest && !latest.retry && !latest.tools?.size) {
-      const span = now - Date.parse(latest.lastAt || latest.time);
-      if (span >= QUIET_MS) { status = pick(english, `${P.clock(span)} 无新输出`, `No output for ${P.clock(span)}`); quiet = true; }
+    if (node.state === "running" && m.live && latest && !latest.retry && !latest.approvals?.size && !latest.questions?.size && !["compacting","saving_attachments"].includes(task?.phase)) {
+      if (latest.tools?.size) {
+        const projection = window.BotsTeamMessageProjection;
+        const wait = projection?.observedWait?.(latest,"tool");
+        if (wait) status = projection.waitText(wait,english,now,true) || status;
+      } else {
+        const span = now - Date.parse(latest.lastAt || latest.time);
+        if (span >= QUIET_MS) { status = pick(english, `${P.clock(span)} 无新输出`, `No output for ${P.clock(span)}`); quiet = true; }
+      }
     }
     const progress = todoTotal > 0 ? `${todoDone}/${todoTotal}` : SETTLED_OK.includes(node.state) ? pick(english, "完成", "Done") : "";
     const parts = [];
@@ -685,14 +733,32 @@
     create() { const root = el("section", "team-block"); root.setAttribute("aria-label", "Team conversation"); return root; }
     update(root, input) {
       const english = !!input.english, plans = (input.plans || [input.plan]).filter(Boolean), name = id => this.nameOf(id);
-      const rows = model(plans, input.tasksByID, name, english, input.extra || []);
-      const tasks = rows.flatMap(row => row.taskIDs.map(id => input.tasksByID.get(id)).filter(Boolean));
-      const view = summary(rows, english, {start: Date.parse(input.startedAt) || Math.min(...tasks.map(task => Date.parse(task.created_at) || Infinity)), end: Math.max(0, ...tasks.map(task => Date.parse(task.updated_at) || 0))});
+      const nodes = taskNodes(plans, input.tasksByID, name, english, input.extra || []);
+      // A question or permission event can precede the task phase refresh.
+      const runsByTask = new Map();
+      for (const node of nodes) {
+        const runs = this.o.runs?.(node.id) || [], run = runs.at(-1), task = input.tasksByID.get(node.id);
+        runsByTask.set(node.id,runs);
+        if (node.state !== "running" || !run || run.terminal || (task.run_id && task.run_id !== run.runID)) continue;
+        const phase = run.approvals?.size ? "waiting_approval" : run.questions?.size ? "waiting_input" : "";
+        if (phase) {
+          node.requestPhase = phase;
+          node.state = "approval";
+          node.label = phase === "waiting_approval" ? pick(english,"等待你的授权","Awaiting approval") : pick(english,"等待你的选择","Waiting for your choice");
+        }
+      }
+      const rows = groupMembers(nodes, input.tasksByID, name);
+      const tasks = nodes.map(node => input.tasksByID.get(node.id)).filter(Boolean);
+      const states = nodes.map(node => {
+        const task = input.tasksByID.get(node.id);
+        return {state:node.state, known:!!task, live:!!task && !terminal(task.status)};
+      });
+      const view = summary(states, english, {start: Date.parse(input.startedAt) || Math.min(...tasks.map(task => Date.parse(task.created_at) || Infinity)), end: Math.max(0, ...tasks.map(task => Date.parse(task.updated_at) || 0))});
       if (root._expanded === undefined) root._expanded = !(view.allSettled && !input.latest);
       if (!view.allSettled) root._expanded = true;
       const collapsed = !root._expanded;
       root._ctx = {rootID: input.rootID, english}; root.dataset.collapsed = String(collapsed);
-      root._batchInfo = {id:input.batchID || input.rootID, number:input.batchNumber || 1, title:input.title || plans[0]?.workflow?.name || pick(english, "团队协作", "Team conversation"), taskIDs:tasks.map(task => task.id), active:rows.some(row => row.live), settled:view.allSettled, warning:rows.some(row => ["failed","changes","blocked","stopped"].includes(row.state))};
+      root._batchInfo = {id:input.batchID || input.rootID, number:input.batchNumber || 1, title:input.title || plans[0]?.workflow?.name || pick(english, "团队协作", "Team conversation"), taskIDs:tasks.map(task => task.id), active:rows.some(row => row.live), settled:view.allSettled, warning:states.some(row => ["failed","changes","blocked","stopped"].includes(row.state))};
       root._reveal = () => { root._expanded = true; root.dataset.collapsed = "false"; if(root._refs){root._refs.body.hidden=false;root._refs.summary.hidden=true;} this.o.refresh?.(); };
       root._openReplies ||= new Map(); root._speechOrder ||= new Map();
       if (!root._refs || root._refs.english !== english) this.build(root, english);
@@ -705,14 +771,14 @@
       refs.body.hidden = collapsed; refs.summary.hidden = !collapsed; refs.summary.setAttribute("aria-expanded", String(!collapsed));
       root.setAttribute("aria-label", pick(english, "团队对话", "Team conversation"));
       this.renderSummary(root, rows, view, english, input.tasksByID);
-      const nodes = taskNodes(plans, input.tasksByID, name, english, input.extra || []);
+      this.renderAttention(root, nodes, input, runsByTask);
       root._structure?.update({nodes, root: input.tasksByID.get(input.rootID), tasksByID: input.tasksByID, nameOf: name, english});
       const stopRows = input.stopTasks ? model([], input.tasksByID, name, english, input.stopTasks) : rows;
       root._stopOwners = new Map(stopRows.filter(row => row.live).map(row => [row.employeeID, row.taskID]));
       const spoken = [], pending = [], keep = new Set();
       for (const node of nodes) {
         const id = node.work.task_id, task = input.tasksByID.get(id);
-        const runs = this.o.runs?.(id) || [], run = runs.at(-1);
+        const runs = runsByTask.get(id), run = runs.at(-1);
         const settled = ["completed", "failed"].includes(task?.status), final = settled ? run?.savedReply : undefined;
         const headline = settled ? (task.handoff?.headline || this.o.handoff?.(task, !!input.latest && !collapsed)?.headline) : "";
         const projection = window.BotsTeamMessageProjection;
@@ -735,17 +801,89 @@
       for (const [id, item] of root._messages) if (!keep.has(id)) { clearTimeout(item.timer); item.li.remove(); root._messages.delete(id); }
       return rows;
     }
+    renderAttention(root, nodes, input, runsByTask) {
+      const english = !!input.english, tasks = input.tasksByID, refs = root._refs;
+      const dependents = new Map();
+      const pending = nodes.filter(node => {
+        const task = tasks.get(node.id);
+        if (!task || task.control?.replacement_task_id || task.control?.user_interrupted && terminal(task.status)) return false;
+        for (const id of node.waitingOn || []) dependents.set(id,(dependents.get(id)||0)+1);
+        return !terminal(task.status) || ["blocked","changes","failed"].includes(node.state);
+      });
+      const priority = ["approval","failed","blocked","changes","running","waiting","queued","stopping"];
+      pending.sort((a,b) => priority.indexOf(a.state)-priority.indexOf(b.state));
+      const unfinished = pending.filter(node => !terminal(tasks.get(node.id).status)).length;
+      const running = pending.filter(node => node.state === "running").length;
+      refs.remaining.hidden = !unfinished;
+      setText(refs.remaining, unfinished ? pick(english, `剩余 ${unfinished} 项 · 执行中 ${running} 项`, `${unfinished} open · ${running} working`) : "");
+      const ids = new Set(), links = [];
+      for (const node of pending) {
+        const task = tasks.get(node.id), name = this.nameOf(task.assigned_employee_id || node.work.assigned_employee_id);
+        const key = node.id;
+        let link = refs.links.get(key);
+        if (!link) {
+          link = el("button", "team-attention-link"); link.type = "button";
+          link.who = el("span","team-work-who"); link.what = el("span","team-work-what");
+          link.next = el("span","team-work-next"); link.impact = el("span","team-work-impact");
+          link.append(link.who,link.what,link.impact,link.next);
+          link.addEventListener("click", () => {
+            if (root._refs !== refs || refs.links.get(key) !== link) return;
+            if (link.dataset.phase === "waiting_input" && this.o.locateQuestion?.(key)) return;
+            if (link.dataset.phase === "waiting_approval" && this.o.locateApproval?.(key)) return;
+            if (this.o.locate) this.o.locate(key); else this.o.focus?.(key);
+          });
+          refs.links.set(key,link);
+        }
+        const phase = node.state === "approval" ? node.requestPhase || task.phase : "";
+        const tone = phase ? "request" : ["failed","changes","blocked"].includes(node.state) ? "issue" : node.state === "running" ? "live" : "wait";
+        if (link.dataset.phase !== phase) link.dataset.phase = phase;
+        if (link.dataset.tone !== tone) link.dataset.tone = tone;
+        const run = node.state === "running" ? runsByTask.get(key).at(-1) : null;
+        const {title:work, detail} = liveWork(node, task, run, this.o.todos?.(key), english);
+        const capability = phase === "waiting_approval" ? this.o.capability?.(key) : "";
+        const status = run?.retry ? actionText(run, english) : node.label;
+        const label = [name, status, capability].filter(Boolean).join(" · ");
+        const count = dependents.get(key);
+        const impact = count ? pick(english, `${count} 项在等`, `${count} waiting on this`) : "";
+        setText(link.who,label); setText(link.what,work); setText(link.next,detail); setText(link.impact,impact);
+        link.next.hidden = !detail; link.impact.hidden = !impact;
+        const action = phase === "waiting_input" ? pick(english,"查看问题","Show question") : phase ? pick(english,"查看授权请求","Show approval") : pick(english,"定位任务","Locate task");
+        const title = [...new Set([action, label, task.title || node.work.title, work, detail, impact].filter(Boolean))].join(" · ");
+        if (link.title !== title) { link.title = title; link.setAttribute("aria-label",title); }
+        ids.add(key); links.push(link);
+      }
+      for (const key of refs.links.keys()) if (!ids.has(key)) refs.links.delete(key);
+      const active = document.activeElement;
+      reconcile(refs.attention, links); refs.attention.hidden = !links.length;
+      if (links.includes(active) && active !== document.activeElement) active.focus({preventScroll:true});
+      const limit = Math.max(4, pending.filter(node=>["approval","failed","blocked","changes"].includes(node.state)).length);
+      refs.moreWork.hidden = links.length <= limit;
+      if (refs.moreWork.hidden) root._allWork=false;
+      else if (links.indexOf(active) >= limit) root._allWork=true;
+      refs.showWork = () => {
+        const expanded = !!root._allWork;
+        for (const [index,link] of links.entries()) link.hidden = !expanded && index >= limit;
+        refs.moreWork.setAttribute("aria-expanded",String(expanded));
+        const extra = links.length - limit;
+        setText(refs.moreWork, extra <= 0 ? "" : expanded ? pick(english,"收起任务列表","Show fewer tasks") : pick(english,`另有 ${extra} 项，展开查看`,`Show ${extra} more`));
+      };
+      refs.showWork();
+    }
     build(root, english) {
       for (const item of root._messages?.values() || []) clearTimeout(item.timer);
       const head = el("header", "team-block-head"), title = el("span", "team-block-title"), round = el("span", "team-block-round"), progress = el("span", "team-block-progress"), fold = el("button", "team-block-fold", pick(english, "收起", "Collapse"));
-      fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, progress, fold);
+      const remaining = el("span","team-work-remaining");
+      fold.type = "button"; fold.addEventListener("click", () => { root._expanded = false; this.o.refresh?.(); }); progress.setAttribute("role", "status"); head.append(title, round, remaining, progress, fold);
       root._structure ||= new DelegationDiagram({focus: id => this.o.focus?.(id), locate:id => this.o.locate?.(id),
         runs: id => this.o.runs?.(id), todos: id => this.o.todos?.(id), path: this.o.path,
         avatar: (slot, id) => this.o.avatar?.(slot, this.o.employee(id) || {id}, 26), avatarKey: id => { const emp = this.o.employee(id); return `${id}:${emp?.avatar || ""}:${emp?.role || ""}`; }});
-      const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, ...(root._structure ? [root._structure.el] : []), messages, pending);
+      const attention = el("div", "team-attention"); attention.setAttribute("role","group"); attention.setAttribute("aria-label",pick(english,"当前工作与待处理事项","Current work and items needing attention"));
+      const moreWork = el("button","team-work-more"); moreWork.type="button";
+      moreWork.addEventListener("click",()=>{ root._allWork=!root._allWork; root._refs.showWork(); });
+      const messages = el("ol", "team-chat-messages"), pending = el("ul", "team-chat-pending"), body = el("div", "team-block-body"); body.append(head, attention, moreWork, ...(root._structure ? [root._structure.el] : []), messages, pending);
       const summary = el("button", "team-block-summary"), mark = el("span", "team-block-summary-mark"), label = el("span", "team-block-summary-text"), more = el("span", "team-block-summary-more", pick(english, "展开", "Expand"));
       summary.type = "button"; mark.setAttribute("aria-hidden", "true"); summary.append(mark, label, more); summary.addEventListener("click", () => { root._expanded = true; this.o.refresh?.(); });
-      root.replaceChildren(summary, body); root._messages = new Map(); root._refs = {english, title, round, progress, fold, body, messages, pending, summary, mark, label};
+      root.replaceChildren(summary, body); root._messages = new Map(); root._refs = {english, title, round, remaining, progress, fold, body, messages, pending, summary, mark, label, attention, moreWork, links:new Map()};
     }
     renderSummary(root, rows, view, english, tasksByID) {
       const files = new Set(); let known = true;
@@ -754,7 +892,7 @@
         if (handoff === undefined) known = false;
         for (const path of handoff?.changed_files || []) if (path) files.add(path);
       }
-      const people = pick(english, `${view.total} 位成员`, `${view.total} member${view.total === 1 ? "" : "s"}`);
+      const people = pick(english, `${rows.length} 位成员`, `${rows.length} member${rows.length === 1 ? "" : "s"}`);
       let text = view.allOk ? `${people}${pick(english, "全部完成", " all done")}` : `${people} · ${view.progress}`;
       if (known && files.size) text += pick(english, ` · ${files.size} 个文件`, ` · ${files.size} file${files.size === 1 ? "" : "s"}`);
       setText(root._refs.mark, view.allOk ? "✓" : "!"); root._refs.summary.dataset.tone = view.allOk ? "" : "rose";
@@ -766,12 +904,14 @@
       const {node, task, run, runs = [], english} = content, employeeID = task?.assigned_employee_id || node.work.assigned_employee_id || "", emp = this.o.employee(employeeID), name = this.nameOf(employeeID);
       item.taskID = node.work.task_id; item.employeeID = employeeID;
       item.li.dataset.taskId = item.taskID || node.id; item.li.dataset.state = node.state; item.li.dataset.spoken = String(content.spokenHere);
+      // Each member's speech is its own quotable source (message-selection.js), never merged with the coordinator's.
+      Object.assign(item.reply.dataset, {quoteTask: item.taskID || "", quoteEmployee: employeeID, quoteName: name});
       const avatarKey = `${employeeID}:${emp?.avatar || ""}:${emp?.role || ""}`;
       if (item.avatarKey !== avatarKey) { item.avatarKey = avatarKey; this.o.avatar(item.avatar, emp || {id: employeeID}, 24); }
       setText(item.name, name); item.name.title = pick(english, `查看 ${name} 的任务详情`, `Inspect ${name}'s task`);
       setText(item.task, task?.title || node.work.title || ""); item.task.title = item.task.textContent;
-      let status = node.state === "running" ? actionText(run, english, {path: this.o.path}) : node.label;
-      const capability = node.state === "approval" ? this.o.capability?.(item.taskID) : "";
+      let status = node.state === "running" && run && !run.terminal && !["compacting","saving_attachments","starting"].includes(task?.phase) ? actionText(run, english, {path: this.o.path}) : node.label;
+      const capability = node.state === "approval" && (node.requestPhase || task?.phase) === "waiting_approval" ? this.o.capability?.(item.taskID) : "";
       if (capability) status += ` · ${capability}`;
       // The approval card itself sits above the composer; this only brings it into view.
       item.authorize.hidden = !capability || !this.o.locateApproval;
@@ -796,6 +936,9 @@
       const afterExpiry = !!expiredText && terminal(task?.status) && node.state !== "failed";
       const actionable = (node.state === "failed" || afterExpiry) && !!task && !task.control?.replacement_task_id && !task.loop_id && !!(this.o.continue || this.o.retry);
       item.actions.hidden = !actionable; setText(item.resume, afterExpiry ? pick(english, "让它继续", "Let it continue") : pick(english, "继续", "Continue")); setText(item.reassign, pick(english, "改派…", "Reassign…"));
+      const fix = actionable && node.state === "failed" && this.o.openSettings && window.BotsTeamMessageProjection?.recoverySettings?.(run,english);
+      item.settings.hidden = !fix || (fix.tab === "bots" && !emp);
+      if (fix) { item.settings.dataset.tab = fix.tab; setText(item.settings,fix.label); }
       item.resume.disabled = window.BotsTeamTargets?.available(emp) === false;
       const key = JSON.stringify([content.earlier, content.delivery, content.compact, content.source, terminal(task?.status), english, this.o.version?.()]);
       if (key === item.replyKey) { clearTimeout(item.timer); item.timer = null; item.pending = null; return; }
@@ -832,6 +975,7 @@
     }
     buildMessage(root, id) {
       const li = el("li", "team-chat-message"), avatar = el("span", "team-chat-avatar"), content = el("div", "team-chat-content"), head = el("div", "team-chat-head"), name = el("button", "team-chat-name"), status = el("span", "team-chat-status"), task = el("div", "team-chat-task"), source = el("div", "team-chat-source"), reply = el("div", "team-chat-reply message-markdown"), expand = el("button", "team-chat-expand"), stop = el("button", "team-chat-stop", "■");
+      reply.dataset.quoteSource = "member";
       const steer = el("button", "team-chat-steer", "↳"); steer.hidden = true;
       const authorize = el("button", "team-chat-authorize"); authorize.hidden = true;
       const expired = el("p", "team-chat-expired"); expired.hidden = true;
@@ -848,6 +992,11 @@
       });
       const actions = el("div", "team-chat-actions"), resume = el("button", "text-btn"), reassign = el("button", "text-btn"); resume.type = reassign.type = "button"; actions.hidden = true; actions.append(resume, reassign);
       resume.addEventListener("click", () => this.o.continue?.(item.taskID)); reassign.addEventListener("click", () => this.o.retry?.(item.taskID));
+      item.settings = el("button", "text-btn"); item.settings.type = "button"; item.settings.hidden = true;
+      item.settings.addEventListener("click", () => {
+        if (!item.settings.hidden && !actions.hidden) this.o.openSettings?.(item.settings.dataset.tab, item.settings.dataset.tab === "bots" ? item.employeeID : "");
+      });
+      actions.appendChild(item.settings);
       head.append(name, status, steer, stop); content.append(head, task, authorize, expired, item.diagnostic, source, reply, expand, actions); li.append(avatar, content); Object.assign(item, {actions, resume, reassign}); return item;
     }
   }

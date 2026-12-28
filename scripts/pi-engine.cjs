@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
-// The macOS Pi engine is the complete official release tree pinned by
-// resources/pi-engine/darwin.json. Pi resolves package.json (its version) and
+// The macOS Pi engine is the official release tree pinned by
+// resources/pi-engine/darwin.json, without the paths in its `excluded` list
+// (GPL-2.0 binaries that must not be tracked or shipped). Pi resolves package.json (its version) and
 // photon_rs_bg.wasm (image decode/resize) next to its executable, so the binary
 // alone is not a working engine.
 //
@@ -43,6 +44,8 @@ function walk(root) {
   return out.sort();
 }
 
+const isExcluded = (rel, manifest) => (manifest.excluded || []).some(prefix => rel === prefix || rel.startsWith(`${prefix}/`));
+
 function isMachOArm64(file) {
   const fd = fs.openSync(file, 'r'), head = Buffer.alloc(8);
   try { fs.readSync(fd, head, 0, 8, 0); } finally { fs.closeSync(fd); }
@@ -52,8 +55,10 @@ function isMachOArm64(file) {
 function verify(engine = ENGINE, manifest = load(path.join(engine, 'darwin.json'))) {
   const problems = [], files = manifest.files || {};
   if (!Object.keys(files).length) problems.push('darwin.json has no file inventory; run `node scripts/pi-engine.cjs install`');
+  for (const rel of manifest.excluded || []) if (fs.existsSync(path.join(engine, rel))) problems.push(`excluded path present: ${rel}`);
+  for (const rel of Object.keys(files)) if (isExcluded(rel, manifest)) problems.push(`excluded path in inventory: ${rel}`);
   const present = walk(engine), owned = new Set(manifest.owned || []);
-  for (const rel of present) if (!owned.has(rel) && !(rel in files)) problems.push(`unlisted file: ${rel}`);
+  for (const rel of present) if (!owned.has(rel) && !(rel in files) && !isExcluded(rel, manifest)) problems.push(`unlisted file: ${rel}`);
   for (const [rel, digest] of Object.entries(files)) {
     const full = path.join(engine, rel);
     if (!fs.existsSync(full)) { problems.push(`missing: ${rel}`); continue; }
@@ -80,8 +85,8 @@ async function download(asset, target) {
   fs.writeFileSync(target, bytes);
 }
 
-async function install(argv) {
-  const manifest = load(), asset = manifest.asset;
+async function install(argv, engine = ENGINE) {
+  const manifestFile = path.join(engine, 'darwin.json'), manifest = load(manifestFile), asset = manifest.asset;
   const scratch = fs.mkdtempSync(path.join(process.env.PI_SCRATCH_DIR || os.tmpdir(), 'pi-engine-'));
   try {
     if (argv.length && (argv.length !== 2 || argv[0] !== '--archive' || !argv[1])) throw new Error('usage: pi-engine.cjs install [--archive FILE]');
@@ -95,29 +100,35 @@ async function install(argv) {
     for (const name of listing) if (name.startsWith('/') || name.split('/').includes('..') || !(name === `${asset.root}/` || name.startsWith(`${asset.root}/`))) throw new Error(`Unexpected archive path: ${name}`);
     const out = path.join(scratch, 'x'); fs.mkdirSync(out);
     execFileSync('tar', ['-xzf', archive, '-C', out, '--no-same-owner']);
-    const root = path.join(out, asset.root), files = walk(root);
+    const root = path.join(out, asset.root);
+    // A renamed example must fail here, not slip back into the tree.
+    for (const rel of manifest.excluded || []) {
+      if (!fs.existsSync(path.join(root, rel))) throw new Error(`Excluded path is not in the release; review darwin.json: ${rel}`);
+      fs.rmSync(path.join(root, rel), { recursive: true });
+    }
+    const files = walk(root);
     let total = 0;
     for (const rel of files) { const n = fs.statSync(path.join(root, rel)).size; if (n > MAX_FILE) throw new Error(`Oversized file: ${rel}`); total += n; }
     if (total > MAX_TOTAL) throw new Error('Archive expands beyond the size limit');
     const owned = new Set(manifest.owned || []);
     for (const rel of files) if (owned.has(rel)) throw new Error(`Release file collides with a BotsTeam-owned file: ${rel}`);
-    // Replace everything except BotsTeam-owned files; the new tree is copied verbatim.
-    for (const rel of walk(ENGINE)) if (!owned.has(rel)) fs.rmSync(path.join(ENGINE, rel));
-    for (const dir of fs.readdirSync(ENGINE, { withFileTypes: true })) if (dir.isDirectory()) fs.rmSync(path.join(ENGINE, dir.name), { recursive: true });
+    // Replace everything except BotsTeam-owned files; the remaining tree is copied verbatim.
+    for (const rel of walk(engine)) if (!owned.has(rel)) fs.rmSync(path.join(engine, rel));
+    for (const dir of fs.readdirSync(engine, { withFileTypes: true })) if (dir.isDirectory()) fs.rmSync(path.join(engine, dir.name), { recursive: true });
     const inventory = {};
     for (const rel of files) {
-      const from = path.join(root, rel), to = path.join(ENGINE, rel);
+      const from = path.join(root, rel), to = path.join(engine, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.copyFileSync(from, to); fs.chmodSync(to, fs.statSync(from).mode & 0o777);
       inventory[rel] = sha256(to);
     }
     manifest.files = inventory;
-    fs.writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + '\n');
-    return verify();
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + '\n');
+    return verify(engine);
   } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
 }
 
-module.exports = { verify, walk, isMachOArm64, load };
+module.exports = { verify, install, walk, isMachOArm64, load };
 
 if (require.main === module) {
   const [command, ...rest] = process.argv.slice(2);

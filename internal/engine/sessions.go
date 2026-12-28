@@ -49,7 +49,7 @@ type sessionMarker struct {
 	TaskID              string            `json:"task_id"`
 	WorkItem            string            `json:"work_item,omitempty"` // member work item (Leader turn or retry chain) of TaskID
 	SessionID           string            `json:"session_id,omitempty"`
-	ACPSessionID        string            `json:"acp_session_id,omitempty"` // native history that actually received the root turn
+	ACPSessionID        string            `json:"acp_session_id,omitempty"` // native history that actually received this turn
 	ACPCompactedSession string            `json:"acp_compacted_session,omitempty"`
 	ACPCompactedTotal   int               `json:"acp_compacted_total,omitempty"`
 	TeamSHA             string            `json:"team_sha,omitempty"`
@@ -480,6 +480,10 @@ func (plan *sessionPlan) confirmPiResume(taskID string) {
 // statuses and bounded deliveries, without repeating the original task context.
 // A nil cursor treats every finished child as unseen.
 func (e *Engine) resumePromptSince(ctx context.Context, task *core.Task, cursor map[string]string) (string, map[string]string, error) {
+	return e.resumeWithReads(ctx, task, cursor, "")
+}
+
+func (e *Engine) resumeWithReads(ctx context.Context, task *core.Task, cursor map[string]string, readRoot string) (string, map[string]string, error) {
 	rows, err := e.store.ResumeChildren(ctx, task.ID, cursor)
 	if err != nil {
 		return "", nil, err
@@ -489,9 +493,9 @@ func (e *Engine) resumePromptSince(ctx context.Context, task *core.Task, cursor 
 	if err != nil {
 		return "", nil, err
 	}
-	return e.renderResume(ctx, task, rows, children, deliveries, omitted, next)
+	return e.renderResume(ctx, task, rows, children, deliveries, omitted, next, readRoot)
 }
-func (e *Engine) renderResume(ctx context.Context, task *core.Task, rows []core.Task, children []childState, deliveries []childDelivery, omitted []string, next map[string]string) (string, map[string]string, error) {
+func (e *Engine) renderResume(ctx context.Context, task *core.Task, rows []core.Task, children []childState, deliveries []childDelivery, omitted []string, next map[string]string, readRoot string) (string, map[string]string, error) {
 	control, err := e.store.TaskControl(ctx, task.ID)
 	if err != nil {
 		return "", nil, err
@@ -500,6 +504,13 @@ func (e *Engine) renderResume(ctx context.Context, task *core.Task, rows []core.
 	if err != nil {
 		return "", nil, err
 	}
+	// The matching session already saw these titles. Keep IDs, owners and
+	// evidence scope; never abbreviate review, changed or controlled work.
+	for i, st := range children {
+		if st.PriorDelivery == "reuse_if_still_applicable" && st.Verdict == "" && st.Control == nil && st.Applicability == "" {
+			children[i].Title = ""
+		}
+	}
 	data, err := json.Marshal(struct {
 		Children          []childState      `json:"delegated_task_statuses"`
 		Deliveries        []childDelivery   `json:"ready_child_deliveries,omitempty"`
@@ -507,7 +518,8 @@ func (e *Engine) renderResume(ctx context.Context, task *core.Task, rows []core.
 		Takeovers         []leaderTakeover  `json:"leader_takeover_tasks,omitempty"`
 		OmittedTakeovers  []string          `json:"omitted_takeover_task_ids,omitempty"`
 		Control           *core.TaskControl `json:"task_control,omitempty"`
-	}{children, deliveries, omitted, takeovers, omittedTakeovers, control})
+		*leaderReadHint
+	}{children, deliveries, omitted, takeovers, omittedTakeovers, control, leaderReadBatch(readRoot, children, deliveries)})
 	if err != nil {
 		return "", nil, err
 	}
@@ -527,6 +539,7 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		TaskID             string                 `json:"task_id"`
 		InputVersion       int                    `json:"input_version"`
 		ParentTaskID       string                 `json:"parent_task_id,omitempty"`
+		DeliveryOffset     int                    `json:"delivery_offset_v1,omitempty"`
 		OwnedPaths         []string               `json:"owned_paths,omitempty"`
 		ParallelSiblings   []siblingScope         `json:"parallel_siblings,omitempty"`
 		Assignment         *assignmentContext     `json:"assignment"`
@@ -536,7 +549,10 @@ func newTurnPrompt(task *core.Task, prompt promptPayload, team []teamMember, rev
 		Skills             *[]store.SkillMetadata `json:"available_skills,omitempty"`
 		SkillsNote         string                 `json:"available_skills_note,omitempty"`
 		Invoked            *invokedSkill          `json:"invoked_skill,omitempty"`
+		*leaderReadHint
 	}{BatchSharedContext: prompt.batchSharedContext, TaskID: task.ID, ParentTaskID: task.ParentID, InputVersion: task.InputVersion, OwnedPaths: prompt.ownedPaths, ParallelSiblings: prompt.parallelSiblings, Assignment: prompt.assignment, Handoff: task.InputHandoff, Control: control}
+	update.DeliveryOffset = deliveryOffset(task, prompt.dependencies)
+	update.leaderReadHint = prompt.dispatchHint
 	if len(team) > 0 && teamSHA != marker.TeamSHA {
 		update.Team, update.ReviewGate, update.Workflows = team, reviewGate, prompt.workflows // membership or workflows changed
 		if prompt.workflows == nil && marker.Workflows {

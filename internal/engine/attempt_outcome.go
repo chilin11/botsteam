@@ -27,7 +27,7 @@ func (e *Engine) persistAttemptOutcome(ctx context.Context, t *core.Task, out at
 	}
 	if out.err != nil || out.cleanupErr != nil {
 		status, rs = core.TaskFailed, core.RunFailed
-		reason = fmt.Sprint(errors.Join(out.err, out.cleanupErr))
+		reason = piruntime.RedactDiagnostic(fmt.Sprint(errors.Join(out.err, out.cleanupErr)))
 		summary = offlineOr(out.err, reason, store.BoundText("Execution failed: "+reason, 8192))
 	}
 	captured := ""
@@ -72,7 +72,11 @@ func (e *Engine) persistAttemptOutcome(ctx context.Context, t *core.Task, out at
 	if captured != "" {
 		err = e.store.FinalizeTaskWithUnconfirmedReply(ctx, t.ID, out.runID, summary, reason, h, captured, diagnosis)
 	} else {
-		err = e.store.FinalizeDelivery(ctx, t.ID, out.runID, status, rs, summary, reason, h, out.finalText, diagnosis, out.observed.version())
+		version := out.observed.version()
+		if status == core.TaskCompleted && out.observed.reads != nil && version.Workspace != "" {
+			version.CitedReads = out.observed.reads.cited(out.finalText)
+		}
+		err = e.store.FinalizeDelivery(ctx, t.ID, out.runID, status, rs, summary, reason, h, out.finalText, diagnosis, version)
 	}
 	return status, rs, err
 }

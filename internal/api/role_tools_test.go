@@ -62,16 +62,21 @@ func TestWebSearchRespectsNetworkApprovalInLocalAndSSHProjects(t *testing.T) {
 	})
 	srv.ConfigureServices(api.Services{Permissions: broker, DataDir: t.TempDir()})
 	for _, tc := range []struct {
-		root, args, message string
-		status, requests    int
+		tool, root, args, message string
+		status, requests          int
 	}{
-		{t.TempDir(), `{"query":"Go documentation","limit":9}`, "limit of 1", 400, 0},
-		{t.TempDir(), `{"query":"Go documentation"}`, "permission denied", 403, 1},
-		{permissions.RemoteRootKey("fixture-host", "root"), `{"query":"Go documentation"}`, "permission denied", 403, 1},
+		{"web_search", t.TempDir(), `{"query":"Go documentation","limit":9}`, "limit of 1", 400, 0},
+		{"web_search", t.TempDir(), `{"query":"Go documentation"}`, "permission denied", 403, 1},
+		{"web_search", permissions.RemoteRootKey("fixture-host", "root"), `{"query":"Go documentation"}`, "permission denied", 403, 1},
+		{"web_fetch", t.TempDir(), `{"url":"https://go.dev/doc/"}`, "permission denied", 403, 1},
+		{"web_fetch", permissions.RemoteRootKey("fixture-host", "root"), `{"url":"https://go.dev/doc/"}`, "permission denied", 403, 1},
+		{"web_fetch", t.TempDir(), `{"url":"http://127.0.0.1/private"}`, "public HTTP", 400, 0},
+		{"web_fetch", t.TempDir(), `{"url":"https://go.dev/doc/","headers":{}}`, "unknown_field", 400, 0},
+		{"web_fetch", t.TempDir(), `{"url":"https://go.dev/doc/","max_chars":null}`, "invalid_type", 400, 0},
 	} {
 		pending = nil
 		token, cleanup := broker.Register(t.Context(), permissions.Run{RunID: "web-search", TaskID: "search-task", ProjectID: "proj_botsteam", EmployeeID: "bot_frontend", Root: tc.root, ToolCapabilities: []string{}})
-		r := request("POST", "/api/runtime/tool", strings.NewReader(`{"name":"web_search","args":`+tc.args+`}`))
+		r := request("POST", "/api/runtime/tool", strings.NewReader(`{"name":"`+tc.tool+`","args":`+tc.args+`}`))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		srv.ServeHTTP(w, r)
@@ -79,7 +84,7 @@ func TestWebSearchRespectsNetworkApprovalInLocalAndSSHProjects(t *testing.T) {
 		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.message) || len(pending) != tc.requests {
 			t.Fatalf("status=%d body=%s approvals=%v", w.Code, w.Body.String(), pending)
 		}
-		if len(pending) > 0 && (pending[0].Capability != "network" || pending[0].Resource != "https://html.duckduckgo.com/html/") {
+		if len(pending) > 0 && (pending[0].Capability != "network" || pending[0].Resource != "https://api.keenable.ai/mcp") {
 			t.Fatalf("unexpected approval: %+v", pending[0])
 		}
 	}

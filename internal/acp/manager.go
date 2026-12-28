@@ -117,6 +117,7 @@ type Manager struct {
 	cancel        func()             // active login
 	submit        func(string) error // one-shot stdin handoff to agy's active login
 	vault         vaultUse           // on the chosen account handle, shared across its Runs
+	rotationAfter time.Time          // provider-stated deadline; guarded by root pool.mu
 	quotaFlight   *quotaFlight       // per account, guarded by root pool.mu
 	quotaChanging bool               // identity mutation blocks new probes; guarded by root pool.mu
 	quotaHidden   bool               // suppress stale disk data after invalidation; guarded by root pool.mu
@@ -138,7 +139,7 @@ func NewManager(dataDir string) *Manager {
 	if err != nil {
 		dir = filepath.Join(dataDir, "antigravity")
 	}
-	m := &Manager{dir: dir, sessionTimeout: 8 * time.Second, progressTimeout: 75 * time.Second,
+	m := &Manager{dir: dir, sessionTimeout: 8 * time.Second, progressTimeout: defaultProgressTimeout,
 		manifestURL: manifestBase, downloadPrefix: downloadBase, pinnedURL: windowsCompatibleRelease.URL, executableName: executableName(), httpTimeout: 10 * time.Minute}
 	m.recoverDeletedAccounts()
 	return m
@@ -436,6 +437,15 @@ func (m *Manager) Status() Status {
 	s.Running = r.pool.users != 0
 	s.AccountMaintenance = r.maintenanceLocked()
 	r.pool.mu.Unlock()
+	s.CheckError = piruntime.RedactDiagnostic(s.CheckError)
+	s.HeadlessError = piruntime.RedactDiagnostic(s.HeadlessError)
+	s.Capabilities.HeadlessReason = piruntime.RedactDiagnostic(s.Capabilities.HeadlessReason)
+	if s.Install != nil {
+		s.Install.Error = piruntime.RedactDiagnostic(s.Install.Error)
+	}
+	if s.Login != nil {
+		s.Login.Error = piruntime.RedactDiagnostic(s.Login.Error)
+	}
 	return s
 }
 

@@ -1,7 +1,8 @@
 {
   "name": "botsteam-desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "BotsTeam Electron host (existing Go/web application)",
   "main": "desktop/main.cjs",
   "scripts": {
@@ -9,9 +10,10 @@
     "desktop:vendor": "node desktop/transpile-vendor.cjs",
     "desktop:test": "node scripts/electron-browser-test.cjs",
     "check": "node scripts/checks.cjs",
+    "test:node": "node --test --require ./scripts/test-network-guard.cjs scripts/*.test.cjs desktop/*.test.cjs",
     "desktop:package": "node desktop/package.cjs",
     "desktop:build:windows": "pwsh -NoProfile -File scripts/build-windows.ps1",
-    "desktop:test:packaging": "node --test scripts/windows-packaging.test.cjs",
+    "desktop:test:packaging": "node --test --require ./scripts/test-network-guard.cjs scripts/windows-packaging.test.cjs",
     "desktop:fetch-pi-windows": "node scripts/fetch-pi-windows.cjs download"
   },
   "devDependencies": {

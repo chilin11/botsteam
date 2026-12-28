@@ -96,6 +96,12 @@ final class CredentialStore {
         }
     }
 
+    /** Whether these are the saved credentials: signing in with them again is the same connection. */
+    synchronized boolean holds(String origin, String token) {
+        try { Connection saved = load(); return saved != null && saved.origin.equals(SecurityRules.origin(origin)) && saved.token.equals(token); }
+        catch (Exception unreadable) { return false; }
+    }
+
     synchronized void clear() throws Exception {
         boolean removed = preferences.edit().clear().commit();
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");

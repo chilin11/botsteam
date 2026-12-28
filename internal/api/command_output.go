@@ -144,7 +144,7 @@ func (s *Server) handleEventsWindow(w http.ResponseWriter, r *http.Request) {
 }
 
 func projectReplayEvent(ev core.Event) core.Event {
-	if ev.Type == "tool_execution_start" || ev.Type == "tool_execution_end" || strings.HasPrefix(ev.Type, "permission_") {
+	if ev.Type == "tool_execution_start" || ev.Type == "tool_execution_end" || ev.Type == "tool_execution_update" || strings.HasPrefix(ev.Type, "permission_") {
 		ev.Payload = permissions.RedactAuditText(ev.Payload)
 	}
 	return engine.ProjectCompactionEvent(ev)

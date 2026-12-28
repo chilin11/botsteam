@@ -94,3 +94,37 @@ func TestBrowserToolEventsExcludePageDataAndSensitiveInput(t *testing.T) {
 		}
 	}
 }
+
+func TestTeamWebCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, mode        string
+		remote, workspace, disabled bool
+		runtime, search, browser    string
+	}{
+		{"local Pi", "pi", "", false, true, false, "pi", "host", "panel_if_online"},
+		{"Pi without workspace", "pi", "", false, false, false, "pi", "host", "none"},
+		{"Pi role disabled", "pi", "", false, true, true, "pi", "host", "none"},
+		{"SSH Pi", "pi", "", true, false, false, "pi_ssh", "host", "panel_if_online"},
+		{"local ACP panel", core.ACPProviderID, "panel", false, true, false, "antigravity", "native", "panel"},
+		{"local ACP headless", core.ACPProviderID, "headless", false, true, false, "antigravity", "native", "headless"},
+		{"ACP role disabled", core.ACPProviderID, "panel", false, true, true, "antigravity", "native", "none"},
+		{"SSH ACP", core.ACPProviderID, "", true, false, false, "antigravity_ssh_mcp", "none", "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Engine{opts: Options{ACPBrowserMode: func() string {
+				if tc.remote || tc.disabled || tc.provider != core.ACPProviderID {
+					t.Fatal("unexpected ACP browser probe")
+				}
+				return tc.mode
+			}}}
+			row := core.Employee{ID: "test", Role: "researcher", ProviderID: tc.provider, ModelID: "m"}
+			if tc.disabled {
+				row.ToolCapabilities = []string{"files"}
+			}
+			members := e.teamMembersFromRows(delegationRoutes{remote: tc.remote, browserWorkspace: tc.workspace, acp: true}, []core.Employee{row})
+			if len(members) != 1 || members[0].ToolRuntime != tc.runtime || members[0].WebSearch != tc.search || members[0].BrowserRuntime != tc.browser {
+				t.Fatalf("members: %+v", members)
+			}
+		})
+	}
+}

@@ -32,7 +32,7 @@ test('tool_result replaces unusable images, fixes labels and leaves valid result
 });
 
 test('context heals history that already holds a bad image and is a no-op otherwise',()=>{
-  const context=hooks().get('context');
+  const context=hooks().get('context_with_system');
   const good=[{role:'user',content:'hi'},{role:'toolResult',content:[{type:'image',data:png,mimeType:'image/png'}]}];
   assert.equal(context({messages:good}),undefined);
   const healed=context({messages:[...good,{role:'toolResult',content:[{type:'text',text:'Script completed'},{type:'image',data:truncated,mimeType:'image/png'}]}]});

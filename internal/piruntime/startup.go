@@ -19,11 +19,7 @@ func (c *Client) ConfirmStartup(ctx context.Context) (*EffectiveSettings, error)
 	provider, model, requested := c.cfg.ProviderID, c.cfg.ModelID, c.cfg.ThinkingLevel
 	var effective *EffectiveSettings
 	if (model != "" && state.Model.ID != model) || (provider != "" && state.Model.Provider != provider) {
-		effective, err = c.SetModelAndThinking(ctx, provider, model, requested)
-		if err != nil {
-			return nil, err
-		}
-		state, err = c.GetState(ctx)
+		effective, state, err = c.setModelAndReadState(ctx, provider, model, requested)
 		if err != nil {
 			return nil, err
 		}
@@ -62,6 +58,7 @@ func (c *Client) ConfirmStartup(ctx context.Context) (*EffectiveSettings, error)
 	if state.Model.ID != effective.ModelID || state.Model.Provider != effective.ProviderID || state.ThinkingLevel != effective.ThinkingLevel {
 		return nil, errors.New("Pi startup settings changed during confirmation")
 	}
+	effective.ContextWindow = max(0, state.Model.ContextWindow)
 	effective.SessionID, effective.ACPResumed = state.SessionID, state.ACPResumed
 	return effective, nil
 }

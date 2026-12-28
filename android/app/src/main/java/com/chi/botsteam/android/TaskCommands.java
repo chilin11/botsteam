@@ -54,8 +54,8 @@ final class TaskCommands {
     enum Followup { STEER, QUEUE, KEEP_DRAFT, HANDOVER }
     static Followup followup(boolean afterTurn, boolean handover, boolean rootTeam, boolean targetTeam, boolean sameBot) {
         if (handover) return Followup.HANDOVER;
-        if (!afterTurn) return Followup.STEER;
-        return sameBot && rootTeam == targetTeam ? Followup.QUEUE : Followup.KEEP_DRAFT;
+        if (!sameBot || rootTeam != targetTeam) return Followup.KEEP_DRAFT;
+        return afterTurn ? Followup.QUEUE : Followup.STEER;
     }
 
     static Request create(String project, String conversation, String bot, boolean directoryless,

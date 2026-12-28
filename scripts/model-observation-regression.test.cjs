@@ -48,6 +48,17 @@ test('Responses and Chat hash only stable system/tools, expose cache-key presenc
   }
 });
 
+test('Responses fingerprints system and developer input items without hashing user or tool results',async()=>{
+  const f=fixture(), prompts=[{role:'developer',content:'SYSTEM SECRET'},{role:'system',content:'DELTA SECRET'}];
+  for (const [i, instructions] of [undefined,undefined,'BASE SECRET'].entries()) {
+    const payload=freeze({instructions,input:[prompts[0],{role:'user',content:`USER SECRET ${i}`},prompts[1],{type:'function_call_output',output:`TOOL SECRET ${i}`}],tools:[]});
+    await f.emit('before_provider_request',{payload},ctx('openai-responses'));
+    await f.emit('message_end',message());
+    assert.equal(f.posts[i].system_sha256,hash(instructions?[instructions,...prompts]:prompts));
+    assert.doesNotMatch(JSON.stringify(f.posts[i]),/SECRET/);
+  }
+});
+
 test('native cache TTLs and top-level/system/tool/message breakpoints are inspected without overrides',async()=>{
   for(const [ttl,expected] of [[undefined,'ephemeral_5m'],['5m','ephemeral_5m'],['1h','ephemeral_1h'],['SECRET','unknown']]){
     const cc={type:'ephemeral',...(ttl===undefined?{}:{ttl})},payload=freeze({cache_control:cc,system:[{text:'SECRET',cache_control:cc}],tools:[{name:'tool',cache_control:cc}],messages:[{role:'user',content:[{text:'SECRET',cache_control:cc}]}]}),f=fixture();

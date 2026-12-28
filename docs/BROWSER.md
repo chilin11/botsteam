@@ -55,7 +55,7 @@ PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主�
 
 显示口径（桌面与 Android 一致）：只显示**总 Token**（十进制 K/M/B，中英文相同）和**缓存率** = 缓存读 ÷（输入 + 缓存读 + 缓存写）；无输入侧 Token 时不显示缓存率，部分命中不取整成 0% 或 100%。桌面“本轮用量”只显示当前轮（如 `11.16M Tokens · 缓存 95%`），不读会话用量，也不再有“截至本轮累计 / 本会话累计”行。Android 每轮下方显示“本轮用量 X tokens · 缓存 N%”（仅本轮），点按打开后台任务并定位到该轮的各 Bot 用量；后台任务顶部保留会话累计卡（总量 + 轮数 + 缓存率 + 不完整原因）。电脑端旧版本没有会话接口（404）时 Android 退回逐轮显示，绝不在客户端自行求和。
 
-- 每 Run 只取最后一份 `context_usage`（按 `ix_events_task` 逐 Run 取最新一条，不再对整张 events 表开窗；正式库副本上最大会话 46 轮由 984ms 降到 22ms，结果逐字节一致），绝不累加过程累计快照。
+- 每 Run 只取最后一份 `context_usage`（按 `ix_events_task` 逐 Run 取最新一条，不再对整张 events 表开窗），绝不累加过程累计快照。
 - 续聊先读取会话基线并扣除旧轮用量；基线丢失/计数回退标 unknown，不冒充零。
 - Run 记录显式 `usage_scope` / `usage_final`；旧版累计或无效记录不计入精确总量，未取得最终快照标 partial。
 - 展开每 Bot 一行：实际模型、总 Token、缓存率；输入/输出/缓存读写精确值在悬停提示里。缺失/partial 只显示已知小计与说明。
@@ -63,13 +63,13 @@ PI-Desktop 的 Electron/CDP 架构经过源码核对。本实现不依赖其主�
 
 ## 许可证与复现
 
-独立复用 PI-Desktop `79fb39b` 的 `browser-cdp.ts`，适用 **LGPLv3，不是 MIT**。未修改源 TS、机械转译 CJS、完整许可证、GPLv3 附文、NOTICE 和转译脚本位于 `desktop/vendor/pi-browser-cdp/`。App 使用 `asar:false`，附带宿主源码与锁定构建清单，允许替换/调试模块；重新签名不等于公证。
+浏览器控制模块基于 PI-Desktop `79fb39b` 的 `browser-cdp.ts`，独立适用 **LGPLv3**。BotsTeam 对隐藏窗口截图、焦点模拟、CDP 会话与截图尺寸、表单输入和无障碍树做了修改，详见 [NOTICE](../desktop/vendor/pi-browser-cdp/NOTICE)。[模块目录](../desktop/vendor/pi-browser-cdp/)保留修改后的 TypeScript 源码、转译后的 CJS、LGPLv3 和 GPLv3 全文。App 使用 `asar:false`，随包提供宿主源码、转译脚本与锁定构建清单，允许替换和调试模块。
 
 ```sh
 npm ci
 npm run desktop:test
 BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...
-node --test scripts/*.test.cjs
+npm run test:node
 ./scripts/build-app.sh
 BOTSTEAM_DMG_NO_FINDER=1 ./scripts/build-dmg.sh
 ```
@@ -78,4 +78,4 @@ Go 的 `TestBundledBrowserUsesRealChromiumAndDoesNotPersistPageData` 使用真�
 
 ## Windows 适配边界
 
-Electron/Chromium、WebContentsView/CDP 和现有网页界面可跨平台复用，无需另写 Windows 前端。但当前发行与实测仍仅为 macOS：Windows 还需要官方 Pi Windows 可执行文件、Go/Pi 进程树清理（当前使用 Unix PGID，需改成 Windows Job Object 等机制）、路径/权限差异、原生 Computer Use 替代 JXA，以及 Windows 安装包/签名和真机回归。换成 Electron 缩小了宿主/UI 的适配范围，不代表更改打包平台即可得到已验证的 Windows 版本。
+[Windows x64 便携包](design/windows-support.md)与 macOS 共用 Electron/Chromium、WebContentsView 和 CDP。Windows 构建按清单下载并校验完整的官方 Pi 发行包；Go 后端通过 [Windows Job Object](../internal/process/process_windows.go) 管理子进程树。浏览器控制不需要桌面输入权限，原生 Computer Use 仅支持 macOS。

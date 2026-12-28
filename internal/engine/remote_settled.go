@@ -23,17 +23,27 @@ type remoteSettled struct {
 	Reply     string                `json:"reply"`
 }
 
+// Keep the closing checks in the member summary before its first size limit.
+// task_result still uses the terminal marker to distinguish a partial summary.
+func settledSummary(t *core.Task, text string) string {
+	const marker = "\n[bounded]"
+	if t.ParentID != "" && len(text) > 8192 {
+		return recapExcerpt(text, 8192-len(marker)) + marker
+	}
+	return store.BoundText(text, 8192)
+}
+
 // settledTerminal is the clean-turn status shared by local and remote finalization.
 func settledTerminal(t *core.Task, finalText, loopFailure string) (core.TaskStatus, string, string) {
 	status, reason := core.TaskCompleted, ""
-	summary := loopSummary(t, loopFailure, store.BoundText(strings.TrimSpace(finalText), 8192))
+	summary := loopSummary(t, loopFailure, settledSummary(t, strings.TrimSpace(finalText)))
 	if needsCapabilityEscalation(t, summary) {
 		status = core.TaskFailed // model turn settled, but its work is not a successful dependency
 		reason = "Capability escalation requested; see the persisted delivery"
 	}
 	if loopFailure != "" {
 		status, reason = core.TaskFailed, loopFailure
-		summary = store.BoundText(loopFailure+"\n"+strings.TrimSpace(finalText), 8192)
+		summary = settledSummary(t, loopFailure+"\n"+strings.TrimSpace(finalText))
 	}
 	return status, summary, reason
 }

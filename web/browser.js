@@ -272,8 +272,26 @@
       this.presentation = "";
     }
     schedule() { if (this.frame) return; this.frame = requestAnimationFrame(() => { this.frame = null; this.present(); }); }
+    // Closing the panel while Browser is shown gives the keyboard back to the
+    // composer; switching to another workbench tab does not.
+    trackPanel() {
+      const shown = !!this.o.visible(), closed = this.panelShown && !shown;
+      this.panelShown = shown;
+      if (!closed) return;
+      const byId = id => document.getElementById?.(id) || null, drawer = byId("files-drawer");
+      if (drawer && !drawer.classList.contains("open")) this.focusComposer(byId("chat-input-text"), drawer);
+    }
+    focusComposer(input, drawer) {
+      if (!input || input.disabled || input.readOnly || !input.getClientRects().length) return;
+      if ([...document.querySelectorAll(`${OVERLAYS}, dialog[open]`)].some(el => el.getClientRects().length > 0)) return;
+      // The user already went on typing somewhere else.
+      const active = document.activeElement;
+      if (active && !drawer.contains(active) && active.matches?.("input, textarea, select, [contenteditable='true']")) return;
+      input.focus({ preventScroll: true });
+    }
     present() {
       this.renderMute();
+      this.trackPanel();
       if (!this.scope) return;
       const slot = this.o.slot(), rect = slot?.getBoundingClientRect();
       const overlay = [...document.querySelectorAll(OVERLAYS)].some(el => el.getClientRects().length > 0);

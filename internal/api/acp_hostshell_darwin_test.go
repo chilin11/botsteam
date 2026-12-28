@@ -67,11 +67,8 @@ func TestHostShellApprovalAndProcess(t *testing.T) {
 		}()
 		select {
 		case req := <-pending:
-			if req.Resource != command || !strings.Contains(req.Reason, dir) || req.AllowedScopes[0] != "once" || req.RunAllowed {
+			if req.Resource != command || !strings.Contains(req.Reason, dir) || req.Capability != "shell" || req.AllowedScopes[0] != "" || !req.RunAllowed {
 				t.Fatalf("approval: %+v", req)
-			}
-			if b.ResolveScope(req.ID, true, "run") == nil {
-				t.Fatal("run-wide approval accepted")
 			}
 			if change != nil {
 				change()
@@ -132,5 +129,69 @@ func TestHostShellApprovalAndProcess(t *testing.T) {
 		}
 	}); !errors.Is(got.err, errHostShellDir) {
 		t.Fatal(got)
+	}
+}
+
+func TestHostShellPermissionPolicy(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode string
+		project    []string
+		auto       bool
+		prompts    int
+	}{
+		{name: "trusted", mode: "trusted"},
+		{name: "ask", mode: "ask", prompts: 1},
+		{name: "files", mode: "files", prompts: 1},
+		{name: "project grant", mode: "ask", project: []string{"shell"}},
+		{name: "project overrides trusted", mode: "trusted", project: []string{}, prompts: 1},
+		{name: "automatic run", mode: "ask", auto: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b *permissions.Broker
+			prompts := 0
+			var status string
+			b = permissions.New(time.Second, func(req permissions.Request) {
+				status = req.Status
+				if status == "pending" {
+					prompts++
+					if err := b.ResolveScope(req.ID, true, "run"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if err := b.SetDefaultMode(tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if tc.project != nil {
+				if err := b.SetPolicy(permissions.Policy{ProjectID: "p", Root: root, Capabilities: tc.project}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := permissions.Run{Root: root, ProjectID: "p", TaskID: "t", RunID: "r", ToolCapabilities: []string{"shell"}, AutoApprove: tc.auto}
+			token, cleanup := b.Register(t.Context(), run)
+			defer cleanup()
+			shell := hostShell{broker: b, token: token, root: info, active: func(string, string) bool { return true }}
+			for _, command := range []string{"printf first", "printf second"} {
+				got, err := shell.call(t.Context(), sshmcp.HostShellInput{Command: command, TimeoutSeconds: 5})
+				if err != nil || got.ExitCode != 0 || !strings.HasSuffix(got.Output, strings.TrimPrefix(command, "printf ")) {
+					t.Fatalf("%s: %+v, %v", command, got, err)
+				}
+			}
+			want := "allowed_policy"
+			if tc.prompts > 0 {
+				want = "allowed_run"
+			}
+			if prompts != tc.prompts || status != want {
+				t.Fatalf("prompts=%d final=%s, want %d and %s", prompts, status, tc.prompts, want)
+			}
+		})
 	}
 }

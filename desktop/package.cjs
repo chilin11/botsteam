@@ -77,12 +77,10 @@ async function packageDesktop() {
   const stage = path.join(temporary, 'app');
   try {
     await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
-    for (const name of ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'browser-picker.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'unresponsive.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'notifications.cjs', 'quick-entry.cjs', 'transpile-vendor.cjs', 'vendor']) {
+    for (const name of ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'browser-picker.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'unresponsive.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'notifications.cjs', 'quick-entry.cjs', 'tray.cjs', 'transpile-vendor.cjs', 'vendor']) {
       await fs.cp(path.join(__dirname, name), path.join(stage, 'desktop', name), { recursive: true });
     }
     await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: manifest.name, productName: 'BotsTeam', version: manifest.version, main: manifest.main }));
-    await fs.mkdir(path.join(stage, 'build-source'));
-    for (const name of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(root, name), path.join(stage, 'build-source', name));
     let plist;
     let windowsPiResource;
     if (target.platform === 'darwin') {
@@ -103,17 +101,33 @@ async function packageDesktop() {
       // extendInfo intentionally preserves the historical CFBundleIconFile=AppIcon.
       await fs.copyFile(path.join(root, 'build/AppIcon.icns'), path.join(resources, 'AppIcon.icns'));
       await fs.copyFile(path.join(root, 'resources/packaging/PkgInfo'), path.join(app, 'Contents/PkgInfo'));
+      for (const name of ['trayTemplate.png', 'trayTemplate@2x.png']) await fs.copyFile(path.join(root, 'resources/packaging', name), path.join(resources, name));
+      // Only the .app is distributed, so Electron's notices beside it must move inside. On Windows the whole directory ships.
+      for (const [from, to] of [['LICENSE', 'electron-LICENSE.txt'], ['LICENSES.chromium.html', 'LICENSES.chromium.html']]) await fs.copyFile(path.join(output[0], from), path.join(resources, to));
     } else {
       resources = path.join(output[0], 'resources');
       await validatePEFile(path.join(output[0], 'BotsTeam.exe'));
       await validatePEFile(path.join(resources, 'BotsTeam-backend.exe'));
       await verifyDirectory(path.join(resources, 'pi-engine'));
     }
-    await fs.copyFile(path.join(root, 'internal/modelcatalog/LICENSE'), path.join(resources, 'models.dev-LICENSE.txt'));
-    await fs.copyFile(path.join(root, 'internal/modelcatalog/README.md'), path.join(resources, 'models.dev-NOTICE.md'));
+    await writeBuildSource(root, resources);
+    await writeLicenses(root, resources);
     console.log(`Packaged ${target.platform === 'darwin' ? 'BotsTeam.app' : output[0]} (unarchived LGPL source/module included; no developer node_modules).`);
   } finally { await fs.rm(temporary, { recursive: true, force: true }); }
 }
 
-module.exports = { resolveTarget, createPackagerOptions, validateWindowsInputs, validatePluginInputs };
+// NOTICE promises these manifests for rebuilding the LGPL module. They are written into
+// the packaged app because @electron/packager always drops a staged package-lock.json.
+async function writeBuildSource(root, resources) {
+  const directory = path.join(resources, 'app/build-source');
+  await fs.mkdir(directory, { recursive: true });
+  for (const name of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(root, name), path.join(directory, name));
+}
+
+async function writeLicenses(root, resources) {
+  for (const [from, to] of [['LICENSE', 'LICENSE'], ['THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'], ['resources/packaging/PI-ENGINE-LICENSE.txt', 'PI-ENGINE-LICENSE.txt'],
+    ['internal/modelcatalog/LICENSE', 'models.dev-LICENSE.txt'], ['internal/modelcatalog/README.md', 'models.dev-NOTICE.md']]) await fs.copyFile(path.join(root, from), path.join(resources, to));
+}
+
+module.exports = { resolveTarget, createPackagerOptions, validateWindowsInputs, validatePluginInputs, writeBuildSource, writeLicenses };
 if (require.main === module) packageDesktop().catch(error => { console.error(error.message); process.exitCode = 1; });

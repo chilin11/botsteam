@@ -11,8 +11,7 @@ redirects. Refresh is process-local; restart restores the bundled snapshot.
 Failures preserve the previous valid generation. No automatic background fetch.
 
 The Go resolver was written for BotsTeam, informed by PI-Desktop's public
-models.dev catalog design (`chilin11/PI-Desktop`, commit
-`cb88131b34680afd45d931a37d4bd0a7893f29ed`); no source or private config is copied.
+models.dev catalog design; no upstream source or private configuration was copied.
 Only exact IDs and publisher/endpoint identities are used. A known provider is
 kept scoped to that provider; an unanchored relay can use matching official
 publisher records, otherwise matching records must agree per capacity field.

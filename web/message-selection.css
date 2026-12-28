@@ -1,0 +1,10 @@
+/* Quote / side-chat buttons beside a passage selected in a public reply. Above the
+   narrow-screen workbench drawer (65), below modal dialogs (100). */
+.message-selection-bar { position: fixed; z-index: 70; display: flex; gap: 2px; width: max-content; max-width: calc(100vw - 16px); padding: 3px; border: 1px solid var(--border-medium); border-radius: var(--radius-sm); background: var(--bg-card); box-shadow: var(--shadow-pop); animation: message-selection-in var(--duration-fast) ease-out; }
+.message-selection-action { min-height: 28px; padding: 3px 10px; border-radius: 5px; color: var(--text-main); font-size: 12px; line-height: 1.5; white-space: nowrap; user-select: none; -webkit-user-select: none; }
+.message-selection-action:hover:not(:disabled) { background: var(--bg-hover); }
+.message-selection-action:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -1px; }
+@keyframes message-selection-in { from { opacity: 0; } }
+@media (pointer: coarse) { .message-selection-action { min-height: 40px; padding-inline: 14px; } }
+@media (prefers-reduced-motion: reduce) { .message-selection-bar { animation: none; } }
+@media (forced-colors: active) { .message-selection-action:focus-visible { outline-color: currentColor; } }

@@ -166,7 +166,7 @@ func run() error {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 	defer listener.Close()
-	baseURL := localBackendURL(listener.Addr().(*net.TCPAddr))
+	baseURL := backendOrigin(addr, listener.Addr().(*net.TCPAddr))
 	var eventEngine atomic.Pointer[engine.Engine]
 	broker := permissions.New(2*time.Minute, func(request permissions.Request) {
 		raw, _ := json.Marshal(request)
@@ -255,6 +255,7 @@ func run() error {
 				}
 			}
 		},
+		SideChat:   &engine.SideChatHost{Broker: broker, BridgeURL: baseURL + "/api/runtime", ExtensionPath: extensionPath, Connection: remote.Connection},
 		PrepareRun: preparer.prepare,
 	})
 	eventEngine.Store(eng)
@@ -307,6 +308,7 @@ func run() error {
 	defer cancel()
 	stopReconcile()
 	taskErr := eng.Close(shutdownCtx)
+	srv.Close()
 	// Shutdown waits for active handlers; the hidden renderer and mobile clients
 	// can still be holding event streams and host polls open after workers stop.
 	stopRequests()

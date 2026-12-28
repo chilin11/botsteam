@@ -311,7 +311,11 @@ func (s *Server) prepareRestoreFile(ctx context.Context, root string, f *restore
 	if !managed && s.allowedFile(root, f.Path) != nil {
 		return "unsupported_file_type"
 	}
-	if modeB != "100644" && modeB != "100755" || modeA != "" && modeA != modeB {
+	validMode := func(m string) bool { return m == "100644" || m == "100755" }
+	if modeA == "" && modeB == "" {
+		return "unsupported_file_type"
+	}
+	if modeA != "" && !validMode(modeA) || modeB != "" && !validMode(modeB) || (modeA != "" && modeB != "" && modeA != modeB) {
 		return "unsupported_file_type"
 	}
 	if len(chain) == 0 {
@@ -322,26 +326,30 @@ func (s *Server) prepareRestoreFile(ctx context.Context, root string, f *restore
 		return "unsupported_file_type"
 	}
 	after, present, err := gitref.ReadReviewBlob(ctx, root, b, f.Path, maxFileBytes)
-	if err != nil || !present || !isText(old) || !isText(after) || credentialLine.Match(old) || credentialLine.Match(after) || auditSecret(string(old)) || auditSecret(string(after)) {
+	if err != nil || present != (modeB != "") || !isText(old) || !isText(after) || credentialLine.Match(old) || credentialLine.Match(after) || auditSecret(string(old)) || auditSecret(string(after)) {
 		return "unsupported_file_type"
+	}
+	effectiveMode := modeB
+	if effectiveMode == "" {
+		effectiveMode = modeA
 	}
 	hash, have := fileVersion(old), exists
 	f.Mode = chain[0].Mode
-	if f.Mode&^0777 != 0 || ((f.Mode&0100) != 0) != (modeB == "100755") {
+	if f.Mode&^0777 != 0 || ((f.Mode&0100) != 0) != (effectiveMode == "100755") {
 		return "unsupported_file_type"
 	}
 	for _, n := range chain {
-		if !n.Published || n.BeforeExists != have || n.BeforeRawSHA256 != hash || !n.AfterExists || n.Mode != f.Mode {
+		if !n.Published || n.BeforeExists != have || n.BeforeRawSHA256 != hash || n.Mode != f.Mode {
 			return "untracked_or_external_edits"
 		}
 		have, hash = n.AfterExists, n.AfterRawSHA256
 	}
-	if hash != fileVersion(after) {
+	if have != present || hash != fileVersion(after) {
 		return "untracked_or_external_edits"
 	}
-	f.current, f.target, f.CurrentExists, f.TargetExists = after, old, true, exists
+	f.current, f.target, f.CurrentExists, f.TargetExists = after, old, present, exists
 	if undo {
-		f.current, f.target, f.CurrentExists, f.TargetExists = old, after, exists, true
+		f.current, f.target, f.CurrentExists, f.TargetExists = old, after, exists, present
 	}
 	if !f.CurrentExists {
 		f.Action = "create"

@@ -69,7 +69,15 @@ async function inventory(directory, prefix = '') {
   return result.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
+// The release's GPL-2.0 example must not be shipped; everything else stays as extracted.
+async function removeExcluded(directory) {
+  for (const name of manifest.excluded) await fs.rm(path.join(directory, name), { recursive: true });
+}
+
 async function validatePiDirectory(directory) {
+  for (const name of manifest.excluded) {
+    if (await fs.lstat(path.join(directory, name)).catch(error => { if (error.code !== 'ENOENT') throw error; })) throw new Error(`Excluded path present in Pi directory: ${name}`);
+  }
   const files = await inventory(directory);
   for (const name of manifest.requiredFiles) {
     if (!files.some(file => file.path === name && file.bytes > 0)) throw new Error(`Incomplete Pi directory: missing ${name}`);
@@ -86,11 +94,12 @@ async function validatePiDirectory(directory) {
 }
 
 function provenanceHeader() {
-  return { schema: manifest.schema, version: manifest.version, sourceCommit: manifest.sourceCommit, sourceURL: manifest.sourceURL, asset: selectAsset() };
+  return { schema: manifest.schema, version: manifest.version, sourceCommit: manifest.sourceCommit, sourceURL: manifest.sourceURL, asset: selectAsset(), excluded: manifest.excluded };
 }
 
 async function prepareDirectory(directory, archive) {
   await verifyArchive(archive);
+  await removeExcluded(directory);
   const files = await validatePiDirectory(directory);
   const provenance = { ...provenanceHeader(), files };
   await fs.writeFile(path.join(directory, manifest.provenanceFile), `${JSON.stringify(provenance, null, 2)}\n`);
@@ -135,5 +144,5 @@ async function main(args) {
   else throw new Error('Usage: node scripts/fetch-pi-windows.cjs download | prepare <extracted-directory> <verified-zip> | verify <pi-directory>');
 }
 
-module.exports = { selectAsset, verifyArchive, assertPE, validatePEFile, validatePiDirectory, inventory, provenanceHeader, prepareDirectory, verifyDirectory, main };
+module.exports = { selectAsset, verifyArchive, assertPE, validatePEFile, removeExcluded, validatePiDirectory, inventory, provenanceHeader, prepareDirectory, verifyDirectory, main };
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });

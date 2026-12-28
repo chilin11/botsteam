@@ -26,6 +26,8 @@ func HelperMain(args []string, in io.Reader, out io.Writer) (bool, error) {
 	switch args[1] {
 	case runGuardCommand, "ssh-mcp-guard", "ssh-coordinator-mcp-guard":
 		return true, SSHRunGuard(in, out)
+	case mcpLazyCommand:
+		return true, mcpLazyMain(args[2:], in, out)
 	case mcpExecCommand:
 		return true, mcpExec(args[2:])
 	case mcpHTTPCommand:

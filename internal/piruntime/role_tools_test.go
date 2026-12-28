@@ -16,7 +16,7 @@ import (
 )
 
 // Inspect the REAL bundled Pi's request schemas, not a JS mock of the SDK.
-func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) {
+func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionToolSchemas(t *testing.T) {
 	pi, _ := filepath.Abs("../../resources/pi-engine/pi")
 	extension, _ := filepath.Abs("../../resources/extensions/control-entry.ts")
 	if _, err := os.Stat(pi); err != nil {
@@ -31,6 +31,11 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 		{"files", `["files"]`, true, false, false, false, false},
 		{"browser", `["browser"]`, false, false, true, false, false},
 		{"member", `["files"]`, true, false, false, false, false},
+		{"deferred", `["browser"]`, false, false, true, false, false},
+		{"disabled", `[]`, false, false, false, false, false},
+		{"read-only", `["browser"]`, false, false, true, false, false},
+		{"review", "null", false, false, false, false, false},
+		{"ssh", `["browser"]`, false, false, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			received := make(chan map[string]bool, 4)
@@ -74,7 +79,21 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed local fixture", ExtensionPath: extension, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: map[string]string{"PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:1/api/runtime", "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOLSET": toolset, "BOTSTEAM_TOOL_CAPABILITIES": tc.caps, "BOTSTEAM_CODE_QUERY": "1"}})
+			env := map[string]string{"PI_OFFLINE": "1", "BOTSTEAM_BRIDGE_URL": "http://127.0.0.1:1/api/runtime", "BOTSTEAM_RUN_TOKEN": "fixture", "BOTSTEAM_TOOLSET": toolset, "BOTSTEAM_TOOL_CAPABILITIES": tc.caps, "BOTSTEAM_CODE_QUERY": "1"}
+			switch tc.name {
+			case "deferred", "disabled", "read-only", "review", "ssh":
+				env["BOTSTEAM_DEFER_TOOLS"] = "1"
+			}
+			if tc.name == "read-only" {
+				env["BOTSTEAM_READ_ONLY"] = "1"
+			}
+			if tc.name == "review" {
+				env["BOTSTEAM_REVIEW_ONLY"] = "1"
+			}
+			if tc.name == "ssh" {
+				env["BOTSTEAM_SSH_TOOLS"] = `["Browser","BrowserPreview","web_search","web_fetch"]`
+			}
+			client, err := piruntime.NewClient(piruntime.Config{PiPath: pi, WorkDir: dir, AgentDir: agent, SystemPrompt: "fixed local fixture", ExtensionPath: extension, ProviderID: "p", ModelID: "m", ThinkingLevel: "off", Env: env})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,10 +113,18 @@ func TestBundledPiRoleCapabilitiesFilterNativeAndExtensionSchemas(t *testing.T) 
 			case <-ctx.Done():
 				t.Fatal("no model request observed")
 			}
+			if env["BOTSTEAM_DEFER_TOOLS"] == "1" {
+				for name, want := range map[string]bool{"Browser": tc.browser, "BrowserPreview": tc.browser && tc.name != "ssh", "web_search": tc.name != "review", "web_fetch": tc.name != "review", "GenerateImages": tc.name == "read-only", "tool_search": tc.name == "deferred" || tc.name == "disabled"} {
+					if names[name] != want {
+						t.Errorf("first request tool %s available=%t, want %t: %v", name, names[name], want, names)
+					}
+				}
+				return
+			}
 			if names["code_query"] != tc.files {
 				t.Errorf("code_query available=%t, want %t", names["code_query"], tc.files)
 			}
-			for name, want := range map[string]bool{"read": tc.files, "edit": tc.files, "write": tc.files, "grep": tc.files, "find": tc.files, "ls": tc.files, "bash": tc.shell, "Browser": tc.browser, "BrowserPreview": tc.browser, "web_search": true, "computer_screenshot": tc.computer, "computer_action": tc.computer, "delegate_tasks": tc.planning, "team_list": tc.planning, "task_result": true, "memory_search": true, "skill_read": true, "todo_write": true} {
+			for name, want := range map[string]bool{"read": tc.files, "edit": tc.files, "write": tc.files, "grep": tc.files, "find": tc.files, "ls": tc.files, "bash": tc.shell, "Browser": tc.browser, "BrowserPreview": tc.browser, "web_search": true, "web_fetch": true, "computer_screenshot": tc.computer, "computer_action": tc.computer, "delegate_tasks": tc.planning, "team_list": tc.planning, "task_result": true, "memory_search": true, "skill_read": true, "todo_write": true} {
 				if names[name] != want {
 					t.Errorf("tool %s available=%t, want %t", name, names[name], want)
 				}

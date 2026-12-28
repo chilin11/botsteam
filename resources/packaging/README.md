@@ -4,7 +4,11 @@
 - `AppIcon.png`: normalized 1024 × 1024 RGBA icon with transparent margins.
 - `AppIcon.icns`: shipping macOS icon, including all ten standard 1×/2× slots.
 
-Regenerate on macOS with Python 3, Pillow, and `iconutil`:
+- `trayTemplate.svg`: source of the macOS menu bar icon. `trayTemplate.png` and
+  `trayTemplate@2x.png` are its 18 × 18 and 36 × 36 renders; macOS uses only their
+  alpha channel, so re-render both after changing the SVG.
+
+Regenerate the app icon on macOS with Python 3, Pillow, and `iconutil`:
 
 ```sh
 python3 scripts/make-icon.py

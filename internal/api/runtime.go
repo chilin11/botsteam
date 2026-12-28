@@ -157,6 +157,10 @@ func (s *Server) runtimeProject(ctx context.Context, id string) (*core.Project, 
 }
 
 func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permissions.Run) {
+	if run.IsSideChat() {
+		s.sideChatRuntime(w, r, run)
+		return
+	}
 	if r.Method != "POST" {
 		writeError(w, 405, "POST required")
 		return
@@ -193,7 +197,7 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 	defer stop()
 	if run.WorkspaceMissing != "" {
 		switch r.URL.Path {
-		case "/api/runtime/ssh-tool", "/api/runtime/file", "/api/runtime/browser", "/api/runtime/catalog", "/api/runtime/authorize":
+		case "/api/runtime/ssh-tool", "/api/runtime/file", "/api/runtime/read-version", "/api/runtime/browser", "/api/runtime/catalog", "/api/runtime/authorize":
 			writeError(w, 403, missingWorkspaceMessage(run.WorkspaceMissing))
 			return
 		}
@@ -226,6 +230,12 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			return
 		}
 		s.serveRuntimeFile(ctx, w, r, run)
+	case "/api/runtime/read-version":
+		var raw json.RawMessage
+		if !decodeToolEnvelope(w, r, &raw) {
+			return
+		}
+		s.serveReadVersionCheck(ctx, w, run, raw)
 	case "/api/runtime/model-observation":
 		s.serveModelObservation(w, r.WithContext(ctx), run)
 	case "/api/runtime/browser":
@@ -403,6 +413,23 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 			s.serveCodeQuery(ctx, w, run, req.Args)
 			return
 		}
+		switch req.Name {
+		case "read_batch":
+			s.serveReadBatch(ctx, w, run, req.CallID, req.Args)
+			return
+		case "code_context":
+			s.serveCodeContext(ctx, w, run, req.Args)
+			return
+		case "test_impact":
+			s.serveTestImpact(ctx, w, run, req.Args)
+			return
+		case "git_inspect":
+			s.serveGitInspect(ctx, w, run, req.Args)
+			return
+		case "apply_patch":
+			s.serveApplyPatch(ctx, w, run, req.CallID, req.Args)
+			return
+		}
 		if req.Name == "GenerateImages" {
 			s.serveGenerateImages(ctx, w, r, run, req.CallID, req.Args)
 			return
@@ -426,6 +453,9 @@ func (s *Server) serveRuntime(w http.ResponseWriter, r *http.Request, run permis
 		}
 		var err error
 		switch req.Name {
+		case "web_fetch":
+			s.serveWebFetch(ctx, w, run, req.Args)
+			return
 		case "web_search":
 			s.serveWebSearch(ctx, w, run, req.Args)
 			return
@@ -546,7 +576,7 @@ func missingWorkspaceMessage(path string) string {
 // workspaceRuntimeTool reports bridge tools that need the project folder.
 func workspaceRuntimeTool(name string, args json.RawMessage) bool {
 	switch name {
-	case "preview_file", "BrowserPreview", "preview_service", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls", "code_query", "repo_map":
+	case "preview_file", "BrowserPreview", "preview_service", "plugin_call", "computer_screenshot", "computer_action", "grep", "find", "ls", "code_query", "repo_map", "read_batch", "code_context", "test_impact", "git_inspect", "apply_patch":
 		return true
 	case "GenerateImages":
 		var req struct {

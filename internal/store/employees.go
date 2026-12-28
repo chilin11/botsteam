@@ -18,6 +18,50 @@ const employeeColumns = `id, name, role, avatar, task_level, provider_id, model_
 
 var ErrInvalidDispatchFocus = fmt.Errorf("dispatch_focus must be a valid UTF-8 string of at most %d bytes", core.MaxDispatchFocusBytes)
 
+type EmployeeVersion struct {
+	ID        string    `json:"id"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+var ErrEmployeeChanged = errors.New("employee changed; reload and review the selection")
+var ErrCompactionBatch = errors.New("invalid compaction batch")
+
+// A zero target turns compaction off without erasing each role's threshold.
+func (s *Store) SetEmployeeCompaction(ctx context.Context, versions []EmployeeVersion, target int) (time.Time, error) {
+	if len(versions) == 0 || len(versions) > 128 || target != 0 && (target < 50 || target > 90) {
+		return time.Time{}, ErrCompactionBatch
+	}
+	seen := map[string]bool{}
+	for _, v := range versions {
+		if v.ID == "" || seen[v.ID] || v.UpdatedAt.IsZero() {
+			return time.Time{}, ErrCompactionBatch
+		}
+		seen[v.ID] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC()
+	for _, v := range versions {
+		var stamp time.Time
+		err := tx.QueryRowContext(ctx, `SELECT updated_at FROM employees WHERE id=?`, v.ID).Scan(&stamp)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !stamp.Equal(v.UpdatedAt)) {
+			return time.Time{}, ErrEmployeeChanged
+		}
+		if err != nil {
+			return time.Time{}, err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE employees SET auto_compact=?, compact_threshold=COALESCE(NULLIF(?,0),compact_threshold), updated_at=? WHERE id=?`, target != 0, target, now, v.ID); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return now, tx.Commit()
+}
+
 func (s *Store) GetEmployee(ctx context.Context, id string) (*core.Employee, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

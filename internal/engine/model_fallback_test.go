@@ -226,6 +226,70 @@ func TestModelFallbackContinuesSameTaskOnceOnSameBot(t *testing.T) {
 	}
 }
 
+func TestModelFallbackRestoresOnlyConfirmedInputsInOrder(t *testing.T) {
+	e, s, _, runs := fallbackFixture(t, "offline-model", "429 rate limit")
+	e.opts.PrepareRun = func(ctx context.Context, task *core.Task, _ *core.Project, emp *core.Employee, run string) (RunSetup, error) {
+		if emp.ModelID != "offline-model" {
+			return RunSetup{}, nil
+		}
+		if _, err := s.QueueSteer(ctx, "steer_confirmed", task.ID, run, "保留已有文件"); err != nil {
+			return RunSetup{}, err
+		}
+		m, err := s.ClaimSteer(ctx, task.ID, run)
+		if err != nil || m == nil {
+			return RunSetup{}, fmt.Errorf("claim: %v", err)
+		}
+		if err = e.observeSteerText(task.ID, run, liveSteerWire(m)); err != nil {
+			return RunSetup{}, err
+		}
+		q, err := e.CreateQuestion(ctx, task.ID, run, "choose", QuestionInput{Question: "如何交付？", Options: []QuestionOption{{Label: "仅本机", Description: "不上传远端"}, {Label: "UNSELECTED"}}})
+		if err != nil {
+			return RunSetup{}, err
+		}
+		choice := 0
+		if _, err = e.ResolveQuestion(ctx, q.ID, task.ID, run, QuestionAnswer{ChoiceIndex: &choice}); err != nil {
+			return RunSetup{}, err
+		}
+		if _, err = s.QueueSteer(ctx, "steer_uncertain", task.ID, run, "UNCERTAIN"); err != nil {
+			return RunSetup{}, err
+		}
+		if _, err = s.ClaimSteer(ctx, task.ID, run); err != nil {
+			return RunSetup{}, err
+		}
+		_, err = s.QueueSteer(ctx, "steer_latest", task.ID, run, "先只做检查")
+		return RunSetup{}, err
+	}
+	ctx := t.Context()
+	task, err := e.SubmitTask(ctx, SubmitTaskRequest{ProjectID: "proj_botsteam", Mode: core.ModeDirect, Title: "打包应用"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := awaitTask(t, s, task.ID)
+	got := runs()
+	if final.Status != core.TaskCompleted || len(got) != 2 {
+		t.Fatal(final.ResultSummary, len(got))
+	}
+	prompt := got[1].Prompt
+	at := strings.Index(prompt, "打包应用")
+	if at < 0 {
+		t.Fatal("missing original request")
+	}
+	for _, want := range []string{"保留已有文件", "如何交付？", "仅本机", "不上传远端", "先只做检查"} {
+		if strings.Count(prompt, want) != 1 || strings.Index(prompt, want) <= at {
+			t.Fatalf("missing, repeated or misplaced %q: %s", want, prompt)
+		}
+		at = strings.Index(prompt, want)
+	}
+	for _, unwanted := range []string{"steer_confirmed", "UNCERTAIN", "UNSELECTED"} {
+		if strings.Contains(prompt, unwanted) {
+			t.Fatal("unexpected restored input:", unwanted)
+		}
+	}
+	if m, err := s.GetSteer(ctx, "steer_confirmed"); err != nil || m == nil || m.Status != "delivered" {
+		t.Fatal("confirmed message replayed", m, err)
+	}
+}
+
 func TestModelFallbackNeverChains(t *testing.T) {
 	e, s, emp, runs := fallbackFixture(t, "*", `503 {"type":"error","error":{"type":"overloaded_error"}}`)
 	emp.FallbackThinkingLevel = "low"
@@ -324,6 +388,59 @@ func TestModelFallbackDecisionGuards(t *testing.T) {
 	}
 	if reason := e.fallbackAdmission(live, task, p, &core.Employee{ID: "bot", Role: "leader", ProviderID: core.ACPProviderID, ModelID: "m"}); reason != "antigravity_not_allowed" {
 		t.Fatalf("ACP fallback without an interactive grant: %q", reason)
+	}
+}
+
+func TestPausedCoordinatorDoesNotSwitchModelOrAccount(t *testing.T) {
+	e, s, emp, _ := fallbackFixture(t, "", "")
+	ctx := t.Context()
+	p, err := s.GetProject(ctx, "proj_botsteam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &core.Task{ID: "coordinator", ProjectID: p.ID, AssignedEmployeeID: "bot_leader", Mode: core.ModeLeader, Title: "Coordinate"}
+	if err := s.CreateTask(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	child := &core.Task{ID: "member", ParentID: root.ID, ProjectID: p.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Title: "Implement"}
+	if err := s.CreateTask(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	j := &job{ctx: ctx}
+	failure := &piruntime.Failure{Source: "model", Code: "quota"}
+	if e.fallbackAfter(ctx, j, root, p, emp, "run", failure, true) == nil {
+		t.Fatal("fixture has no eligible fallback")
+	}
+	if _, err := s.InterruptControl(ctx, child.ID, "", "stop"); err != nil {
+		t.Fatal(err)
+	}
+	if e.fallbackAfter(ctx, j, root, p, emp, "run", failure, true) != nil {
+		t.Fatal("model fallback after user pause")
+	}
+	e.opts.ACPRotateAccount = func(string, string, []string) (string, string, string, error) {
+		t.Fatal("account switch invoked after user pause")
+		return "", "", "", nil
+	}
+	if e.acpRotationAfter(ctx, j, root, &core.Employee{ProviderID: core.ACPProviderID}, "", "", failure, true) != nil {
+		t.Fatal("account rotation after user pause")
+	}
+}
+
+func TestModelFallbackNoticeOnlyOncePerConfirmedHistory(t *testing.T) {
+	e, _, root, j := planFixture(t)
+	j.fallback = &modelFallback{FromProvider: core.ACPProviderID, ToProvider: "pi"}
+	plan := sessionPlan{kind: sessionDelegated, id: "continued", marker: sessionMarker{TaskID: root.ID}}
+	const delta = "DELIVERY_UPDATE\nLATEST_STEER"
+	for _, tc := range []struct{ accepted, fresh, wantNotice bool }{{false, false, true}, {true, false, false}, {true, true, true}} {
+		j.fallback.accepted = tc.accepted
+		a := attemptRun{e: e, j: j, t: root, plan: plan, leaderTurn: true, effective: &piruntime.EffectiveSettings{SessionID: plan.id}, briefEnd: len("DELIVERY_UPDATE")}
+		if tc.fresh {
+			a.plan.kind = sessionFresh
+		}
+		a.prompt.full = delta
+		if err := a.restoreSwitchedInputs(); err != nil || strings.Contains(a.prompt.full, "Model fallback:") != tc.wantNotice || !strings.HasSuffix(a.prompt.full, "LATEST_STEER") || strings.Count(a.prompt.full, "DELIVERY_UPDATE") != 1 {
+			t.Fatal(tc, a.prompt.full, err)
+		}
 	}
 }
 

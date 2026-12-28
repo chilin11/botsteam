@@ -21,7 +21,7 @@ const maxRunThinkingBytes = 256 * 1024
 // The caller in attempt_teardown.go owns shutdown ordering: stop refreshes before final
 // stats, close the client, then join/drain the pump before terminal persistence.
 // Deltas never feed finalText; SQLite events are the replayable history.
-func (e *Engine) streamEvents(client *piruntime.Client, task *core.Task, runID string, emp *core.Employee, observed *observedChanges, detector *StuckDetector) (func() (string, error), func(), func(context.Context, int, int) error) {
+func (e *Engine) streamEvents(client *piruntime.Client, task *core.Task, runID string, emp *core.Employee, observed *observedChanges, detector *StuckDetector, executionStarted *bool) (func() (string, error), func(), func(context.Context, int, int) error) {
 	taskID := task.ID
 	ch := make(chan piruntime.EventRecord, 256)
 	client.SubscribeEventsReliable(ch)
@@ -83,6 +83,13 @@ func (e *Engine) streamEvents(client *piruntime.Client, task *core.Task, runID s
 			streamErr = errors.Join(streamErr, receipts.settle())
 		}()
 		for rec := range ch {
+			if !*executionStarted {
+				switch rec.Type {
+				case "agent_start", "agent_end", "agent_settled", "turn_start", "turn_end", "message_start", "message_update", "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end", "auto_retry_start", "auto_retry_end":
+					*executionStarted = true
+					emit("run_execution_started", `{}`)
+				}
+			}
 			if rec.Type == "botsteam_internal_loop_round" {
 				flush()
 				if task.Persist {
@@ -285,7 +292,7 @@ func thresholdCompactionBoundary(plan sessionPlan, taskID string, nativeACP bool
 }
 
 // Threshold compaction is pre-prompt only; no refresher or Steer may start it.
-func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee, acpSessionID string, marker sessionMarker, onStart func()) (bool, error) {
+func (e *Engine) compactBeforePrompt(ctx context.Context, client *piruntime.Client, taskID, runID string, emp *core.Employee, acpSessionID string, marker sessionMarker, onStart func() error) (bool, error) {
 	return e.projectCompactionBeforePrompt(ctx, client, taskID, runID, emp, acpSessionID, marker, onStart)
 }
 

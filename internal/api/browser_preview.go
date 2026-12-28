@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -18,7 +19,15 @@ import (
 // BrowserPreview navigates the run's real guest directly, even when the user is
 // viewing another chat. A UI workspace_preview event is not a browser operation.
 func (s *Server) serveBrowserPreview(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run, raw json.RawMessage) {
-	result, err := s.executeBrowserPreview(ctx, run, raw, r.Host)
+	host := r.Host
+	if s.services.AppBaseURL != "" {
+		host = appBrowserHost(s.services.AppBaseURL)
+		if host == "" {
+			writeError(w, 503, "BrowserPreview requires the local desktop origin")
+			return
+		}
+	}
+	result, err := s.executeBrowserPreview(ctx, run, raw, host)
 	if err != nil {
 		writeError(w, browserStatus(err), err.Error())
 		return
@@ -73,8 +82,30 @@ func (s *Server) executeBrowserPreview(ctx context.Context, run permissions.Run,
 		link = s.previewCapability(target, input.Path, run.RunID)
 	}
 	inputURL := "http://" + appHost + link
-	if _, err = s.services.Browser.Execute(ctx, scope, browserhost.Input{Action: "navigate", URL: inputURL}); err != nil {
-		return nil, browserFail(502, "Browser local preview did not confirm navigation")
+	result, err := s.services.Browser.Execute(ctx, scope, browserhost.Input{Action: "navigate", URL: inputURL})
+	if err != nil {
+		// Never echo the capability URL, raw host messages or page data.
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, browserFail(504, "BrowserPreview navigation timed out; completion unknown")
+		case errors.Is(err, context.Canceled):
+			return nil, browserFail(504, "BrowserPreview navigation canceled; completion unknown")
+		case errors.Is(err, browserhost.ErrUnavailable):
+			return nil, browserFail(503, "BrowserPreview dispatch: "+browserhost.ErrUnavailable.Error())
+		case errors.Is(err, browserhost.ErrBusy):
+			return nil, browserFail(503, "BrowserPreview dispatch: "+browserhost.ErrBusy.Error())
+		case errors.Is(err, browserhost.ErrHost):
+			return nil, browserFail(502, "BrowserPreview navigation: "+browserhost.ErrHost.Error())
+		default:
+			return nil, browserFail(502, "BrowserPreview navigation unconfirmed: invalid command or host response")
+		}
+	}
+	var confirmation struct {
+		OK     bool   `json:"ok"`
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(result, &confirmation) != nil || !confirmation.OK || confirmation.Action != "navigate" {
+		return nil, browserFail(502, "BrowserPreview navigation unconfirmed: missing successful navigation acknowledgement")
 	}
 	return map[string]any{"ok": true, "path": input.Path, "status": "browser_navigated", "note": "The real Chromium guest navigated to this project file. Request Browser snapshot/screenshot next; navigation is not visual verification."}, nil
 }

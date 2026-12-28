@@ -441,6 +441,9 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 			break
 		}
 	}
+	// Interval plans have no round budget. Two consecutive limits require
+	// review rather than turning a recurring schedule into unlimited retries.
+	repeatedLimit := job.Mode == "interval" && (job.LastOutcome == "quota" || job.LastOutcome == "rate_limit")
 	job.LastTaskID, job.LastOutcome, job.CurrentTaskID = task.ID, outcome, ""
 	// Stopped and failed iterations spent their tokens too. Usage is read once per
 	// iteration, and only for plans that set a limit.
@@ -452,6 +455,9 @@ func (e *Engine) settleLoopIterationLocked(ctx context.Context, job *core.LoopJo
 		if usage.Tokens != nil {
 			job.TokensUsed = min(job.TokensUsed+usage.Tokens.Total, core.MaxLoopTokens)
 		}
+	}
+	if !failedStep && !repeatedLimit && e.scheduleLoopReset(job, task, outcome, now) {
+		return e.store.UpdateLoopJob(ctx, job)
 	}
 	if task.Status != core.TaskCompleted || outcome != "COMPLETE" && outcome != "CONTINUE" {
 		if outcome == "BLOCKED" && job.Status == "active" {

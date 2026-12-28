@@ -33,6 +33,8 @@ public class TaskCommandsTest {
         assertEquals(TaskCommands.Followup.KEEP_DRAFT, TaskCommands.followup(true, false, false, false, false));
         assertEquals(TaskCommands.Followup.QUEUE, TaskCommands.followup(true, false, false, false, true));
         assertEquals(TaskCommands.Followup.STEER, TaskCommands.followup(false, false, true, true, true));
+        assertEquals(TaskCommands.Followup.KEEP_DRAFT, TaskCommands.followup(false, false, true, false, false));
+        assertEquals(TaskCommands.Followup.KEEP_DRAFT, TaskCommands.followup(false, false, false, false, false));
         assertEquals(TaskCommands.Followup.HANDOVER, TaskCommands.followup(true, true, false, true, false));
     }
 

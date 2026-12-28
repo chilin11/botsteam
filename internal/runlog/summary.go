@@ -18,6 +18,7 @@ const (
 )
 
 type Report struct {
+	Kind       string `json:"kind,omitempty"`
 	Output     string `json:"output"`
 	LogRef     string `json:"log_ref,omitempty"`
 	TotalLines int    `json:"total_lines"`

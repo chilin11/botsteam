@@ -48,8 +48,18 @@
       this.results = node("div", "history-search-results");
       const more = this.more = node("button", "grok-btn grok-btn-subtle", this.text("继续搜索较早记录", "Search older history")); more.type = "button"; more.hidden = true;
       more.addEventListener("click", () => this.search(true));
-      form.addEventListener("submit", event => { event.preventDefault(); clearTimeout(this.timer); this.reset(); this.search(); });
-      const changed = () => { this.reset(); this.timer = setTimeout(() => this.search(), 300); };
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (this.loading || this.composing) return;
+        this.reset(); this.search();
+      });
+      const changed = () => {
+        this.reset();
+        if (!this.composing && input.value.trim()) this.timer = setTimeout(() => this.search(), 300);
+      };
+      this.composing = false;
+      input.addEventListener("compositionstart", () => { this.composing = true; this.reset(); });
+      input.addEventListener("compositionend", () => { this.composing = false; changed(); });
       dialog.addEventListener("keydown", event => {
         if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); dialog.close(); }
       });
@@ -78,7 +88,14 @@
         if (!response.ok) throw new Error(page.error || `HTTP ${response.status}`);
         if (!Array.isArray(page.hits) || !Number.isSafeInteger(page.next_before) || page.next_before < 0 || (before && page.next_before >= before)) throw new Error(this.text("搜索结果格式无效", "Invalid search result"));
         const known = new Set(this.hits.map(hit => hit.task_id));
-        for (const hit of page.hits) if (!known.has(hit.task_id)) { known.add(hit.task_id); this.hits.push(hit); this.results.append(this.row(hit)); }
+        const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+        const rows = [];
+        for (const hit of page.hits) {
+          if (this.hits.length >= 200) break;
+          if (!hit?.task_id || known.has(hit.task_id)) continue;
+          known.add(hit.task_id); this.hits.push(hit); rows.push(this.row(hit, pattern));
+        }
+        this.results.append(...rows);
         this.before = page.next_before; this.searched = true;
         this.more.textContent = this.text("继续搜索较早记录", "Search older history"); this.more.hidden = !this.before || this.hits.length >= 200;
         this.status.textContent = this.hits.length >= 200 ? this.text("已显示 200 条，请缩小关键词或项目范围。", "200 results shown; narrow your query or project scope.") : this.hits.length ? this.text(`找到 ${this.hits.length} 条${this.before ? "，还有较早记录可查" : ""}`, `${this.hits.length} results${this.before ? "; older history remains" : ""}`) : this.before ? this.text("本批未命中，可继续搜索较早记录。", "No match in this batch. Continue into older history.") : this.text("没有匹配的消息", "No matching messages");
@@ -88,11 +105,22 @@
         this.more.textContent = this.text("重试搜索", "Retry search"); this.more.hidden = false;
       } finally { if (generation === this.generation) { this.loading = false; this.more.disabled = false; } }
     }
-    row(hit) {
+    snippet(text, pattern) {
+      const span = node("span", "history-search-hit-snippet");
+      let start = 0;
+      if (pattern) for (const match of text.matchAll(pattern)) {
+        span.append(text.slice(start, match.index), node("mark", "", match[0]));
+        start = match.index + match[0].length;
+      }
+      if (!start) span.textContent = text;
+      else span.append(text.slice(start));
+      return span;
+    }
+    row(hit, pattern) {
       const item = node("button", "history-search-hit"); item.type = "button";
       const source = {user:this.text("用户消息", "User message"),steer:this.text("补充指令", "Follow-up"),reply:this.text("最终回复", "Final reply"),summary:this.text("历史摘要 · 非完整回复", "Legacy summary · not full reply")}[hit.source] || "";
       const name = window.BotsTeamLocalize?.presetName({id: hit.employee_id, name: hit.employee_name}, this.o.language()) || hit.employee_name;
-      item.append(node("strong", "history-search-hit-title", hit.conversation_title || hit.title || name), node("span", "history-search-hit-meta", [hit.project_name, name, source, hit.loop_id ? "Loop" : "", hit.archived ? this.text("已归档 · 恢复并打开", "Archived · restore and open") : ""].filter(Boolean).join(" · ")), node("span", "history-search-hit-snippet", hit.snippet));
+      item.append(node("strong", "history-search-hit-title", hit.conversation_title || hit.title || name), node("span", "history-search-hit-meta", [hit.project_name, name, source, hit.loop_id ? "Loop" : "", hit.archived ? this.text("已归档 · 恢复并打开", "Archived · restore and open") : ""].filter(Boolean).join(" · ")), this.snippet(String(hit.snippet ?? ""), pattern));
       item.addEventListener("click", async () => {
         if (this.opening) return;
         const generation = this.generation; this.opening = true; item.disabled = true;

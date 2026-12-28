@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,4 +49,29 @@ func TestLocalBackendURL(t *testing.T) {
 		t.Fatalf("wildcard listener unreachable via private loopback URL: %v", err)
 	}
 	connection.Close()
+}
+
+func TestDesktopWildcardUsesExactPreviewOrigin(t *testing.T) {
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	bound := listener.Addr().(*net.TCPAddr)
+	base := backendOrigin("0.0.0.0:0", bound)
+	if got := backendOrigin("[::]:0", &net.TCPAddr{IP: net.IPv6unspecified, Port: 8099}); got != "http://[::1]:8099" {
+		t.Fatal(got)
+	}
+	if !strings.HasPrefix(base, "http://127.0.0.1:") {
+		t.Fatalf("IPv4 desktop listener bound as %s; preview origin %s does not match the Electron guest", bound, base)
+	}
+	local, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", local.Host, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
 }

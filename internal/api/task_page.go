@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"botsteam/internal/core"
 	"botsteam/internal/store"
 )
 
@@ -48,15 +49,12 @@ func (s *Server) handleTaskPage(w http.ResponseWriter, r *http.Request, project 
 		writeError(w, 400, "invalid task page parameters")
 		return
 	}
-	page, err := s.store.ListConversationTaskPage(r.Context(), scope, opt)
+	data, err := s.store.EncodeConversationTaskPage(r.Context(), scope, opt, func(tasks []core.Task, states, cleanup map[string]string) {
+		s.applyTaskViews(project, tasks, states, cleanup)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, 404, "task anchor not found")
 		return
-	}
-	if err == nil {
-		if err = s.listTaskViews(r.Context(), project, page.Tasks); err == nil {
-			err = page.FitBudget()
-		}
 	}
 	if errors.Is(err, store.ErrTurnTooLarge) {
 		writeJSON(w, 422, map[string]string{"code": "turn_too_large", "error": err.Error()})
@@ -66,5 +64,5 @@ func (s *Server) handleTaskPage(w http.ResponseWriter, r *http.Request, project 
 		writeError(w, 500, "could not read task page")
 		return
 	}
-	writeJSON(w, 200, page)
+	writeNegotiatedJSON(w, r, 200, encodedJSON(data))
 }

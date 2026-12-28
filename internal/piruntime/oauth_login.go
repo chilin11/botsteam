@@ -87,7 +87,7 @@ func StartOAuthLogin(piPath, agentDir, provider string, browser bool) (*OAuthLog
 	master, err := startInPTY(cmd)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return nil, errors.New("start sign-in failed: " + err.Error())
+		return nil, errors.New("start sign-in failed: " + RedactDiagnostic(err.Error()))
 	}
 	id := make([]byte, 12)
 	_, _ = rand.Read(id)
@@ -173,6 +173,7 @@ func loginFailure(lines []string) string {
 			last = line
 		}
 	}
+	last = RedactDiagnostic(last)
 	if r := []rune(last); len(r) > 300 {
 		last = string(r[:300]) + "…"
 	}
@@ -257,7 +258,7 @@ func (l *OAuthLogin) mask(s string) string {
 	for _, secret := range l.secrets {
 		s = strings.ReplaceAll(s, secret, "••••••")
 	}
-	return s
+	return RedactDiagnostic(s)
 }
 
 var deviceCodeLine = regexp.MustCompile(`^Open (https?://\S+) and enter code: (\S+)$`)

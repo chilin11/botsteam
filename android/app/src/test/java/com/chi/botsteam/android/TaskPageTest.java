@@ -120,4 +120,27 @@ public final class TaskPageTest {
         assertEquals("a re-read of the same history is not a conflict", 3, window.list().length());
         assertEquals("a", window.list().getJSONObject(0).getString("id"));
     }
+
+    @Test public void loopThreadsArePagedByTheirOwnConversation() {
+        ChatState loop = new ChatState("p", "conv_loop", new ChatState.ProjectData());
+        assertEquals("project_id=p&conversation_id=conv_loop&tail_roots=20", loop.pageQuery("", "", TaskPage.PAGE));
+    }
+
+    @Test public void onlyAnOversizedTurnIsPermanent() {
+        assertTrue(TaskPage.tooLarge(new ApiClient.Failure(422, "", "{\"code\":\"turn_too_large\",\"error\":\"x\"}")));
+        assertFalse(TaskPage.tooLarge(new ApiClient.Failure(422, "", "{\"code\":\"other\"}")));
+        assertFalse(TaskPage.tooLarge(new ApiClient.Failure(422, "")));
+        assertFalse(TaskPage.tooLarge(new ApiClient.Failure(500, "", "{\"code\":\"turn_too_large\"}")));
+        assertFalse(TaskPage.tooLarge(new java.io.IOException("down")));
+    }
+
+    @Test public void pagingContinuesFromTheMainWindowNotFromAFarPinnedTurn() throws Exception {
+        SyncFixture host = new SyncFixture(); for (int i = 1; i <= 50; i++) host.task("t" + i, "", i == 5 ? "running" : "completed");
+        JSONObject answer = host.tail(20); TaskPage page = new TaskPage(); page.apply(answer.getJSONObject("window"), false);
+        page.apply(new JSONObject().put("tasks", answer.getJSONArray("pinned_turns").getJSONObject(0).getJSONArray("tasks")).put("page", new JSONObject().put("first_ordinal", 5)).put("scope", answer.getJSONObject("window").getJSONObject("scope")), true);
+        assertTrue(page.pinned("t5")); assertEquals("the gap after it is loaded first", 0, page.before()); assertArrayEquals(new int[]{25, 5}, page.gapBefore("t31")); assertArrayEquals(new String[]{TaskPage.BEFORE, "t31"}, page.gapAnchor("t31"));
+        page.apply(host.snapshot(11, 30).getJSONObject("window"), false); assertArrayEquals(new String[]{TaskPage.BEFORE, "t11"}, page.gapAnchor("t11"));
+        page.apply(host.snapshot(6, 10).getJSONObject("window"), false); assertNull(page.gapBefore("t6")); assertEquals(4, page.before()); assertEquals("t5", page.firstRoot());
+        TaskPage jumped = new TaskPage(); jumped.apply(host.tail(20).getJSONObject("window")); jumped.apply(host.snapshot(5, 9).getJSONObject("window")); assertEquals(4, jumped.before()); assertArrayEquals("a stretch jumped to goes on", new String[]{TaskPage.AFTER, "t9"}, jumped.gapAnchor("t31"));
+    }
 }

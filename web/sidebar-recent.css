@@ -15,12 +15,12 @@
 .sidebar-recent-row[data-status="running"] .sidebar-recent-status { color: var(--accent-cyan); font-weight: 600; }
 .sidebar-recent-row[data-status="running"]:not([aria-current="page"], :hover) { background: color-mix(in srgb, var(--accent-cyan) 8%, transparent); }
 .sidebar-recent-row[data-status="needs_attention"] .sidebar-recent-dot { background: var(--accent-amber); opacity: 1; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-amber) 30%, transparent); }
-.sidebar-recent-row[data-status="failed"] .sidebar-recent-dot { background: var(--accent-rose); opacity: 1; }
+.sidebar-recent-row[data-status="failed"] .sidebar-recent-status { color: var(--accent-rose); }
 .sidebar-recent-row[data-status="unknown"] .sidebar-recent-dot { background: transparent; border: 1px dashed var(--text-dim); }
 .sidebar-recent-meta { display: flex; gap: 6px; max-width: 100%; min-width: 0; padding-left: 13px; }
 .sidebar-recent-scope { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sidebar-recent-status { flex: none; }
 .sidebar-recent-status::before { content: "· "; }
-.sidebar-recent-row:is([data-status="needs_attention"], [data-status="failed"]) .sidebar-recent-status { color: var(--text-main); }
+.sidebar-recent-row[data-status="needs_attention"] .sidebar-recent-status { color: var(--text-main); }
 .sidebar-recent-unknown { margin: 0 0 4px; padding: 0 8px; color: var(--text-dim); font-size: 11px; }
 @media (prefers-reduced-motion: no-preference) { .sidebar-recent-dot { transition: background-color var(--duration-fast, .15s); } }

@@ -12,6 +12,72 @@ import (
 	"botsteam/internal/core"
 )
 
+func TestDeliveryBatchSharesSpaceAndKeepsVerificationTail(t *testing.T) {
+	var rows []core.Task
+	for i := range maxResumeDeliveries {
+		id := fmt.Sprintf("work-%d", i)
+		rows = append(rows, core.Task{ID: id, Status: core.TaskCompleted,
+			ResultSummary: id + " 已实现\n" + strings.Repeat("多语言🙂<&>", 300) + "\n检查失败：" + id,
+			Handoff:       &core.HandoffContract{Revision: 1, TestEvidence: "not independently checked", ChangedFiles: []string{id + ".go"}}})
+	}
+	ordinary, missing := readyDeliveries(rows)
+	planned, omitted, _ := packStructuredDeliveries(rows, nil, nil)
+	for _, batch := range [][]childDelivery{ordinary, planned} {
+		raw, _ := json.Marshal(batch)
+		if len(batch) != len(rows) || len(raw) > 12*1024 {
+			t.Fatal(len(batch), len(raw), missing, omitted)
+		}
+		for _, d := range batch {
+			if !strings.HasPrefix(d.Summary, d.TaskID+" 已实现") || !strings.HasSuffix(d.Summary, "检查失败："+d.TaskID) || !d.Truncated || !utf8.ValidString(d.Summary) || deliverySize(d) > 2048 || d.Evidence == "" || !slices.Contains(d.ChangedFiles, d.TaskID+".go") {
+				t.Fatal(d)
+			}
+		}
+	}
+}
+
+func TestDeliveryPreservesActualTailAfterSettlement(t *testing.T) {
+	e, db, parent, _ := planFixture(t)
+	ctx := t.Context()
+	const limit = "验收未通过：请勿发布"
+	text := "完成了本地修改。\n" + strings.Repeat("详细记录🙂\n", 1200) + limit
+	child := &core.Task{ID: "long-report", ParentID: parent.ID, ProjectID: parent.ProjectID, AssignedEmployeeID: "bot_frontend", Mode: core.ModeDirect, Title: "local fix"}
+	if err := db.CreateTask(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	observed := newObservedChanges("")
+	if _, _, err := e.persistAttemptOutcome(ctx, child, attemptOutcome{employeeID: child.AssignedEmployeeID, observed: observed, finalText: text}); err != nil {
+		t.Fatal(err)
+	}
+	for _, planned := range []bool{false, true} {
+		resume := e.resumeWithReads
+		if planned {
+			resume = e.structuredResume
+		}
+		prompt, cursor, err := resume(ctx, parent, nil, "")
+		if err != nil || cursor[child.ID] == "" || !strings.Contains(prompt, limit) || !strings.Contains(prompt, `"truncated":true`) {
+			t.Errorf("planned=%v: lost final limitation after persistence: %v", planned, err)
+		}
+	}
+	reply, err := db.GetTaskFinalReply(ctx, child.ID)
+	if err != nil || reply == nil || reply.Text != text {
+		t.Fatal("full final reply changed", err)
+	}
+	remote, ok := decodeRemoteSettled(remoteSettledOutcome(child, child.AssignedEmployeeID, text, "", observed))
+	if !ok || remote.Reply != text || !strings.Contains(remote.Summary, limit) || !strings.HasSuffix(remote.Summary, "\n[bounded]") {
+		t.Error("SSH settlement lost the actual end of the member report")
+	}
+}
+
+func TestDeliveryNeverInventsPartialPaths(t *testing.T) {
+	files := []string{"src/" + strings.Repeat("長", 60) + ".go", "check.go"}
+	for _, summary := range []string{"short", "start" + strings.Repeat("<>&", 800) + "failed check"} {
+		out, _ := readyDeliveries([]core.Task{{ID: "delivery", Status: core.TaskCompleted, ResultSummary: summary, Handoff: &core.HandoffContract{ChangedFiles: files}}})
+		if len(out) != 1 || !slices.Equal(out[0].ChangedFiles, files) || deliverySize(out[0]) > 2048 {
+			t.Errorf("lost or fabricated a path for %d-byte summary: %+v", len(summary), out)
+		}
+	}
+}
+
 func TestStructuredDeliveryFacts(t *testing.T) {
 	now := time.Now()
 	h := &core.HandoffContract{Headline: "已实现，但检查失败🙂", Revision: 1, CreatedAt: now, TestEvidence: "go test: failed", UnresolvedIssues: "blocked on external approval"}

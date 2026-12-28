@@ -52,7 +52,7 @@ func TestRunLogCommandJobRuntime(t *testing.T) {
 		t.Fatal("SQLite tail replaced by summary")
 	}
 	read := func(auth permissions.Run, tool string) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"name":%q,"call_id":"lookup","args":{"path":%q,"offset":3000,"limit":1,"pattern":"AssertionError"}}`, tool, receipt.LogRef)
+		body := fmt.Sprintf(`{"name":%q,"call_id":"lookup","args":{"path":%q,"offset":3000,"limit":1,"pattern":"AssertionError","glob":"","context":0}}`, tool, receipt.LogRef)
 		out := httptest.NewRecorder()
 		request := httptest.NewRequest("POST", "/api/runtime/run-log", strings.NewReader(body))
 		request.Header.Set("Authorization", "Bearer "+token)

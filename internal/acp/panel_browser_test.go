@@ -25,42 +25,49 @@ func TestPanelBrowserReplacesHeadlessServer(t *testing.T) {
 	}
 	defer closeHost()
 	cfg.ACPBrowserSocket = socket
-	p, err := m.start(ctx, cfg.WorkDir, nil)
-	if err != nil {
-		t.Fatal(err)
+	cfg.MCPSnapshot = json.RawMessage(`{"mcpServers":{"notes":{"type":"stdio","command":"notes-mcp"}}}`)
+	for _, method := range []string{"new", "resume"} {
+		p, err := m.start(ctx, cfg.WorkDir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headless := headlessMCP("/trusted/node", "/managed/package/cli.js", p.tmp)
+		b := bridge{m: m, cfg: cfg, proc: p, browser: &headless}
+		err = b.openSession(ctx)
+		if stopErr := p.stop(); err != nil || stopErr != nil {
+			t.Fatalf("open %v, stop %v", err, stopErr)
+		}
+		raw, err := os.ReadFile(log + ".session_" + method)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, payload, _ := bytes.Cut(raw, []byte("\n"))
+		var req struct {
+			Servers []stdioMCPServer `json:"mcpServers"`
+			Meta    json.RawMessage  `json:"_meta"`
+		}
+		if json.Unmarshal(payload, &req) != nil || len(req.Servers) != 2 || req.Servers[1].Name != "notes" {
+			t.Fatalf("invalid ACP request: %s", raw)
+		}
+		if !strings.Contains(string(req.Meta), `"eagerMcpServers":["botsteam-browser"]`) {
+			t.Fatalf("%s: %s", method, req.Meta)
+		}
+		server := req.Servers[0]
+		want := []string{coordinatorRelayCommand, socket}
+		if m.host() == "windows" {
+			want = append(want, sshmcp.BrowserServerName)
+		}
+		if server.Name != sshmcp.BrowserServerName || !slices.Equal(server.Args, want) {
+			t.Fatalf("panel Browser server not declared: %+v", server)
+		}
+		if meta := string(req.Meta); !strings.Contains(meta, "botsteam-browser") || strings.Contains(meta, "botsteam-headless-chrome MCP tools") {
+			t.Fatalf("prompt does not route browser work to the panel: %s", meta)
+		}
+		if got := b.agyText("/browser 打开 https://example.org"); !strings.HasPrefix(got, "Use this chat's Browser (botsteam-browser") || !strings.HasSuffix(got, "\n打开 https://example.org") {
+			t.Fatalf("shortcut = %q", got)
+		}
 	}
-	headless := headlessMCP("/trusted/node", "/managed/package/cli.js", p.tmp)
-	b := bridge{m: m, cfg: cfg, proc: p, browser: &headless}
-	err = b.openSession(ctx)
-	if stopErr := p.stop(); err != nil || stopErr != nil {
-		t.Fatalf("open %v, stop %v", err, stopErr)
-	}
-	raw, err := os.ReadFile(log + ".session_new")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, payload, _ := bytes.Cut(raw, []byte("\n"))
-	var req struct {
-		Servers []stdioMCPServer `json:"mcpServers"`
-		Meta    json.RawMessage  `json:"_meta"`
-	}
-	if json.Unmarshal(payload, &req) != nil || len(req.Servers) != 1 {
-		t.Fatalf("invalid ACP request: %s", raw)
-	}
-	server := req.Servers[0]
-	want := []string{coordinatorRelayCommand, socket}
-	if m.host() == "windows" {
-		want = append(want, sshmcp.BrowserServerName)
-	}
-	if server.Name != sshmcp.BrowserServerName || !slices.Equal(server.Args, want) {
-		t.Fatalf("panel Browser server not declared: %+v", server)
-	}
-	if meta := string(req.Meta); !strings.Contains(meta, "botsteam-browser") || strings.Contains(meta, "botsteam-headless-chrome MCP tools") {
-		t.Fatalf("prompt does not route browser work to the panel: %s", meta)
-	}
-	if got := b.agyText("/browser 打开 https://example.org"); !strings.HasPrefix(got, "Use this chat's Browser (botsteam-browser") || !strings.HasSuffix(got, "\n打开 https://example.org") {
-		t.Fatalf("shortcut = %q", got)
-	}
+
 }
 
 // Activity rows keep Pi's tool names and never record typed text, scripts or

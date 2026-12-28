@@ -12,6 +12,7 @@ import (
 	"botsteam/internal/api"
 	"botsteam/internal/core"
 	"botsteam/internal/permissions"
+	"botsteam/internal/store"
 )
 
 func TestTodoWriteReplacesChecklistAsDurableEvent(t *testing.T) {
@@ -93,4 +94,62 @@ func TestTodoWriteReplacesChecklistAsDurableEvent(t *testing.T) {
 	if !strings.Contains(payloads[0], `"content":"Read the spec"`) || !strings.Contains(payloads[0], `"priority":"high"`) || payloads[2] != `{"todos":[]}` {
 		t.Fatalf("payloads = %v", payloads)
 	}
+	if err := db.CreateRun(ctx, &core.Run{ID: "todo-run", TaskID: task.ID, EmployeeID: task.AssignedEmployeeID, Status: core.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	record := func(kind, data string) {
+		t.Helper()
+		if _, err := db.RecordEvent(ctx, task.ID, "todo-run", "tool_execution_"+kind, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const closeList = `{"todos":[{"content":"Build package","status":"completed"}]}`
+	check := func(want ...string) {
+		t.Helper()
+		w := call(closeList)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Warnings) != len(want) || strings.Contains(w.Body.String(), "PRIVATE") {
+			t.Fatalf("expected %v, got %s", want, w.Body.String())
+		}
+		for i, part := range want {
+			if !strings.Contains(out.Warnings[i], part) {
+				t.Fatal(out.Warnings)
+			}
+		}
+	}
+	record("start", `{"toolName":"bash","toolCallId":"pwd","args":{"command":"pwd"}}`)
+	record("end", `{"toolName":"bash","toolCallId":"pwd","exitCode":0}`)
+	record("end", `{"toolName":"edit","isError":false}`)
+	check()
+	job := store.CommandJob{ID: "job", TaskID: task.ID, RunID: "todo-run", ToolCallID: "bg", Owner: store.CommandJobOwner{ProjectID: task.ProjectID, EmployeeID: task.AssignedEmployeeID, SessionKey: "todo"}}
+	if err := db.ReserveCommandJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartCommandJob(ctx, job.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DetachCommandJob(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	record("end", `{"toolName":"bash","toolCallId":"bg","background":true,"outcomeUnconfirmed":true}`)
+	check("confirmed exit")
+	zero := 0
+	if _, err := db.FinishCommandJob(ctx, job.ID, "exited", "", &zero, store.CommandJobTail{Output: "PRIVATE"}, true); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	record("start", `{"toolName":"bash","toolCallId":"build","args":{"command":"npm run build"}}`)
+	record("end", `{"toolName":"bash","toolCallId":"build","exitCode":0}`)
+	record("end", `{"toolName":"apply_patch","isError":true}`)
+	record("end", `{"toolName":"apply_patch","isError":false,"outcomeUnconfirmed":true}`)
+	check()
+	record("end", `{"toolName":"apply_patch","isError":false,"changedPaths":["PRIVATE.go"]}`)
+	check("rebuild requested artifacts")
+	record("start", `{"toolName":"bash","toolCallId":"retry","args":{"command":"npm run build"}}`)
+	record("end", `{"toolName":"bash","toolCallId":"retry","exitCode":0}`)
+	check()
+	record("end", `{"toolName":"apply_patch","isError":true,"changedPaths":["PRIVATE.go"]}`)
+	check("rebuild requested artifacts")
+	record("end", `{"toolName":"bash","toolCallId":"bad","exitCode":2,"args":{"command":"echo PRIVATE"}}`)
+	record("end", `{"toolName":"powershell","toolCallId":"lost","outcomeUnconfirmed":true,"exitCode":0}`)
+	check("failed or was blocked", "confirmed exit", "rebuild requested artifacts")
 }

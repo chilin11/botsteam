@@ -3,6 +3,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --install ) ]]; then
+    echo 'Usage: scripts/build-app.sh [--install]' >&2
+    exit 2
+fi
 
 # The old Swift/WK launcher remains in source, but is no longer a release entry.
 echo "=== 1. Compile the existing Go backend ==="
@@ -102,4 +106,7 @@ codesign --verify --strict "$COMPUTER_BUNDLED"
 codesign -dv --verbose=4 "$APP_NAME" 2>&1 | grep -E 'Identifier|Signature|Format|CodeDirectory|Authority'
 codesign -d -r- "$APP_NAME" 2>&1 | grep designated
 echo "Built $ROOT_DIR/$APP_NAME — Electron/Chromium; no external Chrome/Node; existing Go/Pi/data retained."
-echo "Not installed. Run ./scripts/build-dmg.sh for the drag-to-Applications image."
+if [[ ${1:-} == --install ]]; then
+    exec /usr/bin/python3 scripts/install-mac.py install
+fi
+echo "Not installed. To upgrade after quitting BotsTeam: /usr/bin/python3 scripts/install-mac.py install"

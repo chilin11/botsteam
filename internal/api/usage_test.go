@@ -112,6 +112,10 @@ func TestConversationUsageAPIReportsEveryRoundOfTheOwningConversation(t *testing
 	if live := turns[0].(map[string]any); live["task_id"] != "round-1" || live["ready"] != false || live["tokens"] != nil {
 		t.Fatal(live)
 	}
+	code, summary := get("/api/tasks/round-1/conversation-usage?summary=1")
+	if code != 200 || len(summary) != 4 || summary["rounds"] != body["rounds"] || summary["counted_rounds"] != body["counted_rounds"] || summary["complete"] != false || summary["tokens"].(map[string]any)["total"] != tokens["total"] {
+		t.Fatal(code, summary)
+	}
 	if code, _ := get("/api/tasks/round-1-member/conversation-usage"); code != 400 {
 		t.Fatal(code)
 	}

@@ -49,7 +49,7 @@ func TestModelObservationIdentityValidationAndLifetime(t *testing.T) {
 		srv.ServeHTTP(w, r)
 		return w
 	}
-	body := strings.Replace(modelObservationBody(1), `"call":1`, `"call":1,"response_duration_ms":250`, 1)
+	body := strings.Replace(modelObservationBody(1), `"call":1`, `"call":1,"response_duration_ms":250,"delivery_saved_bytes":2468`, 1)
 	for _, auth := range []string{srv.LoginToken(), "wrong", ""} {
 		if w := send("POST", auth, body); w.Code != 401 {
 			t.Fatalf("non-Run identity: %d", w.Code)
@@ -62,6 +62,10 @@ func TestModelObservationIdentityValidationAndLifetime(t *testing.T) {
 	for _, invalid := range []string{"0", "-1", "604800001", "0.5"} {
 		bad = append(bad, strings.Replace(body, `"response_duration_ms":250`, `"response_duration_ms":`+invalid, 1))
 	}
+	for _, invalid := range []string{"-1", "0", "1.5", "33554433", `"SECRET"`} {
+		bad = append(bad, strings.Replace(body, `"delivery_saved_bytes":2468`, `"delivery_saved_bytes":`+invalid, 1))
+	}
+	bad = append(bad, strings.Replace(modelObservationBody(2), `"call":2`, `"call":2,"delivery_saved_bytes":1`, 1))
 	bad = append(bad, strings.Replace(body, `"output":2`, `"output":0`, 1))
 	for _, field := range []string{"task_id", "run_id", "headers", "url", "prompt", "messages", "System_SHA256", "run_speed"} {
 		bad = append(bad, strings.TrimSuffix(body, "}")+`,"`+field+`":"SECRET"}`)
@@ -86,6 +90,9 @@ func TestModelObservationIdentityValidationAndLifetime(t *testing.T) {
 	}
 	var saved map[string]any
 	json.Unmarshal([]byte(events[0].Payload), &saved)
+	if saved["delivery_saved_bytes"] != float64(2468) {
+		t.Fatal("missing first-request delivery metric")
+	}
 	if _, ok := saved["tokens"].(map[string]any)["cacheWrite"]; ok {
 		t.Fatal("unknown converted to zero")
 	}

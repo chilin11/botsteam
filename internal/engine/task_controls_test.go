@@ -10,6 +10,67 @@ import (
 	"testing"
 )
 
+func TestChecklistRecheckScopeAndInterruption(t *testing.T) {
+	e, s, task, j := planFixture(t)
+	a := &attemptRun{e: e, t: task, j: j, finalText: "done"}
+	set := func(raw string) {
+		t.Helper()
+		if _, err := s.RecordEvent(j.ctx, task.ID, "prior-run", "todo_update", raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pending = `{"todos":[{"content":"PRIVATE","status":"pending"},{"content":"withdrawn","status":"cancelled"},{"content":"check","status":"in_progress"}]}`
+	set(pending)
+	set(`{"todos":[]}`)
+	if prompt, failure := a.checklistOutcome(); prompt != "" || failure != "" {
+		t.Fatal(prompt, failure)
+	}
+	set(pending)
+	a.nativeACP = true
+	if prompt, failure := a.checklistOutcome(); prompt != "" || failure != "" {
+		t.Fatal("advisory plan triggered another turn", prompt, failure)
+	}
+	a.nativeACP = false
+	if prompt, failure := a.checklistOutcome(); !strings.Contains(prompt, "[1 3]") || strings.Contains(prompt, "PRIVATE") || failure != "" {
+		t.Fatal(prompt, failure)
+	}
+	if prompt, failure := a.checklistOutcome(); prompt != "" || !strings.Contains(failure, "remain open") {
+		t.Fatal(prompt, failure)
+	}
+	j.checklistRechecked = false
+	if _, err := s.InterruptControl(j.ctx, task.ID, "", "stop"); err != nil {
+		t.Fatal(err)
+	}
+	if prompt, failure := a.checklistOutcome(); prompt != "" || j.checklistRechecked || !strings.Contains(failure, "stopped") {
+		t.Fatal(prompt, failure)
+	}
+}
+
+func TestChecklistIgnoresACPPlanAfterSwitchButKeepsPiUpdatesAcrossYields(t *testing.T) {
+	e, s, task, j := planFixture(t)
+	a := &attemptRun{e: e, t: task, j: j, runID: "resumed-pi", finalText: "done"}
+	record := func(run, kind, payload string) {
+		t.Helper()
+		if _, err := s.RecordEvent(j.ctx, task.ID, run, kind, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("acp", "todo_update", `{"todos":[{"content":"Old plan","status":"in_progress"}]}`)
+	record("acp", "model_fallback", `{"from_provider":"antigravity-acp"}`)
+	j.fallback = &modelFallback{FromProvider: core.ACPProviderID}
+	if prompt, failure := a.checklistOutcome(); prompt != "" || failure != "" || j.checklistRechecked {
+		t.Fatal("advisory plan became mandatory", prompt, failure)
+	}
+	record("first-pi", "todo_update", `{"todos":[{"content":"A","status":"completed"},{"content":"B","status":"pending"}]}`)
+	if prompt, failure := a.checklistOutcome(); !strings.Contains(prompt, "[2]") || failure != "" {
+		t.Fatal("missing Pi checklist after resume", prompt, failure)
+	}
+	record("resumed-pi", "todo_update", `{"todos":[]}`)
+	if prompt, failure := a.checklistOutcome(); prompt != "" || failure != "" {
+		t.Fatal(prompt, failure)
+	}
+}
+
 func TestIndependentInterruptFencesRedispatchAndExplicitRetry(t *testing.T) {
 	e, s, parent, parentJob := planFixture(t)
 	ctx := context.Background()
@@ -30,6 +91,9 @@ func TestIndependentInterruptFencesRedispatchAndExplicitRetry(t *testing.T) {
 	c, _ := s.TaskControl(ctx, parent.ID)
 	if !c.DispatchPaused {
 		t.Fatal("Leader redispatch not fenced")
+	}
+	if !e.stoppedByUser(ctx, parent) {
+		t.Fatal("paused coordinator still eligible for automatic model or account switch")
 	}
 	project, _ := s.GetProject(ctx, parent.ProjectID)
 	leader, _ := s.GetEmployee(ctx, parent.AssignedEmployeeID)

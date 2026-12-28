@@ -56,4 +56,16 @@ public class LoopViewsTest {
         assertEquals(Arrays.asList(true, true, false), LoopViews.parallelStarts(deps));
         assertEquals(Arrays.asList(false, false), LoopViews.parallelStarts(Arrays.asList(Collections.emptyList(), Collections.singletonList("1"))));
     }
+
+    @Test public void quotaWaitIsReadFromThePlanAndTheEvent() {
+        LoopViews.QuotaWait plan = LoopViews.planWait("Waiting for rate_limit reset (3600s); next iteration at 2026-11-21T11:00:00Z.");
+        assertEquals(Instant.parse("2026-11-21T11:00:00Z"), plan.at);
+        assertEquals("等待限流解除后继续 · 预计 11:00 恢复", LoopViews.quotaLabel(plan, "11:00", true));
+        assertEquals("Waiting for quota reset · resumes around 11:00",
+                LoopViews.quotaLabel(LoopViews.planWait("Waiting for quota reset (60s); next iteration at 2026-11-21T19:00:00+08:00."), "11:00", false));
+        for (String other : new String[]{null, "", "Stopped by user.", "Waiting for tokens reset (60s); next iteration at 2026-11-21T11:00:00Z.", "Waiting for quota reset (60s); next iteration at soon."})
+            assertNull(other, LoopViews.planWait(other));
+        assertNull(LoopViews.quotaWait("network", 60, "2026-11-21T11:00:00Z")); assertNull(LoopViews.quotaWait("quota", 0, "2026-11-21T11:00:00Z"));
+        assertEquals("等待额度重置后继续", LoopViews.quotaLabel(null, "", true));
+    }
 }

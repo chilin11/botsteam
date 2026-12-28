@@ -33,30 +33,33 @@ func (s *Store) GetSteer(ctx context.Context, id string) (*SteerMessage, error) 
 	return &m, err
 }
 
-// DeliveredSteerContext restores only this task's confirmed user instructions
-// when a native coordinator loses its own history. Never truncate a decision.
-func (s *Store) DeliveredSteerContext(ctx context.Context, taskID string) ([]string, error) {
+// Use the task's own delivered copy, not the root's fanout event. A correction
+// takes its place at submission, not when the runtime later acknowledged it.
+// Automatic replies are not user input and must not use up the limit.
+func (s *Store) TaskRecoveryInputs(ctx context.Context, taskID, autoReply string) ([]core.Event, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.db.QueryContext(ctx, `SELECT message FROM steer_messages WHERE task_id=? AND status='delivered' ORDER BY created_at,id LIMIT 65`, taskID)
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, run_id, content FROM (
+		SELECT 'steer_delivered' AS kind, run_id, message AS content, created_at, id FROM steer_messages WHERE task_id=?1 AND status='delivered'
+		UNION ALL SELECT type, run_id, payload, created_at, id FROM events WHERE task_id=?1 AND type='question_answered'
+			AND coalesce(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.answer.text') END,'')<>?2
+		ORDER BY created_at,id LIMIT 65)`, taskID, autoReply)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var messages []string
-	used := 0
+	var inputs []core.Event
 	for rows.Next() {
-		var text string
-		if err := rows.Scan(&text); err != nil {
+		var ev core.Event
+		if err := rows.Scan(&ev.Type, &ev.RunID, &ev.Payload); err != nil {
 			return nil, err
 		}
-		used += len(text)
-		if len(messages) == 64 || used > 64<<10 {
-			return nil, errors.New("cannot safely restore all prior user corrections after loss of coordinator history")
+		if len(inputs) == 64 {
+			return nil, errors.New("too many task corrections to restore safely")
 		}
-		messages = append(messages, text)
+		inputs = append(inputs, ev)
 	}
-	return messages, rows.Err()
+	return inputs, rows.Err()
 }
 
 // RunBelongsToTask reports whether runID is a recorded Run of taskID.

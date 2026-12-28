@@ -7,6 +7,26 @@ import (
 	"botsteam/internal/store"
 )
 
+// The catalog comes back when agy could not reopen the session that had it.
+func TestACPSkillCatalogRestoredOnceForNewNativeSession(t *testing.T) {
+	skills := skillContext{catalog: []store.SkillMetadata{{ID: "s1", Name: "release-notes"}}, note: skillCatalogNote, sha: "abc", invoked: &invokedSkill{Name: "release-notes", Instructions: "INVOKED_ONCE"}}
+	for _, tc := range []struct {
+		kind sessionKind
+		sha  string
+	}{{sessionNewTurn, "abc"}, {sessionNewTurn, "old"}, {sessionFresh, ""}} {
+		a := attemptRun{plan: sessionPlan{kind: tc.kind, marker: sessionMarker{SkillsSHA: tc.sha}}}
+		a.prompt.skills = skills
+		a.prompt.full = "BRIEF" + acpSkillsBrief(skills, a.plan, false)
+		a.briefEnd = len(a.prompt.full)
+		a.prompt.full += "LATEST_STEER"
+		a.restoreSkillCatalog()
+		got := a.prompt.full
+		if strings.Count(got, "Available skills") != 1 || strings.Count(got, "INVOKED_ONCE") != 1 || !strings.HasSuffix(got, "LATEST_STEER") || got[a.briefEnd:] != "LATEST_STEER" {
+			t.Fatalf("%+v: %s", tc, got)
+		}
+	}
+}
+
 // ACP gets Pi's skill catalog on a fresh native session or when it changed,
 // and an explicitly invoked /skill every time.
 func TestACPSkillsBriefFollowsCatalogChanges(t *testing.T) {

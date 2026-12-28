@@ -459,16 +459,27 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
     globalThis.fetch = mcpHttpBridge(globalThis.fetch, marker, new Map(http.map(entry => [entry.name, entry.config])),
       () => crypto.randomUUID(), checkCall, () => receipts.getStore(), (name, reason) => diag.set(name, reason), () => !frozen);
   }
+  let probeCatalog: any;
   class RunStdio {
+    catalog: any; initialize: any; initialized: any;
+    pending = new Map<any, string>();
+    opening?: Promise<void>;
+    handshake?: {id: string; resolve: () => void; reject: (error: Error) => void};
     child: any; closed = false; buffer = Buffer.alloc(0); stderr = "";
     listeners: any = {message:new Set(), error:new Set(), close:new Set()};
     name: string; config: any;
-    constructor(name: string, config: any) { this.name = name; this.config = config; }
+    constructor(name: string, config: any) {
+      this.name = name; this.config = config;
+      if (!probe) this.catalog = raw.botsteamCatalogs?.[name];
+    }
     onMessage(fn: any) { this.listeners.message.add(fn); return () => this.listeners.message.delete(fn); }
     onError(fn: any) { this.listeners.error.add(fn); return () => this.listeners.error.delete(fn); }
     onClose(fn: any) { this.listeners.close.add(fn); return () => this.listeners.close.delete(fn); }
     emit(kind: string, value?: any) { for (const fn of this.listeners[kind]) fn(value); }
     async start() {
+      if (!this.catalog) await this.spawnServer();
+    }
+    async spawnServer() {
       if(this.child || this.closed) throw new Error("MCP transport is not startable");
       const env = mcpChildEnv(process.platform, process.env, this.config.env || {}), args = (this.config.args || []).map(String);
       const target = process.platform === "win32" ? mcpWindowsCommand(this.config.command, args, this.config.cwd || process.cwd(), env, (file: string) => { try { return fs.statSync(file).isFile(); } catch { return false; } }) : {file:this.config.command, args, verbatim:false};
@@ -476,7 +487,8 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
       this.child=child;
       // stderr stays in memory only: a bounded, scrubbed tail explains failed connection tests.
       child.stderr.on("data", (chunk: any) => { this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000); });
-      child.stdin.on("error", () => {});
+      child.stdin.on("error", () => { void this.close(); });
+      child.stdout.once("end", () => { if (this.pending.size) void this.close(); });
       child.stdout.on("data", (chunk: any) => {
         this.buffer=Buffer.concat([this.buffer,chunk]);
         if(this.buffer.length>8*1024*1024){this.emit("error",new Error("MCP message exceeds limit"));void this.close();return;}
@@ -484,35 +496,120 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
         while((newline=this.buffer.indexOf(10))>=0){
           const line=this.buffer.subarray(0,newline).toString("utf8").trim();this.buffer=this.buffer.subarray(newline+1);
           if(!line)continue;
-          try{const message=JSON.parse(line);if(message?.jsonrpc!=="2.0")throw new Error();this.emit("message",message);}
+          try{const message=JSON.parse(line);if(message?.jsonrpc!=="2.0")throw new Error();this.receive(message);}
           catch{diag.set(this.name,"Server wrote non-JSON-RPC text to stdout (stdio servers must log to stderr)");this.emit("error",new Error("Invalid MCP message"));void this.close();return;}
         }
       });
       child.once("close",(code: any,signal: any)=>{
-        if(this.closed)return;this.closed=true;
+        if(this.closed)return;
         const tail=mcpRedact(this.stderr,secrets,400);
         if(!diag.has(this.name))diag.set(this.name,`Process exited (${signal||`code ${code}`}) before finishing MCP setup${tail?`: ${tail}`:""}`);
-        this.emit("close");
+        void this.close();
       });
       await new Promise<void>((resolve,reject)=>{child.once("spawn",resolve);child.once("error",(error: any)=>{
         const name=String(this.config.command).split(/[\\/]/).pop();
         const text=error?.code==="ENOENT"?`Command not found: ${name}`:error?.code==="EACCES"?`Permission denied running ${name}`:`Could not start ${name} (${error?.code||"spawn error"})`;
         diag.set(this.name,mcpRedact(text,secrets,600));this.emit("error",new Error(text));reject(new Error(text));});});
     }
-    async send(message: any, options?: {signal?: AbortSignal}) {
-      if(this.closed||!this.child?.stdin.writable){void this.close();throw new Error("MCP transport closed");}
-      options?.signal?.throwIfAborted();
-      const body = JSON.stringify(message)+"\n";
-      if (message.method === "tools/call") {
-        checkCall(this.name, message.params?.name);
-        const receipt = receipts.getStore();
-        if (receipt) receipt.sent = true;
+    receive(message: any) {
+      if (this.closed) return;
+      if (message.method === undefined) {
+        if (this.handshake && message.id === this.handshake.id) {
+          const handshake = this.handshake;
+          this.handshake = undefined;
+          if (message.result?.capabilities?.tools && message.result.protocolVersion === this.catalog.initialize.protocolVersion) handshake.resolve();
+          else handshake.reject(new Error("MCP handshake changed; test the server again"));
+          return;
+        }
+        const method = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        if (probe && entries.length === 1) {
+          if (method === "initialize") { this.initialize = message.result; probeCatalog = undefined; }
+          if (method === "tools/list" && Array.isArray(message.result?.tools) && !message.result.nextCursor && this.initialize) {
+            const {protocolVersion, serverInfo, capabilities} = this.initialize;
+            probeCatalog = {initialize: {protocolVersion, serverInfo, capabilities}, tools: message.result.tools};
+          }
+        }
       }
-      await new Promise<void>((resolve,reject)=>this.child.stdin.write(body,(err: any)=>err?reject(new Error("MCP send failed")):resolve()));
+      this.emit("message",message);
+    }
+    async write(message: any) {
+      if (this.closed || !this.child?.stdin.writable) throw new Error("MCP transport closed");
+      await new Promise<void>((resolve,reject)=>this.child.stdin.write(JSON.stringify(message)+"\n",(err: any)=>err?reject(new Error("MCP send failed")):resolve()));
+    }
+    async activate() {
+      await this.spawnServer();
+      if (this.closed) throw new Error("MCP transport closed");
+      const id = crypto.randomUUID();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("MCP handshake timed out")), (this.config.timeout || 60) * 1000);
+        const fail = (error: Error) => { clearTimeout(timer); reject(error); };
+        this.handshake = {id, resolve: () => { clearTimeout(timer); resolve(); }, reject: fail};
+        void this.write({...this.initialize, id}).catch(fail);
+      });
+      await this.write(this.initialized);
+    }
+    async send(message: any, options?: {signal?: AbortSignal}) {
+      if (this.closed) throw new Error("MCP transport closed");
+      options?.signal?.throwIfAborted();
+      const request = message.id !== undefined && typeof message.method === "string";
+      if (request) {
+        if (this.pending.has(message.id)) throw new Error("Duplicate MCP request id");
+        this.pending.set(message.id, message.method);
+      }
+      const reply = (result: any) => this.receive({jsonrpc:"2.0", id:message.id, result});
+      try {
+        if (this.catalog) {
+          switch (message.method) {
+            case "initialize": this.initialize = message; return reply(this.catalog.initialize);
+            case "notifications/initialized": this.initialized = message; return;
+            case "tools/list": return reply({tools:this.catalog.tools});
+            case "ping": return reply({});
+            case "tools/call": {
+              checkCall(this.name, message.params?.name);
+              if (!this.initialized) throw new Error("MCP initialization incomplete");
+              await (this.opening ??= this.activate().catch(error => { void this.close(); throw error; }));
+              options?.signal?.throwIfAborted();
+              receipts.getStore()?.signal?.throwIfAborted();
+              if (!this.pending.has(message.id)) return;
+              break;
+            }
+            default:
+              if (message.method === "notifications/cancelled") this.pending.delete(message.params?.requestId);
+              if (!this.child) {
+                if (request) this.receive({jsonrpc:"2.0",id:message.id,error:{code:-32601,message:"Unsupported MCP method"}});
+                return;
+              }
+          }
+        }
+        if (message.method === "tools/call") {
+          checkCall(this.name, message.params?.name);
+          const receipt = receipts.getStore();
+          if (receipt) receipt.sent = true;
+        }
+        if (probe && message.method === "tools/list" && message.params?.cursor) this.initialize = undefined;
+        await this.write(message);
+      } catch (error) {
+        if (request) this.pending.delete(message.id);
+        throw error;
+      }
     }
     async close() {
-      if(this.closed)return;this.closed=true;this.child?.stdin.end();this.child?.kill("SIGTERM");this.emit("close");
-      // Go's supervisor sends the final group SIGKILL after its 150ms grace.
+      if (this.closed) return;
+      this.closed = true;
+      this.handshake?.reject(new Error("MCP transport closed"));
+      for (const [id, method] of this.pending) this.emit("message", {jsonrpc:"2.0", id, error:{code:-32000,
+        message:method === "tools/call" ? "MCP transport closed; outcome_unknown, do not replay" : "MCP transport closed"}});
+      this.pending.clear();
+      this.emit("close");
+      const child = this.child;
+      if (!child || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      // No detached group: the enclosing Pi supervisor also owns descendants.
+      await new Promise<void>(resolve => {
+        const kill = setTimeout(() => child.kill("SIGKILL"), 100);
+        child.once("exit", () => { clearTimeout(kill); resolve(); });
+        child.stdin.end(); child.kill("SIGTERM");
+      });
     }
   }
   const safeContext = (ctx: any) => new Proxy(ctx,{get(target,key){
@@ -626,7 +723,12 @@ async function attachMCP(pi: any, path: string, probe: boolean) {
       const missing=filters.get(server.id)?.filter(name=>!server.tools.includes(name));
       if(server.state==="connected" && missing?.length){server.state="unavailable";server.reason=`Configured tools not advertised: ${missing.join(", ")}`.slice(0,600);}
     }
-    ctx.ui.notify(JSON.stringify({type:"botsteam_mcp_probe",data:{servers}}));
+    const data: any = {servers};
+    if (probeCatalog && servers[0]?.state === "connected") {
+      const encoded = JSON.stringify(probeCatalog);
+      if (Buffer.byteLength(encoded) <= 96 * 1024 && !secrets.some(secret => encoded.includes(secret))) data.catalog = probeCatalog;
+    }
+    ctx.ui.notify(JSON.stringify({type:"botsteam_mcp_probe",data}));
   });
   else pi.on("before_agent_start",async (_event: any,ctx: any)=>{await waitInitial(ctx);frozen=true;});
   return entries.some(entry=>entry.config.exposure==="deferred");

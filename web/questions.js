@@ -7,7 +7,7 @@
   const runKey=(task,run)=>JSON.stringify([task,run]);
   const bounded=(set,key)=>{set.add(key);while(set.size>256)set.delete(set.values().next().value);};
   class Inbox {
-    constructor(container,options){this.container=container;this.options=options;this.projectID="";this.items=new Map();this.rows=new Map();this.settled=new Set();this.endedRuns=new Set();this.scope=0;this.sequence=0;this.version=0;this.loadFailed=false;}
+    constructor(container,options){this.container=container;this.options=options;this.projectID="";this.items=new Map();this.rows=new Map();this.settled=new Set();this.endedRuns=new Set();this.scope=0;this.sequence=0;this.version=0;this.loadFailed=false;this.returns=[];}
     english(){return this.options.language()==="en";}
     syncScope(){
       const id=this.options.project()||"";if(id===this.projectID)return;
@@ -24,13 +24,30 @@
         if(sequence!==this.sequence||projectID!==(this.options.project()||"")||version!==this.version)return;
         if(!res.ok||!Array.isArray(data)||!data.every(q=>valid(q)&&q.project_id===projectID&&q.status==="pending"))throw new Error("Question snapshot unavailable");
         this.items=new Map(data.filter(q=>this.pending(q)).map(q=>[q.id,q]));this.loadFailed=false;
-        for(const [id,ref]of this.rows)if(this.items.has(id)){ref.uncertain=false;this.error(ref);this.busy(ref);}
+        for(const [id,ref]of this.rows)if(this.items.has(id)){ref.uncertain=false;if(!ref.busy)ref.submitted=false;this.error(ref);this.busy(ref);}
         this.render();
       }catch{
         if(sequence===this.sequence&&projectID===(this.options.project()||"")&&version===this.version&&!this.loadFailed){this.loadFailed=true;this.options.notice?.(this.english()?"Could not refresh questions. Existing choices were kept.":"提问刷新失败，已保留现有选项。",true);}
       }
     }
-    settle(id){this.items.delete(id);this.rows.delete(id);bounded(this.settled,id);}
+    settle(id){this.items.delete(id);this.release(id);bounded(this.settled,id);}
+    // A card leaves the screen for good. Text typed into it but not covered by an
+    // answer submitted here goes back to the composer as an unsent draft.
+    release(id){
+      const ref=this.rows.get(id);this.rows.delete(id);
+      const text=ref&&!ref.submitted?ref.input.value.trim():"";
+      if(text){this.returns.push({question:ref.question,text});this.returnDrafts();}
+    }
+    // The composer belongs to the chat on screen: text of another chat (or a
+    // composer that is locked right now) waits for a later render.
+    returnDrafts(){
+      if(!this.returns.length)return;
+      const input=document.getElementById("chat-input-text");if(!input||input.disabled||input.readOnly)return;
+      const ready=this.returns.filter(({question:q})=>q.project_id===this.projectID&&this.options.visible(q));if(!ready.length)return;
+      this.returns=this.returns.filter(item=>!ready.includes(item));
+      input.value=[input.value.trimEnd(),...ready.map(item=>item.text)].filter(Boolean).join("\n");
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    }
     event(event,replay=false){
       this.syncScope();if(!this.projectID)return;
       if(["question_pending","question_answered","question_cancelled"].includes(event.type)){
@@ -54,7 +71,7 @@
     async answer(q,answer){
       this.syncScope();const projectID=this.projectID,scope=this.scope,ref=this.rows.get(q.id);
       if(!ref||ref.busy||ref.uncertain||!this.items.has(q.id)||q.project_id!==projectID||!this.options.visible(q))return;
-      ref.busy=true;ref.failed=false;ref.error.textContent="";this.busy(ref);
+      ref.busy=true;ref.submitted=!answer.cancelled;ref.failed=false;ref.error.textContent="";this.busy(ref);
       try{
         const res=await this.options.fetch(`/api/questions/${encodeURIComponent(q.id)}/answer`,{method:"POST",body:{task_id:q.task_id,run_id:q.run_id,...answer}}),data=await res.json();
         if(!res.ok)throw new Error("Answer not accepted");
@@ -72,7 +89,7 @@
         }
       }finally{
         ref.busy=false;const current=this.rows.get(q.id);
-        if(scope===this.scope&&projectID===(this.options.project()||"")&&current){current.busy=false;this.busy(current);}
+        if(scope===this.scope&&projectID===(this.options.project()||"")&&current){current.busy=false;if(!current.uncertain)current.submitted=false;this.busy(current);}
       }
     }
     error(ref){ref.error.textContent=!ref.failed?"":ref.uncertain?(this.english()?"Could not confirm the answer. It was not resent; refresh before trying again.":"未能确认回答是否送达，未自动重发；请刷新提问后再试。"):(this.english()?"The question is still pending. Your answer was not resent; you may try again.":"提问仍待回答，未自动重发；你可以重试。");}
@@ -82,7 +99,7 @@
       Object.assign(card.dataset,{requestId:q.id,taskId:q.task_id,employeeId:q.employee_id||"",ownerName:name,type:"question"});
       header.append(node("strong","",name),node("span","question-waiting",en?"Waiting for your choice":"等待你的选择"));
       const title=node("h3","question-title",q.question),choices=node("div","question-options");choices.setAttribute("role","group");choices.setAttribute("aria-label",q.question);
-      const ref={card,buttons:[],busy:previous?.busy||false,uncertain:previous?.uncertain||false,failed:previous?.failed||false,custom:previous?.custom||false,draft:previous?.input?.value||"",question:q,language:en};
+      const ref={card,buttons:[],busy:previous?.busy||false,uncertain:previous?.uncertain||false,submitted:previous?.submitted||false,failed:previous?.failed||false,custom:previous?.custom||false,draft:previous?.input?.value||"",question:q,language:en};
       for(const [index,option]of q.options.entries()){
         const button=node("button","question-option");button.type="button";button.append(node("strong","",option.label));if(option.description)button.append(node("span","",option.description));
         button.addEventListener("click",()=>this.answer(q,{choice_index:index}));ref.buttons.push(button);choices.appendChild(button);
@@ -98,8 +115,21 @@
       actions.append(other,cancel,refresh);ref.error=node("p","question-error","");ref.error.setAttribute("role","status");
       card.append(header,title,choices,actions,custom,ref.error);this.error(ref);this.busy(ref);return ref;
     }
-    render(){
+    locate(taskID, reveal) {
       this.syncScope();
+      for(const q of this.items.values()) {
+        if(q.task_id!==taskID || !this.options.visible(q)) continue;
+        const card=this.rows.get(q.id)?.card;
+        if(!card || card.parentNode!==this.container) continue;
+        if(!card.getClientRects().length) reveal?.();
+        if(!card.getClientRects().length) continue;
+        card.tabIndex=-1; card.scrollIntoView({block:"nearest"}); card.focus({preventScroll:true});
+        return true;
+      }
+      return false;
+    }
+    render(){
+      this.syncScope();this.returnDrafts();
       // Nothing pending and nothing shown: skip the scrollTop read/write (a forced layout every timeline frame).
       if(!this.items.size&&!this.rows.size&&!this.container.children.length&&this.container.hidden){this.options.changed?.();return;}
       const desired=[],active=document.activeElement,scrollTop=this.container.scrollTop;let focus=null,selection=null;
@@ -113,7 +143,7 @@
       }
       for(let i=0;i<desired.length;i++)if(this.container.children[i]!==desired[i])this.container.insertBefore(desired[i],this.container.children[i]||null);
       for(const child of Array.from(this.container.children))if(!desired.includes(child))child.remove();
-      for(const [id]of this.rows)if(!this.items.has(id))this.rows.delete(id);
+      for(const [id]of this.rows)if(!this.items.has(id))this.release(id);
       this.container.hidden=desired.length===0;
       if(focus&&!focus.disabled&&document.activeElement!==focus){focus.focus({preventScroll:true});if(selection)focus.setSelectionRange(...selection);}
       this.container.scrollTop=scrollTop;

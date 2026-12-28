@@ -69,16 +69,15 @@ func New(path string) (*Manager, error) {
 	_, err := m.read()
 	return m, err
 }
-func (m *Manager) read() (map[string]Config, error) {
-	out := map[string]Config{}
-	st, err := os.Lstat(m.path)
+func readPrivate(path string) ([]byte, error) {
+	st, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return out, nil
+		return nil, nil
 	}
-	if err != nil || !safefile.PrivateRegular(m.path, st) || st.Size() > MaxBytes {
+	if err != nil || !safefile.PrivateRegular(path, st) || st.Size() > MaxBytes {
 		return nil, errors.New("MCP configuration must be a private regular file <=128 KiB")
 	}
-	f, err := os.Open(m.path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("read MCP configuration failed")
 	}
@@ -87,7 +86,21 @@ func (m *Manager) read() (map[string]Config, error) {
 		return nil, errors.New("MCP configuration changed while opening")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
-	if err != nil || len(raw) > MaxBytes || json.Unmarshal(raw, &out) != nil || out == nil {
+	if err != nil || len(raw) > MaxBytes {
+		return nil, errors.New("invalid MCP configuration")
+	}
+	return raw, nil
+}
+func (m *Manager) read() (map[string]Config, error) {
+	out := map[string]Config{}
+	raw, err := readPrivate(m.path)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return out, nil
+	}
+	if json.Unmarshal(raw, &out) != nil || out == nil {
 		return nil, errors.New("invalid MCP configuration")
 	}
 	for _, c := range out {

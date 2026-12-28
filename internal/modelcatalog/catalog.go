@@ -55,13 +55,27 @@ type record struct {
 // Hints help the provider editor pre-select sensible models. They are never
 // written into model configuration and never decide runtime capabilities.
 type Hints struct {
-	Released   string `json:"released,omitempty"`
-	ToolCall   bool   `json:"toolCall"`
-	Reasoning  bool   `json:"reasoning"`
-	Family     string `json:"family,omitempty"`
-	Deprecated bool   `json:"deprecated,omitempty"`
-	TextOutput bool   `json:"textOutput"`
+	Released   string          `json:"released,omitempty"`
+	ToolCall   bool            `json:"toolCall"`
+	Reasoning  bool            `json:"reasoning"`
+	Family     string          `json:"family,omitempty"`
+	Deprecated bool            `json:"deprecated,omitempty"`
+	TextOutput bool            `json:"textOutput"`
+	Price      *ReferencePrice `json:"price,omitempty"`
 }
+type ReferencePrice struct {
+	Input  float64 `json:"input"`
+	Output float64 `json:"output"`
+}
+
+func referencePrice(raw json.RawMessage) *ReferencePrice {
+	var p struct{ Input, Output *float64 }
+	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil || p.Input == nil || p.Output == nil || *p.Input < 0 || *p.Output < 0 || *p.Input > 1e6 || *p.Output > 1e6 {
+		return nil
+	}
+	return &ReferencePrice{Input: *p.Input, Output: *p.Output}
+}
+
 type provider struct{ api string }
 type snapshot struct {
 	providers map[string]provider
@@ -114,11 +128,12 @@ func parse(b []byte) (*snapshot, error) {
 				Input  []string `json:"input"`
 				Output []string `json:"output"`
 			} `json:"modalities"`
-			ReleaseDate string `json:"release_date"`
-			ToolCall    bool   `json:"tool_call"`
-			Reasoning   bool   `json:"reasoning"`
-			Family      string `json:"family"`
-			Status      string `json:"status"`
+			ReleaseDate string          `json:"release_date"`
+			Cost        json.RawMessage `json:"cost"`
+			ToolCall    bool            `json:"tool_call"`
+			Reasoning   bool            `json:"reasoning"`
+			Family      string          `json:"family"`
+			Status      string          `json:"status"`
 		} `json:"models"`
 	}
 	if json.Unmarshal(b, &raw) != nil || len(raw) == 0 || len(raw) > 5000 {
@@ -153,6 +168,7 @@ func parse(b []byte) (*snapshot, error) {
 				text = text || kind == "text"
 			}
 			hints := Hints{Released: bounded(m.ReleaseDate, 32), ToolCall: m.ToolCall, Reasoning: m.Reasoning, Family: bounded(m.Family, 128), Deprecated: m.Status == "deprecated", TextOutput: text}
+			hints.Price = referencePrice(m.Cost)
 			s.models[strings.ToLower(m.ID)] = append(s.models[strings.ToLower(m.ID)], record{id, c, o, image, hints})
 			s.status.Models++
 			if s.status.Models > 100000 {
@@ -236,6 +252,18 @@ func (v View) Hints(providerID, baseURL, modelID string) (Hints, bool) {
 		return Hints{}, false
 	}
 	h := candidates[0].hints
+	// A relay can inherit publisher capabilities, never its pricing.
+	id := candidates[0].provider
+	api := v.current.providers[id].api
+	if api == "" {
+		api = officialAPIs[id]
+	}
+	if h.Price != nil && len(candidates) == 1 && api != "" && strings.TrimRight(baseURL, "/") == strings.TrimRight(api, "/") {
+		price := *h.Price
+		h.Price = &price
+	} else {
+		h.Price = nil
+	}
 	for _, r := range candidates[1:] {
 		h.ToolCall = h.ToolCall && r.hints.ToolCall
 		h.Reasoning = h.Reasoning && r.hints.Reasoning

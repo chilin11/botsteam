@@ -22,7 +22,7 @@ let doc;
 const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)); };
 const rowsOf = list => list.querySelectorAll('.sidebar-recent-row');
 
-function fixture({ status, plain, actionable, scoped, lang = 'zh', storage = {}, sidebar = '', brokenStorage = false } = {}) {
+function fixture({ status, plain, actionable, running, scoped, loopID, lang = 'zh', storage = {}, sidebar = '', brokenStorage = false } = {}) {
   const ids = new Map(); doc = { activeElement: null, createElement: tag => new El(tag), getElementById: id => { if (!ids.has(id)) ids.set(id, new El()); return ids.get(id); } };
   const store = new Map(Object.entries({ botsteam_sidebar_chat_tab: 'recent', ...storage }));
   const calls = [], notices = [], informs = [], opened = [], attended = [], focused = [], timers = [];
@@ -30,12 +30,13 @@ function fixture({ status, plain, actionable, scoped, lang = 'zh', storage = {},
   const ok = body => ({ ok: true, status: 200, json: async () => body }), fail = code => ({ ok: false, status: code, json: async () => ({ error: 'down' }) });
   const api = async url => {
     calls.push(url);
+    if (url === '/api/conversations/recent?include_status=1&running=1') return running ? running() : fail(503);
     if (url === '/api/conversations/recent?include_status=1&actionable=1') return actionableImpl ? actionableImpl() : fail(400);
     if (url.startsWith('/api/conversations/recent?include_status=1&sidebar_project_id=')) return scopedImpl ? scopedImpl(decodeURIComponent(url.split('=').pop())) : fail(503);
     if (url === '/api/conversations/recent?include_status=1') return statusImpl ? statusImpl() : fail(503);
     if (url === '/api/conversations/recent') return plainImpl ? plainImpl() : fail(503);
     if (url.startsWith('/api/history/projects/')) return ok({ id: decodeURIComponent(url.split('/').pop()) });
-    if (url.startsWith('/api/conversations/')) { const id = decodeURIComponent(url.split('/').pop().split('?')[0]); return ok({ id, project_id: new URL(url, 'http://x').searchParams.get('project_id') }); }
+    if (url.startsWith('/api/conversations/')) { const id = decodeURIComponent(url.split('/').pop().split('?')[0]); return ok({ id, loop_id:loopID, project_id: new URL(url, 'http://x').searchParams.get('project_id') }); }
     return fail(404);
   };
   // Timers are manual: the 2s status wait only fires when a test says so.
@@ -317,3 +318,46 @@ test('conversationStatus matches project + channel + conversation and says 状�
   assert.deepEqual(['wait', 'busy'].map(id => status(id).label), ['状态未知', '状态未知'], 'unreadable status never keeps an older value');
 });
 
+
+test('global running list shares reads, paginates beyond 50 and retains unsaved-edit protection', async () => {
+  const live = Array.from({length:53}, (_,i) => withStatus(`live-${i}`, 'running', {project_id:'p0'}));
+  const f = fixture({storage:PROJECTS_TAB, running:()=>f.ok(live), status:()=>f.ok(ROWS())});
+  const [snapshot, shown] = await Promise.all([f.rail.running(), f.rail.openFilter('running')]);
+  assert.equal(shown, true); assert.equal(snapshot.rows.length, 53); assert.equal(snapshot.known, true);
+  assert.equal(await f.rail.running(), snapshot);
+  assert.deepEqual(f.calls, ['/api/conversations/recent?include_status=1&running=1']);
+  assert.equal(f.rail.snapshot().rows, null);
+  assert.equal(f.bar.children[1].getAttribute('aria-pressed'), 'true');
+  for (let i=0;i<5;i++) f.list.querySelectorAll('.sidebar-recent-more')[0].click();
+  assert.equal(rowsOf(f.list).length, 53);
+  f.setCanLeave(false); rowsOf(f.list)[52].click(); await tick(); assert.deepEqual(f.opened, []);
+  f.setCanLeave(true); rowsOf(f.list)[52].click(); await tick(); assert.equal(f.opened.at(-1), 'live-52');
+  f.bar.children[1].click(); await tick(); assert.equal(rowsOf(f.list).length, ROWS().length);
+});
+
+test('global actionable view excludes failures and supersedes late running results', async () => {
+  let finish;
+  const f = fixture({storage:PROJECTS_TAB, running:()=>new Promise(resolve=>{finish=resolve;}), actionable:()=>f.ok([ROWS()[1]])});
+  const late = f.rail.openFilter('running');
+  assert.equal(await f.rail.openFilter('actionable'), true);
+  finish(f.ok([ROWS()[0]])); assert.equal(await late, false);
+  assert.deepEqual(rowsOf(f.list).map(r=>r.dataset.status), ['needs_attention']);
+  assert.equal(f.store.get('botsteam_recent_needs_me'), undefined);
+  f.setAttend(async()=>true); rowsOf(f.list)[0].click(); await tick(); assert.deepEqual(f.attended,['p:perm1']);
+});
+
+test('global reads never report a partial or unavailable list as current', async () => {
+  const f = fixture({storage:PROJECTS_TAB, running:()=>f.ok(ROWS()), status:()=>f.ok(ROWS())});
+  assert.equal((await f.rail.running()).known,false);
+  assert.equal(await f.rail.openFilter('actionable'),false);
+  assert.match(f.list.textContent,/状态未知/); assert.equal(rowsOf(f.list).length,0);
+  assert.equal(await f.rail.openFilter('other'),false);
+});
+
+test('a running Loop opens only when the live conversation confirms the same Loop', async () => {
+  const f = fixture({storage:PROJECTS_TAB, loopID:'loop-1'});
+  assert.equal(await f.rail.open(withStatus('loop','running',{loop_id:'obsolete'})),false);
+  assert.deepEqual(f.opened,[]);
+  assert.equal(await f.rail.open(withStatus('loop','running',{loop_id:'loop-1'})),'open');
+  assert.equal(f.opened.at(-1),'loop');
+});

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
 )
 
@@ -153,6 +154,145 @@ func TestSteerPiColdRestoreWithoutReplay(t *testing.T) {
 	}
 	if m, err := s.GetSteer(ctx, "steer_prior"); err != nil || m.RunID != "old" || m.Status != "delivered" {
 		t.Fatal("prior correction requeued", m, err)
+	}
+}
+
+func TestSteerSwitchUsesConfirmedSessionAndPreservesCancellation(t *testing.T) {
+	e, s, root, _ := planFixtureAs(t, core.ModeDirect, "bot_frontend")
+	ctx := t.Context()
+	answer := func(id string, value QuestionAnswer) {
+		t.Helper()
+		q := UserQuestion{ID: id, TaskID: root.ID, RunID: "old", Status: "answered", Question: "Confirm " + id, Answer: &value}
+		raw, _ := json.Marshal(q)
+		if _, err := s.RecordEvent(ctx, root.ID, q.RunID, "question_answered", string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer("limit", QuestionAnswer{Text: "LOCAL_ONLY"})
+	answer("publish", QuestionAnswer{Cancelled: true})
+	answer("AUTO_QUESTION_ONLY", QuestionAnswer{Text: autoAnswer})
+	for _, tc := range []struct {
+		name                       string
+		acp, resumed, rotate, want bool
+	}{
+		{"pi-warm", false, true, false, false},
+		{"pi-cold", false, false, false, true},
+		{"acp-warm", true, true, false, false},
+		{"acp-cold", true, false, false, true},
+		{"account-rotation", true, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := "offline"
+			if tc.acp {
+				provider = core.ACPProviderID
+			}
+			j := &job{ctx: ctx, fallback: &modelFallback{FromProvider: provider, ToProvider: provider}}
+			if tc.rotate {
+				j.fallback, j.acpRotation = nil, &acpRotation{}
+			}
+			plan := sessionPlan{kind: sessionNewTurn, id: "original", marker: sessionMarker{TaskID: root.ID, ACPSessionID: "original"}}
+			effective := &piruntime.EffectiveSettings{SessionID: "new"}
+			if tc.resumed {
+				effective.SessionID, effective.ACPResumed = "original", tc.acp
+			}
+			a := attemptRun{e: e, t: root, j: j, nativeACP: tc.acp, plan: plan, effective: effective, briefEnd: len("BRIEF")}
+			a.prompt.full = "BRIEF\nNEW_UPDATE"
+			if err := a.restoreSwitchedInputs(); err != nil {
+				t.Fatal(err)
+			}
+			got := a.prompt.full
+			if !strings.HasSuffix(got, "NEW_UPDATE") || strings.Contains(got, "AUTO_QUESTION_ONLY") || strings.Contains(got, autoAnswer) {
+				t.Fatal(got)
+			}
+			for _, part := range []string{"BRIEF", "LOCAL_ONLY", "Confirm publish", `"cancelled":true`} {
+				if strings.Contains(got, part) != tc.want {
+					t.Fatal(part, got)
+				}
+			}
+			if tc.rotate && !strings.HasPrefix(got, acpContinuationNotice) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestQuestionDecisionsAdvancePastAutomaticPage(t *testing.T) {
+	e, s, task, _ := planFixture(t)
+	ctx := t.Context()
+	record := func(answer QuestionAnswer) {
+		t.Helper()
+		q := UserQuestion{ID: core.NewID("q"), TaskID: task.ID, RunID: "old", Status: "answered", Question: "Proceed?", Answer: &answer}
+		raw, _ := json.Marshal(q)
+		if _, err := s.RecordEvent(ctx, task.ID, q.RunID, "question_answered", string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 32 {
+		record(QuestionAnswer{Text: autoAnswer})
+	}
+	record(QuestionAnswer{Cancelled: true})
+	first, err := e.questionDecisions(ctx, task.ID, 0)
+	if err != nil || len(first.Decisions) != 0 || first.Next == 0 {
+		t.Fatal(first, err)
+	}
+	second, err := e.questionDecisions(ctx, task.ID, first.Next)
+	if err != nil || second.Next != 0 || len(second.Decisions) != 1 || !second.Decisions[0].Answer.Cancelled {
+		t.Fatal(second, err)
+	}
+	index := 0
+	record(QuestionAnswer{ChoiceIndex: &index, Label: "no matching option"})
+	if _, err := e.questionDecisions(ctx, task.ID, first.Next); err == nil {
+		t.Fatal("invalid choice accepted during takeover")
+	}
+	if prior, err := e.priorTaskInputs(ctx, task); err == nil || prior != "" {
+		t.Fatal("invalid choice accepted during cold restore")
+	}
+}
+
+func TestSteerRecoveryLimitsRealInputsNotAutomaticReplies(t *testing.T) {
+	e, s, root, _ := planFixture(t)
+	ctx := t.Context()
+	record := func(answer QuestionAnswer) {
+		t.Helper()
+		q := UserQuestion{ID: core.NewID("q"), TaskID: root.ID, RunID: "prior", Status: "answered", Question: "Continue?", Answer: &answer}
+		raw, _ := json.Marshal(q)
+		if _, err := s.RecordEvent(ctx, root.ID, q.RunID, "question_answered", string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 65 {
+		record(QuestionAnswer{Text: autoAnswer})
+	}
+	record(QuestionAnswer{Cancelled: true})
+	if prior, err := e.priorTaskInputs(ctx, root); err != nil || strings.Count(prior, `"cancelled":true`) != 1 || strings.Contains(prior, autoAnswer) {
+		t.Fatal("automatic answers crowded out user cancellation", err)
+	}
+	for range 64 {
+		record(QuestionAnswer{Text: "local only"})
+	}
+	if prior, err := e.priorTaskInputs(ctx, root); err == nil || prior != "" {
+		t.Fatal("real corrections over the limit must still stop recovery")
+	}
+}
+
+func TestSteerRecoveryNeverSilentlyDropsDecisions(t *testing.T) {
+	e, s, root, _ := planFixture(t)
+	ctx := t.Context()
+	for i := range 5 {
+		id := fmt.Sprintf("steer_long_%d", i)
+		text := strings.Repeat("x", 15000)
+		if _, err := s.QueueSteer(ctx, id, root.ID, "old", text); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ClaimSteer(ctx, root.ID, "old"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DeliverSteer(ctx, root.ID, "old", id, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if prior, err := e.priorTaskInputs(ctx, root); err == nil || prior != "" {
+		t.Fatal("oversized recovery returned partial constraints")
 	}
 }
 

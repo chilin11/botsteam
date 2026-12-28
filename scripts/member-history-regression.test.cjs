@@ -99,6 +99,49 @@ test('exploration is live, reversible, and replayed from the same scoped call ID
   assert.deepEqual(labels(other),expected); assert.equal(other.children[0].open,false);
 });
 
+test('batch and code exploration folds only confirmed results; warnings and incomplete rows remain visible', () => {
+  const f=fixture(),root=f.document.createElement('section');
+  const call=(toolCallId,toolName,extra={},kind='end')=>f.emit('tool_execution_'+kind,{toolCallId,toolName,...extra});
+  const render=()=>f.projection.render(root,'worker','run-1',{english:true,status:'running'});
+  call('a','grep');call('b','read_batch',{batchItems:4,batchComplete:4});call('c','code_query');call('d','code_context');
+  call('e','read_batch',{args:{path:'readme'}},'start');render();
+  const box=root.children[0];assert.equal(box.children[0].textContent,'1 search · 1 batch read · 2 code queries');
+  assert.equal(root.children.length,2);root.children[1].children[0].emit('click');
+  call('e','read_batch',{batchItems:1,batchComplete:1});render();
+  assert.equal(box.open,true);assert.equal(box.children[1].children.length,5);
+  call('f','read',{readConflict:true});call('g','read_batch',{batchItems:3,batchComplete:2});call('h','read_batch');
+  call('i','code_query',{resultIncomplete:true});call('j','read_batch',{batchItems:2,batchComplete:2,readConflict:true});
+  call('k','read_batch',{batchItems:2,batchComplete:2,toolItems:[{path:'x',status:'error'}]});call('l','ls');render();
+  assert.deepEqual(root.children.slice(1).map(r=>r._call.id.split(':')[1]),['f','g','h','i','j','k','l']);
+  assert.match(root.children[1].textContent,/Teammate/);
+});
+
+test('failed-call navigation opens folded history, cycles only this task across Runs and respects corrected replay',async()=>{
+  const f=fixture(),end=(id,run,extra={})=>f.emit('tool_execution_end',{toolName:'bash',toolCallId:id,...extra},run);
+  end('same','first',{exitCode:1});for(let i=0;i<65;i++)f.tool(i,'first');
+  end('same','second',{isError:true});end('unknown','second',{outcomeUnconfirmed:true});
+  await f.workbench.inspectMember('worker');const older=find(f.container,'member-history-group'),link=find(f.container,'member-failure-link');
+  assert.equal(link.textContent,'Failed calls · 2');assert.equal(!!older.open,false);
+  link.emit('click');assert.equal(f.document.activeElement._call.id,'second:same');assert.equal(link.textContent,'Failed calls · 2/2');
+  assert.equal(f.workbench.memberScroll.state.bottom,false);
+  f.current.status='completed';f.setLanguage('zh');await f.workbench.renderMember('worker');
+  assert.equal(find(f.container,'member-failure-link'),link);link.emit('click');
+  assert.equal(older.open,true);assert.equal(f.document.activeElement._call.id,'first:same');assert.equal(link.textContent,'调用失败 · 1/2');
+  link.emit('click');assert.equal(f.document.activeElement._call.id,'second:same');
+  f.projection.clear();end('same','second',{exitCode:0});await f.workbench.renderMember('worker');
+  assert.equal(find(f.container,'member-failure-link'),undefined);assert.equal(find(f.container,'is-located'),undefined);
+  assert.doesNotMatch(f.workbench.memberView.trace.textContent,/失败/);
+});
+
+test('main inspector limits the failure link to the selected turn even when older turns share the stream',async()=>{
+  const f=fixture({id:'latest',parent_id:'',created_at:'2026-01-02'});
+  f.tasks.push({...f.current,id:'older',created_at:'2026-01-01'});
+  f.emit('tool_execution_end',{toolName:'read',toolCallId:'x',isError:true},'r','older');
+  await f.workbench.inspectMember('latest');assert.equal(find(f.container,'member-failure-link'),undefined);
+  await f.workbench.inspectMember('older');const link=find(f.container,'member-failure-link');
+  assert.equal(link.textContent,'Failed calls · 1');link.emit('click');assert.equal(f.document.activeElement._call.taskID,'older');
+});
+
 test('read groups respect frozen history prefix, run boundaries and truthful repeated-path counts', async () => {
   const f = fixture();
   const read = (i,run) => f.emit('tool_execution_end',{toolName:'read',toolCallId:String(i),args:{path:'same.go'}},run);

@@ -22,6 +22,35 @@
       this.options = options; this.snapshots = new Map(); this.versions = new Map(); this.estimates = new Map();
       this.request = 0; this.signature = ""; this.scope = ""; this.busyScope = ""; this.dismissed = "";
       this.el("btn-context-compact").addEventListener("click", () => this.compact());
+      const ring = this.el("main-context-ring"), panel = this.el("main-context-popover"), host = this.el("main-context");
+      ring.setAttribute("aria-controls", "main-context-popover");
+      const reveal = () => panel.classList.toggle("dismissed", false);
+      ring.addEventListener("click", () => { ring.focus(); reveal(); });
+      ring.addEventListener("focus", reveal);
+      ring.addEventListener("pointerenter", reveal);
+      host.addEventListener("keydown", event => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); return; }
+        if (event.key === "Escape") {
+          event.preventDefault(); event.stopPropagation(); ring.focus(); panel.classList.toggle("dismissed", true);
+        } else if (event.target === ring && ["Enter", " ", "ArrowDown"].includes(event.key)) {
+          event.preventDefault(); reveal();
+          const policy = this.el("btn-context-policy");
+          if (!policy.hidden && !policy.disabled) policy.focus();
+          else if (!this.el("btn-context-compact").disabled) this.el("btn-context-compact").focus();
+        }
+      });
+      this.el("btn-context-policy").addEventListener("click", () => {
+        const { employee } = this.state();
+        if (!employee?.id || !this.options.openSettings) return;
+        ring.focus({preventScroll:true});
+        this.options.openSettings("bots", employee.id);
+        const selected = document.querySelector("#bot-config-modal.active .role-nav-card.active");
+        if (selected?.dataset.employeeId !== employee.id) return;
+        const toggle = this.el("cfg-auto-compact");
+        toggle.focus({preventScroll:true});
+        (toggle.closest(".role-context") || toggle).scrollIntoView({block:"center"});
+      });
       this.el("btn-slash-compact").addEventListener("click", () => this.complete());
     }
     el(id) { return document.getElementById(id); }
@@ -65,7 +94,7 @@
       if (scope !== this.scope) {
         this.scope = scope; this.signature = ""; this.request++;
         this.el("main-context-feedback").textContent = "";
-        this.snapshots.clear(); this.versions.clear();
+        this.snapshots.clear(); this.versions.clear(); this.estimates.clear();
       }
       this.render(state); this.suggest();
       const signature = `${scope}:${state.root?.id || ""}:${state.root?.run_id || ""}:${state.root?.status || ""}:${state.root?.updated_at || ""}`;
@@ -78,21 +107,65 @@
       const observedRoot = state.roots.slice().reverse().find(root => this.snapshots.has(root.id));
       const snapshot = observedRoot && this.snapshots.get(observedRoot.id), current = usage(snapshot, state.model?.contextWindow, observedRoot && this.estimates.get(observedRoot.id));
       const ring = this.el("main-context-ring"), value = this.el("main-context-percent");
-      const name = this.text("主会话", "Main chat"), prefix = current.estimated ? "~" : "", label = `${name} · Context ${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
+      const previous = current.used !== null && observedRoot?.id !== state.root?.id;
+      const configuredSize = current.size && !count(snapshot?.contextUsage?.contextWindow);
+      const name = this.text("主会话上下文", "Main chat context"), prefix = current.estimated ? "~" : "";
+      const source = previous ? this.text("上轮读数", "Previous turn") : current.used === null ? this.text("暂无读数", "Unavailable") : current.estimated ? this.text("压缩后", "After compaction") : configuredSize ? this.text("按配置窗口估算", "Configured window") : this.text("最近读数", "Last reading");
+      const nearLimit = current.size && current.used !== null && current.used !== current.size && tokens(current.used) === tokens(current.size);
+      const reading = nearLimit ? `${prefix}${current.used} / ${current.size}` : `${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
+      const label = `${name} · ${source} · ${reading}`;
+      const percentText = this.renderCapacity(state, current, previous, configuredSize);
       ring.style.background = `conic-gradient(currentColor ${(current.percent ?? 0) * 3.6}deg, var(--border-subtle) 0)`;
       ring.classList.toggle("warning", current.percent !== null && current.percent >= 60 && current.percent < 80);
       ring.classList.toggle("danger", current.percent !== null && current.percent >= 80);
-      ring.setAttribute("aria-label", label); ring.setAttribute("aria-valuetext", current.percent === null ? this.text("上下文用量未知", "Context usage unknown") : `${prefix}${current.percent}% · ${tokens(current.used)} / ${tokens(current.size)}`);
+      ring.setAttribute("aria-label", label); ring.setAttribute("aria-valuetext", current.percent === null ? this.text("上下文用量未知", "Context usage unknown") : `${percentText} · ${reading}`);
       if (current.percent === null) ring.removeAttribute("aria-valuenow"); else ring.setAttribute("aria-valuenow", String(current.percent));
-      value.textContent = current.percent === null ? "—" : `${prefix}${current.percent}%`;
-      this.el("main-context-label").textContent = `${name} · Context${current.estimated ? this.text("（估算）", " (est.)") : ""}`;
-      this.el("main-context-tokens").textContent = `${prefix}${tokens(current.used)} / ${tokens(current.size)}`;
+      value.textContent = percentText || "—";
+      value.classList.toggle("long-percent", percentText.length > 4);
+      this.el("main-context-label").textContent = name + (current.estimated ? this.text("（估算）", " (est.)") : "");
+      this.el("main-context-source").textContent = source;
+      this.el("main-context-tokens").textContent = reading;
       const button = this.el("btn-context-compact"), compacting = this.busyScope === this.scope;
       button.textContent = compacting ? this.text("压缩中…", "Compacting…") : this.text("压缩上下文", "Compact context");
       button.disabled = !state.root || state.busy || !!this.busyScope;
       button.title = state.busy ? this.text("会话忙碌，请等待任务结束后压缩", "Chat is busy; compact after its tasks finish") : this.native(state) ? this.text("压缩主会话上下文（Antigravity 原生 /compact）", "Compact main-chat context (Antigravity native /compact)") : this.text("压缩主会话上下文，也可输入 /compact [保留重点]", "Compact main-chat context, or type /compact [what to retain]");
       button.setAttribute("aria-busy", String(compacting));
       this.options.onContextChange?.();
+    }
+    renderCapacity(state, current, previous, configuredSize) {
+      const {size, used, percent} = current, bot = state.employee;
+      const prefix = current.estimated || configuredSize ? "~" : "";
+      const left = size && used !== null ? Math.max(0, size - used) : null;
+      const enabled = bot?.auto_compact, supported = this.caps(state)?.auto_compact_threshold !== false;
+      const configured = bot?.compact_threshold || 75;
+      const target = supported && enabled === true && Number.isInteger(configured) && configured >= 50 && configured <= 90 ? configured : null;
+      this.el("main-context-left").textContent = left === null ? "—" : `${prefix}${tokens(left)}`;
+      this.el("main-context-free").textContent = this.text("剩余 Token", left === 1 ? "token left" : "tokens left");
+      const gap = left !== null && target !== null ? Math.ceil(size * target / 100) - used : null;
+      const roundedUp = gap > 0 && percent === target || left > 0 && percent === 100;
+      const percentText = percent === null ? "" : `${roundedUp && !prefix ? "<" : prefix}${percent}%`;
+      this.el("main-context-used").textContent = this.text("已用", "Used") + (percentText ? ` ${percentText}` : "");
+      const track = this.el("main-context-track"), marker = this.el("main-context-marker");
+      track.classList.toggle("unknown", percent === null);
+      this.el("main-context-fill").style.width = `${size && used !== null ? Math.min(100, used / size * 100) : percent ?? 0}%`;
+      marker.hidden = target === null;
+      if (target !== null) marker.style.left = `${target}%`;
+      const policy = this.el("btn-context-policy");
+      policy.hidden = !supported || !bot?.id;
+      policy.disabled = !this.options.openSettings;
+      policy.title = this.text("打开此 Bot 的自动压缩设置，适用于所有会话", "Open this Bot’s auto-compaction settings for all chats");
+      this.el("main-context-policy").textContent = this.text("Bot 自动压缩", "Bot auto-compact");
+      this.el("main-context-target").textContent = enabled === false ? this.text("已关闭", "Off") : target === null ? "—" : `${target}%`;
+      let note = "";
+      if (!state.root) note = this.text("发送消息后可查看上下文用量。", "Send a message to see context usage.");
+      else if (previous) note = this.text("本轮尚无新读数，显示上轮用量。", "Showing the previous turn until a new reading arrives.");
+      else if (state.busy) note = this.text("任务结束后可手动压缩。", "Manual compaction is available after the task ends.");
+      else if (gap !== null && !current.estimated && !configuredSize) {
+        note = gap > 0 ? this.text(`再使用 ${tokens(gap)} Token 将达到阈值`, `${tokens(gap)} ${gap === 1 ? "token" : "tokens"} to the threshold`) : this.text("已达到压缩阈值，不代表已压缩。", "Threshold reached. Compaction is not yet confirmed.");
+      }
+      const status = this.el("main-context-state");
+      status.hidden = !note; status.textContent = note;
+      return percentText;
     }
     async load(taskID, scope = this.scope) {
       const request = ++this.request, version = this.versions.get(taskID) || 0;

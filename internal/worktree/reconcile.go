@@ -19,6 +19,10 @@ func (m *Manager) ConfirmAbsent(ctx context.Context, project, repo, scope, ident
 	if filepath.Join(parent, scope) != root {
 		return ErrIdentity
 	}
+	original, err := os.Lstat(parent)
+	if err != nil || !original.IsDir() {
+		return ErrUnavailable
+	}
 	if _, err = os.Lstat(root); !os.IsNotExist(err) {
 		return ErrIdentity
 	}
@@ -30,12 +34,39 @@ func (m *Manager) ConfirmAbsent(ctx context.Context, project, repo, scope, ident
 	if err != nil || head != "" {
 		return ErrIdentity
 	}
-	return nil
+	// ENOENT also describes a disconnected ancestor. Recheck the exact
+	// parent after Git has finished and require an independent directory read.
+	if err = checkStorage(parent); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return ErrUnavailable
+	}
+	for _, entry := range entries {
+		if entry.Name() == scope {
+			return ErrIdentity
+		}
+	}
+	now, err := os.Lstat(parent)
+	if err != nil || !os.SameFile(original, now) {
+		return ErrUnavailable
+	}
+	if _, err = os.Lstat(root); !os.IsNotExist(err) {
+		return ErrIdentity
+	}
+	return ctx.Err()
 }
 
 // Inventory only reports candidate names. It never follows or claims a leaf.
 func (m *Manager) Inventory() (map[string][]string, error) {
 	result := map[string][]string{}
+	if err := checkStorage(m.baseDir); err != nil {
+		return nil, err
+	}
+	if data, err := os.Lstat(filepath.Dir(m.baseDir)); err != nil || !data.IsDir() {
+		return nil, ErrUnavailable
+	}
 	st, err := os.Lstat(m.baseDir)
 	if os.IsNotExist(err) {
 		return result, nil

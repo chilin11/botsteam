@@ -84,7 +84,11 @@
   }
   function friendlyError(message, text) {
     const raw = String(message || "");
-    if (/HTTP (401|403)/.test(raw)) return text("API Key 无效或没有权限（HTTP 401/403）。检查密钥；Anthropic 兼容网关可在认证方式里改成 Bearer。", "The API key is invalid or lacks access (HTTP 401/403). Check the key; Anthropic-compatible gateways may need Bearer authentication.");
+    if (/HTTP 403\b/.test(raw)) return text("没有读取模型列表的权限（HTTP 403）。请核对账号权限，也可手动添加模型 ID。", "Model listing was denied (HTTP 403). Check account access or add a model ID manually.");
+    if (/HTTP 5\d\d\b/.test(raw)) return text("服务商或网关暂时出错，请稍后再获取列表。", "Provider or gateway error. Try fetching the list later.");
+    if (/HTTP 3\d\d\b/.test(raw)) return text("该地址要求跳转，未转发密钥。请核对服务商的最终 API 地址。", "Redirect blocked. Check the final API base URL; the key was not forwarded.");
+    if (/unsupported response|not a model catalog/i.test(raw)) return text("返回内容不是模型列表。请检查是否填入了网页而非 API 地址。", "Not a model list. Check that the URL points to the API, not a web page.");
+    if (/HTTP 401\b/.test(raw)) return text("认证未通过（HTTP 401）。请核对密钥和认证方式。", "The API key is invalid or lacks access (HTTP 401). Check your key and authentication method.");
     if (/HTTP (404|405)/.test(raw)) return text("这个地址没有模型列表接口。检查 Base URL（通常以 /v1 结尾），或直接在下方手动添加模型 ID。", "No model list at this address. Check the Base URL (usually ending in /v1), or add model IDs by hand below.");
     if (/HTTP 429/.test(raw)) return text("请求过于频繁或额度已用完（HTTP 429），稍后再试。", "Rate limited or out of quota (HTTP 429). Try again later.");
     if (/request failed|connection|timeout|deadline/i.test(raw)) return text("连不上这个地址。检查网址和网络；本地服务需要先启动。", "Could not reach this address. Check the URL and network; local services must be running.");
@@ -92,7 +96,58 @@
     return raw;
   }
 
+  function inferenceMessage(result, text) {
+    if (result?.ok === true && result.code === "confirmed") return text("已收到 OK，仅验证这次短文本调用，不验证工具或长上下文。", "Received OK for this short text request. Tools and long contexts were not tested.");
+    if (result?.code === "http" && Number.isInteger(result.httpStatus) && result.httpStatus >= 100 && result.httpStatus <= 599) {
+      const n=result.httpStatus, prefix=`HTTP ${n} · `;
+      if(n===401)return prefix+text("认证未通过，请核对密钥和认证方式。", "Authentication failed. Check the key and authentication method.");
+      if(n===403)return prefix+text("访问被拒绝，请核对账号和模型权限。", "Access denied. Check account and model permissions.");
+      if(n===402||n===429)return prefix+text("请检查账户余额、额度或速率限制。", "Check balance, quota or rate limits.");
+      if(n===404||n===405)return prefix+text("请核对模型 ID、接口地址和协议。", "Check the model ID, base URL and protocol.");
+      if(n>=300&&n<400)return prefix+text("未跟随跳转，请核对最终 API 地址。", "Redirect blocked. Check the final API URL.");
+      if(n>=500)return prefix+text("服务商或网关出错，请稍后再试。", "Provider or gateway error. Try again later.");
+      return prefix+text("未确认推理，请核对协议和模型是否支持短文本请求。", "Not confirmed. Check support for this protocol and short text requests.");
+    }
+    if(result?.code==="network")return text("未连接到服务商，请检查网络、证书和地址。", "Could not connect. Check the network, certificate and URL.");
+    if(result?.code==="invalid")return text("未发送。请核对协议、地址和模型 ID。", "Not sent. Check the protocol, URL and model ID.");
+    if(result?.code==="timeout")return text("等待超时，结果未确认，可能已计费。", "Timed out. The outcome is unknown and charges may apply.");
+    if(result?.code==="unconfirmed")return text("未收到预期的 OK。输出可能被截断或格式不同，不能据此判断模型不可用。", "No expected OK. The output may be truncated or in a different format. This does not establish model failure.");
+    return text("未能确认结果，未自动重试。", "Outcome unknown. No automatic retry.");
+  }
+
   const methods = {
+    clearInference() {
+      this.checkingModel?.controller.abort(); this.checkingModel=null;
+      const box=this.el("prov-inference-result");box.hidden=true;box.replaceChildren();
+      this.el("prov-models-chips").querySelectorAll(".model-check").forEach(button=>button.disabled=this.busy);
+    },
+    async checkInference(model) {
+      if(this.busy || this.checkingModel || !this.models.some(item=>item.id===model))return;
+      const draft=this.draft(), t=this.text.bind(this);
+      try { this.validate(draft); } catch(error) { this.feedback(error.message,true);return; }
+      const {id,api,apiKey,baseUrl,authHeader}=draft;
+      if(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(model)) { this.feedback(t("请检查模型 ID 中的控制字符。", "Check the model ID for control characters."),true);return; }
+      const question=t("测试一次文本推理？服务商可能计费。只发送固定短句「Reply with OK.」，不发送对话或项目内容，不自动重试。", "Test text inference once? Provider charges may apply. Only the fixed prompt “Reply with OK.” is sent. No chat, project data or automatic retry.");
+      if(!confirm(`${question}\n\n${new URL(baseUrl).origin} · ${protocolNames[api]}\n${model}`))return;
+      const pending=this.checkingModel={controller:new AbortController()};
+      this.feedback();
+      const box=this.el("prov-inference-result");box.hidden=false;box.dataset.state="checking";
+      box.replaceChildren(node("strong","",model),node("span","",t("正在测试短文本推理…", "Testing short text inference…")));
+      this.el("prov-models-chips").querySelectorAll(".model-check").forEach(button=>button.disabled=true);
+      box.scrollIntoView?.({block:"nearest"});
+      const viewport=box.closest?.(".settings-content"), start=viewport?.scrollTop;
+      let result;
+      try {
+        const response=await this.options.api("/api/providers/test-inference",{method:"POST",signal:pending.controller.signal,body:{id,api,baseUrl,apiKey,authHeader,model,confirmed:true}});
+        if(response.ok)result=await response.json();
+      } catch { /* A transport failure is not proof the provider did not receive the request. */ }
+      if(this.checkingModel!==pending)return;
+      this.checkingModel=null;
+      box.dataset.state=result?.ok===true && result.code==="confirmed"?"confirmed":"unknown";
+      box.children[1].textContent=inferenceMessage(result,t);
+      if(viewport && viewport.scrollTop===start && this.tab==="providers")box.scrollIntoView({block:"nearest"});
+      this.el("prov-models-chips").querySelectorAll(".model-check").forEach(button=>button.disabled=this.busy);
+    },
     bindWizard() {
       const search = this.el("prov-chooser-search");
       search.addEventListener("input", () => this.renderChooser());
@@ -102,6 +157,9 @@
       });
       this.el("btn-prov-duplicate").addEventListener("click", () => this.duplicateProvider());
       const url = this.el("prov-url-input");
+      const key = this.el("prov-key-input");
+      key.addEventListener("input", () => { this.keyCleared = false; this.keyEndpoint = url.value.trim().replace(/\/+$/, ""); });
+      url.addEventListener("input", () => this.guardDraftKey());
       url.addEventListener("paste", () => setTimeout(() => this.applyEndpoint(), 0));
       url.addEventListener("change", () => this.applyEndpoint());
       this.el("prov-id-input").addEventListener("input", () => { this.idAuto = false; });
@@ -117,7 +175,7 @@
       this.providerView = view;
       pane.classList.toggle("is-list", view === "list");
       pane.classList.toggle("is-editing", view !== "list");
-      pane.parentElement?.scrollTo?.(0, 0);
+      if (this.tab === "providers") pane.parentElement?.scrollTo?.(0, 0);
     },
     openProvider(provider) {
       if (!this.edit(provider)) return false;
@@ -198,6 +256,7 @@
       if (preset) this.applyPreset(preset.id);
       this.idAuto = true;
       this.el("prov-id-input").value = preset ? this.uniqueProviderID(preset.id) : "";
+      this.providerNext();
       this.el("provider-editing-label").textContent = preset ? displayName(preset, this.options.language() === "en") : this.text("自定义服务 · 未保存", "Custom service · unsaved");
       this.dirty = true;
       const needsKey = preset && preset.group !== "local";
@@ -205,7 +264,16 @@
       (needsKey ? this.el("prov-key-input") : this.el("prov-url-input")).focus?.();
       if (preset && !needsKey) this.autoDiscover();
     },
+    guardDraftKey() {
+      const key = this.el("prov-key-input"), endpoint = this.el("prov-url-input").value.trim().replace(/\/+$/, "");
+      if (!key.value || endpoint === this.keyEndpoint) return;
+      key.value = ""; key.type = "password";
+      this.el("btn-prov-toggle-key").setAttribute("aria-pressed", "false");
+      this.keyCleared = true; this.lastDiscovery = "";
+      this.clearInference();
+    },
     applyEndpoint() {
+      this.guardDraftKey();
       const input = this.el("prov-url-input"), found = detectEndpoint(input.value, window.BotsTeamProviderPresets || []);
       if (!found) return;
       const notes = [];
@@ -218,6 +286,7 @@
         if (found.preset) notes.push(this.text(`识别为 ${found.preset.name}`, `Recognised as ${displayName(found.preset, true)}`));
       }
       if (notes.length) this.el("provider-protocol-hint").textContent = notes.join(" · ");
+      this.providerNext();
       this.dirty = true;
       this.scheduleDiscovery();
     },
@@ -232,7 +301,7 @@
     // Quiet automatic fetch: never locks the form, never reports half-typed input.
     async autoDiscover() {
       clearTimeout(this.discoveryTimer);
-      if (this.busy) return;
+      if (this.busy || this.keyCleared) return;
       const draft = this.draft();
       if (!parseURL(draft.baseUrl) || !draft.id) return;
       const saved = this.selected && this.providers.find(provider => provider.id === this.selected);

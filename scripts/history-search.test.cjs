@@ -14,6 +14,26 @@ function fixture() {
   return context;
 }
 const response = data => ({ok:true,status:200,json:async()=>data});
+test('IME composition waits for committed text and submit does not restart an in-flight query',async()=>{
+  const c=fixture(),calls=[];let finish;
+  const search=new c.window.BotsTeamHistorySearch({language:()=> 'zh',project:()=>null,api:url=>{calls.push(url);return new Promise(resolve=>finish=resolve);}});
+  search.open();const input=search.input, submit=()=>search.dialog.children[1].listeners.submit({preventDefault(){}});
+  input.listeners.compositionstart();input.value='zhong';input.listeners.input();submit();assert.equal(calls.length,0);
+  input.value='中文.*[x]';input.listeners.compositionend();submit();submit();assert.equal(calls.length,1);
+  const snippet='<img>中文.*[X] & 中文.*[x]';
+  finish(response({hits:[{task_id:'a',snippet}],next_before:0}));await new Promise(resolve=>setImmediate(resolve));
+  const parts=search.results.children[0].children[2].children;
+  assert.equal(parts.map(p=>p.textContent??p).join(''),snippet);
+  assert.deepEqual(parts.filter(p=>p.tagName==='mark').map(p=>p.textContent),['中文.*[X]','中文.*[x]']);
+  search.dialog.close();
+});
+test('history pages deduplicate and stop exactly at the displayed limit',async()=>{
+  const c=fixture();let page=0;
+  const search=new c.window.BotsTeamHistorySearch({language:()=> 'en',project:()=>null,api:async()=>response({hits:Array.from({length:120},(_,i)=>({task_id:String(page*100+i),snippet:'hit'})),next_before:10-++page})});
+  search.open();search.input.value='hit';await search.search();await search.search(true);
+  assert.equal(search.results.children.length,200);assert.equal(search.hits.at(-1).task_id,'199');assert.ok(search.more.hidden);
+  search.dialog.close();
+});
 test('search localizes preset authors without rewriting titles, snippets or custom names',()=>{
   const c=fixture(), search=new c.window.BotsTeamHistorySearch({language:()=> 'en'});
   const hit={employee_id:'bot_backend_senior',employee_name:'高级后端',source:'reply',conversation_title:'高级后端',snippet:'Leader 的原话'};

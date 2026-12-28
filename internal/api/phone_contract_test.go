@@ -38,8 +38,9 @@ var phonePayloads = []any{
 	core.Project{}, core.Skill{}, core.Task{}, core.TurnUsage{}, core.Workflow{},
 	engine.UserQuestion{}, permissions.PolicyState{}, permissions.Request{}, piruntime.ModelInfo{}, piruntime.SessionStats{},
 	store.ConversationActivity{}, store.ConversationTaskPage{}, store.Draft{}, store.HistoryPage{}, store.PlanResponse{},
-	store.RecentConversation{}, store.TaskNotificationPage{},
+	store.RecentConversation{}, store.RecentStatus{}, store.TaskNotificationPage{},
 	notificationInbox{}, sshConnectionView{}, turnReview{},
+	mobileSession{}, mobileSync{}, mobileOpen{}, mobileCheckpoint{}, mobileThinkingPage{}, thinkingSummary{},
 }
 
 func jsonKind(t reflect.Type) string {

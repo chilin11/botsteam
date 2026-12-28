@@ -6,8 +6,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash } = require('node:crypto');
-const { resolveTarget, createPackagerOptions, validateWindowsInputs } = require('../desktop/package.cjs');
-const { selectAsset, verifyArchive, assertPE, validatePEFile, validatePiDirectory, inventory, provenanceHeader, verifyDirectory, prepareDirectory, main } = require('./fetch-pi-windows.cjs');
+const { resolveTarget, createPackagerOptions, validateWindowsInputs, writeBuildSource, writeLicenses } = require('../desktop/package.cjs');
+const { selectAsset, verifyArchive, assertPE, validatePEFile, removeExcluded, validatePiDirectory, inventory, provenanceHeader, verifyDirectory, prepareDirectory, main } = require('./fetch-pi-windows.cjs');
 const manifest = require('../resources/pi-engine/windows.json');
 const project = path.resolve(__dirname, '..');
 
@@ -83,11 +83,60 @@ test('Mac packager options preserve the existing plist, icon, version and resour
 test('desktop staging allowlist and Mac PkgInfo/icon operations are retained', async () => {
   const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
   const names = source.match(/for \(const name of \[(.*?)\]\) \{/)[1].match(/'([^']+)'/g).map(name => name.slice(1, -1));
-  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'browser-picker.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'unresponsive.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'notifications.cjs', 'quick-entry.cjs', 'transpile-vendor.cjs', 'vendor']);
+  assert.deepEqual(names, ['main.cjs', 'preload.cjs', 'ui-permissions.cjs', 'browser-host.cjs', 'browser-picker.cjs', 'native-dialog.cjs', 'bridge.cjs', 'ssh-vault.cjs', 'credential-bridge.cjs', 'external-links.cjs', 'file-actions.cjs', 'text-menu.cjs', 'legacy-ui.cjs', 'lifecycle.cjs', 'unresponsive.cjs', 'shell-path.cjs', 'remote-access.cjs', 'conversation-export.cjs', 'notifications.cjs', 'quick-entry.cjs', 'tray.cjs', 'transpile-vendor.cjs', 'vendor']);
   assert.match(source, /resources\/packaging\/PkgInfo/);
   assert.match(source, /Contents\/PkgInfo/);
   assert.match(source, /models\.dev-LICENSE\.txt/);
   assert.match(source, /models\.dev-NOTICE\.md/);
+});
+
+test('packaged Mac and Windows apps carry the exact npm manifests the LGPL NOTICE promises', async t => {
+  const directory = await temporary(t);
+  for (const resources of ['BotsTeam.app/Contents/Resources', 'BotsTeam-win32-x64/resources'].map(name => path.join(directory, name))) {
+    await fs.mkdir(path.join(resources, 'app'), { recursive: true });
+    await writeBuildSource(project, resources);
+    const output = path.join(resources, 'app/build-source');
+    assert.deepEqual((await fs.readdir(output)).sort(), ['package-lock.json', 'package.json']);
+    for (const name of ['package.json', 'package-lock.json']) assert.deepEqual(await fs.readFile(path.join(output, name)), await fs.readFile(path.join(project, name)), name);
+  }
+  assert.match(await fs.readFile(path.join(project, 'desktop/vendor/pi-browser-cdp/NOTICE'), 'utf8'), /app\/build-source\/\{package\.json,package-lock\.json\}/);
+  // After packager (its default ignores drop package-lock.json) and after both platform branches set resources.
+  const source = await fs.readFile(path.join(project, 'desktop/package.cjs'), 'utf8');
+  const packaged = source.indexOf('await packager('), windows = source.indexOf("resources = path.join(output[0], 'resources');"), written = source.indexOf('\n    await writeBuildSource(root, resources);');
+  assert.ok(packaged > 0 && packaged < windows && windows < written);
+});
+
+test('packaged Mac and Windows apps carry the project license and third-party notices', async t => {
+  const directory = await temporary(t);
+  const files = { LICENSE: 'LICENSE', 'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES.md', 'PI-ENGINE-LICENSE.txt': 'resources/packaging/PI-ENGINE-LICENSE.txt',
+    'models.dev-LICENSE.txt': 'internal/modelcatalog/LICENSE', 'models.dev-NOTICE.md': 'internal/modelcatalog/README.md' };
+  for (const resources of ['BotsTeam.app/Contents/Resources', 'BotsTeam-win32-x64/resources'].map(name => path.join(directory, name))) {
+    await fs.mkdir(resources, { recursive: true });
+    await writeLicenses(project, resources);
+    assert.deepEqual((await fs.readdir(resources)).sort(), Object.keys(files).sort());
+    for (const [name, from] of Object.entries(files)) assert.deepEqual(await fs.readFile(path.join(resources, name)), await fs.readFile(path.join(project, from)), name);
+  }
+  const read = name => fs.readFile(path.join(project, name), 'utf8');
+  assert.match(await read('LICENSE'), /Apache License\s+Version 2\.0, January 2004[\s\S]*END OF TERMS AND CONDITIONS[\s\S]*Copyright 2026 BotsTeam Contributors/);
+  assert.match(await read('resources/packaging/PI-ENGINE-LICENSE.txt'), /^MIT License\n\nCopyright \(c\) 2026 Earendil Inc\.\n[\s\S]*THE SOFTWARE IS PROVIDED "AS IS"/);
+  const source = await read('desktop/package.cjs');
+  const windows = source.indexOf("resources = path.join(output[0], 'resources');"), written = source.indexOf('\n    await writeLicenses(root, resources);');
+  assert.ok(windows > 0 && windows < written);
+  // Electron's own notices sit beside BotsTeam.app in the packager output and would otherwise be left behind.
+  assert.match(source, /\['LICENSE', 'electron-LICENSE\.txt'\], \['LICENSES\.chromium\.html', 'LICENSES\.chromium\.html'\]/);
+});
+
+test('release version and license agree across package.json, the lock file, Info.plist and the notices', async () => {
+  const pkg = require('../package.json'), lock = require('../package-lock.json'), read = name => fs.readFile(path.join(project, name), 'utf8');
+  assert.equal(pkg.license, 'Apache-2.0');
+  assert.deepEqual([lock.version, lock.packages[''].version, lock.packages[''].license], [pkg.version, pkg.version, pkg.license]);
+  const plist = await read('resources/packaging/Info.plist');
+  for (const key of ['CFBundleVersion', 'CFBundleShortVersionString']) assert.equal(plist.match(new RegExp(`<key>${key}</key>\\s*<string>([^<]+)</string>`))?.[1], pkg.version, key);
+  // Pinned versions named in the notices must follow upgrades.
+  const notices = await read('THIRD_PARTY_NOTICES.md'), goMod = await read('go.mod');
+  assert.ok(notices.includes(`BotsTeam ${pkg.version}`));
+  assert.ok(notices.includes(`| ${pkg.devDependencies.electron} |`), 'electron'); assert.ok(notices.includes(`| ${manifest.version} |`), 'pi');
+  for (const [, name, version] of goMod.matchAll(/^\t(\S+) v(\S+)/gm)) assert.ok(notices.split('\n').some(line => line.includes(name.replace(/^github\.com\/(?:mattn\/)?/, '')) && line.includes(version)), `${name} ${version}`);
 });
 
 test('Windows release pins are self-consistent; ARM64 is metadata only', async () => {
@@ -172,6 +221,23 @@ test('Pi provenance rejects changed/extra/missing files and foreign release meta
   provenance.version = '0.0.0';
   await fs.writeFile(provenanceFile, JSON.stringify(provenance));
   await assert.rejects(verifyDirectory(directory), /does not match the pinned/);
+});
+
+test('the GPL DOOM example is removed before provenance and refused in any Pi directory', async t => {
+  const directory = await temporary(t), excluded = path.join(directory, 'examples/extensions/doom-overlay');
+  assert.deepEqual(manifest.excluded, ['examples/extensions/doom-overlay']);
+  assert.deepEqual(provenanceHeader().excluded, manifest.excluded);
+  await fs.mkdir(path.join(excluded, 'doom/build'), { recursive: true });
+  await fs.writeFile(path.join(excluded, 'doom/build/doom.wasm'), 'gpl');
+  await piFixture(directory); // the inventory lists the example, so only the exclusion can refuse it
+  await assert.rejects(validatePiDirectory(directory), /Excluded path present in Pi directory: examples\/extensions\/doom-overlay/);
+  await assert.rejects(verifyDirectory(directory), /Excluded path present/);
+  await removeExcluded(directory);
+  await piFixture(directory);
+  assert.ok(!(await verifyDirectory(directory)).files.some(file => file.path.includes('doom')));
+  await assert.rejects(removeExcluded(directory), { code: 'ENOENT' }, 'a release without the expected path needs review');
+  const source = await fs.readFile(path.join(project, 'scripts/fetch-pi-windows.cjs'), 'utf8');
+  assert.match(source, /await verifyArchive\(archive\);\n  await removeExcluded\(directory\);\n  const files = await validatePiDirectory\(directory\);/);
 });
 
 test('unverified archive cannot produce provenance', async t => {

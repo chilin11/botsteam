@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"botsteam/internal/codeindex"
 )
 
 // Request contains the upstream tool name and its JSON arguments, not an executable or command line.
@@ -20,9 +22,11 @@ type Request struct {
 	Args      json.RawMessage `json:"args"`
 }
 type Result struct {
-	Text      string   `json:"text"`
-	Truncated bool     `json:"truncated,omitempty"`
-	Results   []Result `json:"results,omitempty"` // go_batch only; request order, shared byte budget
+	Text       string                   `json:"text,omitempty"`
+	Truncated  bool                     `json:"truncated,omitempty"`
+	Results    []Result                 `json:"results,omitempty"` // go_batch only; request order, shared byte budget
+	Symbols    []codeindex.SymbolRecord `json:"symbols,omitempty"` // read_symbol only
+	PoolReused *bool                    `json:"pool_reused,omitempty"`
 }
 
 const maxInput = 16 << 10

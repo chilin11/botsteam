@@ -5,9 +5,9 @@
 
 Pi is the only coding engine. The app must not substitute a PATH/npm wrapper or require the user to install Node or Pi.
 
-## macOS: the complete official release tree
+## macOS: the official release tree
 
-This directory is the **whole** official `pi-darwin-arm64.tar.gz` release tree. Everything except `BOTSTEAM.md`, `darwin.json` and `windows.json` comes from upstream: the `pi` executable, `package.json`, `photon_rs_bg.wasm`, `native/`, themes, assets, docs and examples. The binary alone is not a working engine, because Pi resolves companion files beside its executable:
+This directory is the official `pi-darwin-arm64.tar.gz` release tree without `examples/extensions/doom-overlay/`, which contains GPL-2.0 binaries compiled from doomgeneric. The `excluded` lists in `darwin.json` and `windows.json` name that path: installation removes it and verification refuses it. Upstream docs still mention the example. Everything except `BOTSTEAM.md`, `darwin.json` and `windows.json` comes from upstream: the `pi` executable, `package.json`, `photon_rs_bg.wasm`, `native/`, themes, assets, docs and examples. The binary alone is not a working engine, because Pi resolves companion files beside its executable:
 
 - `package.json` supplies `pi --version`. A bare binary reports `0.0.0`.
 - `photon_rs_bg.wasm` decodes and resizes images. Without it, image reads fail with `[Image omitted: could not be resized…]`. Models also need `input:["text","image"]` or Pi drops image content, including Browser/Computer Use screenshots, even when the companion is present.
@@ -95,7 +95,7 @@ The release/source comparison found no RPC command or extension-event name chang
 
 `windows.json` pins the official Pi **v1.11.0 full Windows archive**: its byte count and SHA-256, source commit, checksum-list provenance and required companion assets. ARM64 metadata is recorded for audit only; native BotsTeam ARM64 packaging is not enabled.
 
-On native Windows x64, `scripts/build-windows.ps1` calls `scripts/fetch-pi-windows.cjs download`. This downloads only the pinned `pi-windows-x64.zip` into a unique scratch/OS-temp directory. It rejects a mismatched size or SHA-256 before PowerShell `Expand-Archive` extracts the **whole archive**. It then validates the Pi and native helper PE x64 headers, version, WASM, themes, assets, export templates, docs and examples, and records a complete file hash inventory in `botsteam-provenance.json`.
+On native Windows x64, `scripts/build-windows.ps1` calls `scripts/fetch-pi-windows.cjs download`. This downloads only the pinned `pi-windows-x64.zip` into a unique scratch/OS-temp directory. It rejects a mismatched size or SHA-256 before PowerShell `Expand-Archive` extracts the **whole archive**. It then removes the `excluded` example, validates the Pi and native helper PE x64 headers, version, WASM, themes, assets, export templates, docs and examples, and records a complete file hash inventory in `botsteam-provenance.json`.
 
 The verified directory is moved to `build/pi-engine-windows-x64` and packaged as `build/electron/BotsTeam-win32-x64/resources/pi-engine`. The packager revalidates the inventory before and after copying. **Do not copy only `pi.exe`, extract Windows files here, use a PATH/npm Pi shim, or mix architectures.**
 

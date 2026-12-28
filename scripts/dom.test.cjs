@@ -27,6 +27,7 @@ test('modules using BotsTeamDom load after dom.js and no longer carry their own 
   assert.ok(order('dom.js') > 0);
   const users = fs.readdirSync(path.join(__dirname, '../web')).filter(file => file.endsWith('.js') && file !== 'dom.js' && /window\.BotsTeamDom/.test(read(file)));
   assert.ok(users.length >= 10, users.join(','));
+  for (const file of ['message-selection.js', 'side-chat.js', 'tray-status.js']) assert.ok(users.includes(file) && order(file) > order('workbench.js') && order(file) < order('app.js'), `${file} loads between workbench.js and app.js`);
   for (const file of users) {
     assert.ok(order(file) > order('dom.js'), `${file} loads after dom.js`);
     assert.doesNotMatch(read(file), /const (node|el) ?= ?\(tag, ?(cls|className), ?text\) ?=>|const pick = \(english, zh, en\)/, file);

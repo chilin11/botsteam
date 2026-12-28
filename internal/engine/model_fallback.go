@@ -28,6 +28,7 @@ type modelFallback struct {
 	FailedRunID  string `json:"failed_run_id"`
 	employee     core.Employee
 	observed     *observedChanges // the failed Run's engine-observed changes
+	accepted     bool             // the fallback session already received its switch notice
 }
 
 var errModelFallback = errors.New("continuing on this Bot's fallback model")
@@ -123,14 +124,14 @@ func (e *Engine) beginModelFallback(ctx context.Context, j *job, t *core.Task, r
 // stoppedByUser: a user stop or block wins over any automatic continuation.
 func (e *Engine) stoppedByUser(ctx context.Context, t *core.Task) bool {
 	control, err := e.store.TaskControl(ctx, t.ID)
-	return err != nil || control != nil && (control.UserInterrupted || control.BlockedBy != "")
+	return err != nil || takeoverStopped(control)
 }
 
 // closeFailedAttempt finishes the failed Run (its usage is already recorded),
 // records why the task continues, and carries unconfirmed changes to the next
 // attempt. Shared by model fallback and ACP account rotation.
 func (e *Engine) closeFailedAttempt(ctx context.Context, t *core.Task, runID string, cause error, event string, payload any, observed *observedChanges) error {
-	if err := e.store.FinishRun(ctx, runID, core.RunFailed, 1, store.BoundText(fmt.Sprint(cause), 2048)); err != nil {
+	if err := e.store.FinishRun(ctx, runID, core.RunFailed, 1, store.BoundText(piruntime.RedactDiagnostic(fmt.Sprint(cause)), 2048)); err != nil {
 		return errors.Join(cause, err)
 	}
 	raw, _ := json.Marshal(payload)
@@ -163,10 +164,53 @@ func attemptObserved(j *job, root string) *observedChanges {
 	if j.acpRotation != nil && j.acpRotation.observed != nil {
 		return j.acpRotation.observed
 	}
+	if j.loopReset != nil && j.loopReset.observed != nil {
+		return j.loopReset.observed
+	}
 	return newObservedChanges(root)
 }
 
 const fallbackNotice = "Model fallback: the previous attempt of this same task on %s failed (%s) after its automatic retries. You are the same Bot, now running on your configured fallback model %s. Your role and task scope are unchanged; use only the tools, context and permissions supplied for this run. The workspace may already contain partial changes from that attempt: inspect the current state before continuing, and do not blindly repeat side effects (commands, file writes, messages) that may already have happened."
+
+// Only shorten the brief after the runtime confirms the same task's history.
+// Keep fresh user input last, separate from decisions already delivered.
+func (a *attemptRun) restoreSwitchedInputs() error {
+	f := a.j.fallback
+	if f == nil && a.j.acpRotation == nil {
+		return nil
+	}
+	plan := a.plan
+	resumed := plan.kind != sessionFresh && plan.id != "" && a.effective.SessionID == plan.id
+	if a.nativeACP {
+		resumed = acpContextContinued(plan, a.effective)
+	}
+	sameTask := resumed && plan.marker.TaskID == a.t.ID
+	if sameTask && plan.kind == sessionDelegated && f != nil && f.accepted {
+		return nil
+	}
+	shared := sameTask && (f == nil || core.IsACPProvider(f.FromProvider) == a.nativeACP)
+	brief, tail := a.prompt.full[:a.briefEnd], a.prompt.full[a.briefEnd:]
+	// Coordinators with persistent sessions handle recovery alongside the team packet.
+	if !shared && !(a.leaderTurn && (a.nativeACP || plan.kind != sessionNone)) {
+		plan.kind = sessionFresh
+		if a.t.Loop == nil {
+			prior, err := a.e.priorTaskInputs(a.j.ctx, a.t)
+			if err != nil {
+				return err
+			}
+			if prior != "" {
+				brief += "\n\n" + prior
+			}
+		}
+	}
+	brief = a.e.fallbackTurnPrompt(a.j, a.t, plan, a.leaderTurn, brief)
+	if !a.coordinatingACP {
+		brief = acpRotationPrompt(a.j, brief)
+	}
+	a.briefEnd = len(brief)
+	a.prompt.full = brief + tail
+	return nil
+}
 
 // fallbackTurnPrompt adds the switch notice to the fallback Run's prompt. When
 // this Bot's history already holds the failed attempt, it continues from it

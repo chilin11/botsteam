@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, Notification, dialog, ipcMain, screen, shell, clipboard, safeStorage, nativeTheme, globalShortcut } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, screen, shell, clipboard, safeStorage, nativeTheme, globalShortcut } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
@@ -21,6 +21,7 @@ const { installUIPermissions } = require('./ui-permissions.cjs');
 const { conversationExport } = require('./conversation-export.cjs');
 const { DesktopNotifications } = require('./notifications.cjs');
 const { createQuickEntry } = require('./quick-entry.cjs');
+const { createTray } = require('./tray.cjs');
 
 // Downloads are limited to explicit workspace files and persisted generated images.
 function downloadAllowed(url, baseURL) {
@@ -63,6 +64,11 @@ const crashLogDir = path.join(desktopHome, 'logs');
 const gpuFallback = gpuFallbackActive({ fs, file: gpuMarkerPath });
 if (gpuFallback) app.disableHardwareAcceleration();
 else if (process.platform === 'darwin') enableDisplayLink(app.commandLine);
+// After five hidden minutes Chromium runs page timers once a minute, so the page's 5s
+// status sync would always leave the menu bar status past its 10s limit.
+if (process.platform === 'darwin') {
+  app.commandLine.appendSwitch('disable-features', [app.commandLine.getSwitchValue('disable-features'), 'IntensiveWakeUpThrottling'].filter(Boolean).join(','));
+}
 const { address, baseURL } = desktopAddresses(process.env.BOTSTEAM_ADDR);
 // Ignore caller-supplied tokens: this launch owns its backend capability.
 delete process.env.BOTSTEAM_BROWSER_HOST_TOKEN;
@@ -74,7 +80,7 @@ if (isolated && /^[1-9][0-9]{0,4}$/.test(process.env.BOTSTEAM_REMOTE_DEBUG_PORT 
 }
 // UI zoom must stay at one CSS pixel per content DIP for the native panel slot.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
-let win, recovery, host, bridge, credentialBridge, backend, notifications, quickEntry, quitting = false, choosingDirectory = false;
+let win, recovery, host, bridge, credentialBridge, backend, notifications, quickEntry, tray, quitting = false, choosingDirectory = false;
 const prefsPath = path.join(desktopHome, 'window-state.json');
 let prefs = {};
 try { prefs = JSON.parse(fs.readFileSync(prefsPath, 'utf8')); } catch { /* First launch. */ }
@@ -121,6 +127,7 @@ function menu(language) {
       ...(process.platform === 'win32' ? [] : [{ role: 'zoom', label: en ? 'Zoom' : '缩放' }]), { role: 'togglefullscreen', label: en ? 'Toggle Full Screen' : '切换全屏' },
       { type: 'separator' }, { role: 'close', label: en ? 'Close' : '关闭' }] },
   ]));
+  tray?.refresh();
 }
 function ipc(channel, handler) {
   ipcMain.handle(channel, (event, value) => {
@@ -314,6 +321,15 @@ async function createWindow() {
     load: () => prefs.quickEntry, save: value => { prefs.quickEntry = value; savePreferences(); } });
   quickEntry.start();
   ipc('botsteam:quick-entry', value => value?.accelerator === undefined ? quickEntry.state() : quickEntry.set(value.accelerator));
+  if (process.platform === 'darwin') {
+    tray = createTray({ Tray, Menu, nativeImage, getWindow: () => win, language: () => prefs.language,
+      iconPath: app.isPackaged ? path.join(process.resourcesPath, 'trayTemplate.png') : path.resolve(__dirname, '../resources/packaging/trayTemplate.png'),
+      send: payload => notifications.trustedSend('tray:open', payload),
+      load: () => prefs.menuBarStatus, save: enabled => { prefs.menuBarStatus = enabled; savePreferences(); } });
+    tray.attach(win);
+    ipc('tray:setting', tray.setting);
+    ipc('tray:snapshot', tray.update);
+  }
   menu(prefs.language);
   win.webContents.on('will-prevent-unload', event => { if (shutdown.ready || confirmDiscardChanges()) event.preventDefault(); });
   win.on('close', event => {
@@ -346,6 +362,7 @@ async function createWindow() {
   if (quitting || win.isDestroyed()) return;
   if (prefs.maximized) win.maximize();
   win.show();
+  tray?.start();
   credentialBridge = new CredentialBridge({ bridge, vault: new SSHVault({ directory: desktopHome, safeStorage, localKey: process.platform === 'darwin' }) });
   credentialBridge.start().catch(() => {});
   bridge.start().catch(() => {});
@@ -375,6 +392,7 @@ const shutdown = gracefulQuit({
   requestStop: child => child.stdin.end(),
   prepare: () => {
     quitting = true;
+    tray?.stop();
     recovery?.cancel();
     crashBreaker.disarm();
     savePreferences();

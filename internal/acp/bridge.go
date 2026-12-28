@@ -51,6 +51,7 @@ type bridge struct {
 	lastProgress time.Time
 	asking       bool
 	text         strings.Builder
+	heldBanner   bool
 	messageOpen  bool
 	tools        map[string]*toolState
 	last         json.RawMessage // last completed assistant message
@@ -104,6 +105,7 @@ func (m *Manager) open(ctx context.Context, cfg piruntime.Config, rewrite func(s
 	if wantBrowser {
 		var headlessCtx context.Context
 		headlessCtx, cancelHeadless = context.WithCancel(ctx)
+		defer cancelHeadless()
 		headlessDone = make(chan struct{})
 		go func() {
 			defer close(headlessDone)
@@ -268,6 +270,7 @@ func (b *bridge) openSession(ctx context.Context) error {
 	agyMeta := map[string]any{}
 	appendPrompt := b.cfg.SystemPrompt
 	servers := []stdioMCPServer{}
+	eagerCount := 0
 	if b.cfg.ACPRemoteSocket != "" {
 		server, err := sshServer(b.cfg.ACPRemoteSocket)
 		if err != nil {
@@ -300,6 +303,9 @@ func (b *bridge) openSession(ctx context.Context) error {
 			servers = append(servers, server)
 			appendPrompt += "\n\n" + hostShellHint
 		}
+		// Request direct interactive tools on new and resumed sessions, before
+		// adding lazy project servers or the larger coordination catalogs.
+		eagerCount = len(servers)
 		servers = append(servers, projectMCPServers(b.cfg.MCPSnapshot)...) // the project's own MCP, handed to agy as-is
 	}
 	if b.cfg.ACPCoordinatorSocket != "" {
@@ -325,8 +331,11 @@ func (b *bridge) openSession(ctx context.Context) error {
 	// neither permitted by the SSH guard. SSH sessions attach only our bound
 	// servers; request their direct tools on both new and resumed sessions.
 	if b.cfg.ACPRemoteSocket != "" {
-		names := make([]string, len(servers))
-		for i, server := range servers {
+		eagerCount = len(servers)
+	}
+	if eagerCount > 0 {
+		names := make([]string, eagerCount)
+		for i, server := range servers[:eagerCount] {
 			names[i] = server.Name
 		}
 		agyMeta["eagerMcpServers"] = names
@@ -354,6 +363,9 @@ func (b *bridge) openSession(ctx context.Context) error {
 			if errors.Is(err, ErrSuspended) {
 				return err
 			}
+			if failure := b.creditFailure(err); failure != nil {
+				return failure
+			}
 			if authRequired(err) {
 				return ErrNotSignedIn
 			}
@@ -375,6 +387,9 @@ func (b *bridge) openSession(ctx context.Context) error {
 		err = b.proc.conn.Call(newCtx, "session/new", params(nil), &res)
 		cancel()
 		if err != nil {
+			if failure := b.creditFailure(err); failure != nil {
+				return failure
+			}
 			if authRequired(err) {
 				return ErrNotSignedIn
 			}
@@ -413,7 +428,8 @@ func (b *bridge) openSession(ctx context.Context) error {
 	if (b.resumed || b.fresh) && b.cfg.ModelID != "" && b.model != b.cfg.ModelID {
 		b.reportStartupPhase("confirming_model")
 		if err := b.setModel(ctx, b.cfg.ModelID); err != nil {
-			if !b.resumed || errors.Is(err, ErrSuspended) || errors.Is(err, ErrNotSignedIn) {
+			var failure *piruntime.Failure
+			if !b.resumed || (errors.As(err, &failure) && failure.Code == "quota") || errors.Is(err, ErrSuspended) || errors.Is(err, ErrNotSignedIn) {
 				return err
 			}
 			return fmt.Errorf("%w: %w", errResumeFailed, err)
@@ -426,6 +442,22 @@ func (b *bridge) openSession(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Some agy versions use the same RPC code for credit exhaustion and
+// authentication. Check the specific diagnosis before the generic code.
+func (b *bridge) creditFailure(err error) *piruntime.Failure {
+	var rpc *RPCError
+	if !errors.As(err, &rpc) {
+		return nil
+	}
+	raw := rpc.Message + " " + string(rpc.Data)
+	if !strings.Contains(strings.ToLower(raw), piruntime.LowAICredits) {
+		return nil
+	}
+	diagnostic := classify(raw, false)
+	b.m.noteLimit(diagnostic)
+	return piruntime.ACPModelFailure(diagnostic)
 }
 
 // ACP error messages and data can contain request content and credentials.
@@ -461,6 +493,9 @@ func (b *bridge) setModel(ctx context.Context, model string) error {
 		err = b.proc.conn.Call(ctx, "session/set_model", map[string]string{"sessionId": b.sessionID, "modelId": model}, nil)
 	}
 	if err != nil {
+		if failure := b.creditFailure(err); failure != nil {
+			return failure
+		}
 		var rpc *RPCError
 		switch {
 		case errors.Is(err, ErrSuspended), errors.Is(err, context.Canceled):
@@ -509,7 +544,7 @@ func (b *bridge) emit(v any) {
 func (b *bridge) respond(id, command string, data any, err error) {
 	rec := map[string]any{"type": "response", "id": id, "command": command, "success": err == nil}
 	if err != nil {
-		rec["error"] = err.Error()
+		rec["error"] = piruntime.RedactDiagnostic(err.Error())
 	} else if data != nil {
 		rec["data"] = data
 	}
@@ -625,6 +660,7 @@ func (b *bridge) startPrompt(id, message string, images []piruntime.ImageContent
 	b.steers, b.steerClosed = nil, false
 	b.sendMu.Lock() // released once runPrompt has written this prompt: steers go after it
 	b.text.Reset()
+	b.heldBanner = false
 	b.messageOpen = false
 	b.tools = map[string]*toolState{}
 	b.last = nil
@@ -744,15 +780,18 @@ func (b *bridge) runPrompt(ctx context.Context, message string, images []pirunti
 		}
 	}
 	b.mu.Lock()
-	text, denial := b.text.String(), b.toolDenial
+	text, denial, held := b.text.String(), b.toolDenial, b.heldBanner
 	b.mu.Unlock()
-	if stop == "stop" {
-		if banner := inlineTurnError(text); banner != "" {
-			stop, errText = "error", banner
+	if banner := inlineTurnError(text); banner != "" {
+		text = ""
+		if stop != "aborted" {
+			stop, errText = "error", errText+"\n"+banner
 			if tosText(banner) {
 				err = b.m.suspend()
 			}
 		}
+	} else if held && stop == "stop" {
+		b.emit(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]string{"type": "text_delta", "delta": text}})
 	}
 	msg := map[string]any{"role": "assistant", "stopReason": stop, "content": []map[string]string{{"type": "text", "text": text}}}
 	if stop == "error" {
@@ -761,6 +800,9 @@ func (b *bridge) runPrompt(ctx context.Context, message string, images []pirunti
 		} else {
 			classified := classify(errText, res.StopReason == "refusal")
 			msg["errorMessage"] = classified
+			if strings.HasPrefix(classified, "429 ") {
+				b.m.noteLimit(classified)
+			}
 			if (strings.HasPrefix(classified, "404 ") || invalidThinkingSignature.MatchString(errText)) && b.sidecar != "" {
 				// Drop the resume pointer after a 404 or a poisoned thinking block so
 				// the next turn or fallback opens a clean native session (with the
@@ -863,8 +905,20 @@ func (b *bridge) update(params json.RawMessage) {
 			kind = "thinking_delta"
 		} else {
 			b.mu.Lock()
+			// Hold only possible error banners until we can classify the whole
+			// line. A credential can straddle multiple streamed chunks.
+			candidate := b.text.Len() == 0 || b.heldBanner
 			b.text.WriteString(chunk.Text)
+			if candidate {
+				chunk.Text = b.text.String()
+				line := strings.TrimSpace(chunk.Text)
+				b.heldBanner = len(chunk.Text) <= 2048 && !strings.ContainsRune(line, '\n') && (strings.HasPrefix(line, "⚠") || strings.HasPrefix(piruntime.LowAICredits, strings.ToLower(line)) || creditBanner.MatchString(line))
+			}
+			held := b.heldBanner
 			b.mu.Unlock()
+			if held {
+				return
+			}
 		}
 		b.emit(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]string{"type": kind, "delta": chunk.Text}})
 	case "tool_call", "tool_call_update":
@@ -909,6 +963,7 @@ func (b *bridge) closeMessage() {
 	}
 	b.messageOpen = false
 	text := b.text.String()
+	b.heldBanner = false
 	b.text.Reset()
 	b.mu.Unlock()
 	b.emit(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "stopReason": "toolUse", "content": []map[string]string{{"type": "text", "text": text}}}})

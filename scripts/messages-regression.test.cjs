@@ -408,6 +408,39 @@ test('expired approvals are projected once per task/Run/request, survive settlem
  assert.deepEqual(JSON.parse(JSON.stringify(rows.map(r=>[r.runID,r.expired.length]))),[['run1',1],['run2',1],['run3',0]]);
  assert.equal(create().constructor.expired(Array.from(p.state(task.id).runs.values())).length,2);
 });
+test('duplicate starts cannot reset an open timer or resurrect a returned tool; nested calls do not inflate progress',()=>{
+ const p=create(),send=(id,kind,toolCallId)=>p.ingest(ev(id,'tool_execution_'+kind,'r',JSON.stringify({toolName:'read',toolCallId})));
+ send(1,'start','a');send(2,'start','b');send(3,'start','a');send(4,'start','a/1');
+ const run=p.state('leader').runs.get('r'), wait=()=>p.constructor.observedWait(run,'tool');
+ assert.deepEqual({...wait()},{since:Date.parse(ev(1).created_at),count:2,command:false});
+ send(5,'end','b');send(6,'start','b');assert.equal(wait().count,1);assert.equal(wait().returned,1);
+ send(7,'end','a/1');send(8,'end','a');assert.equal(run.tools.size,0);assert.equal(wait(),null);
+});
+
+test('observed tool age follows open call IDs across parallel finishes, approvals, delegation and terminal cleanup',()=>{
+ const p=create(),start=(id,call,name)=>p.ingest(ev(id,'tool_execution_start','r',JSON.stringify({toolCallId:call,toolName:name,args:{command:'SECRET'}})));
+ start(1,'build','bash');start(2,'read','read');
+ const run=p.state('leader').runs.get('r'),wait=()=>p.constructor.observedWait(run,p.response(task,run)?.kind);
+ assert.deepEqual({...wait()},{since:Date.parse(ev(1).created_at),command:true,count:2});
+ p.ingest(ev(3,'permission_requested','r','{"id":"ask"}'));assert.equal(wait(),null);
+ p.ingest(ev(4,'permission_granted','r','{"id":"ask"}'));
+ p.ingest(ev(5,'tool_execution_end','r','{"toolCallId":"read"}'));
+ assert.deepEqual({...wait()},{since:Date.parse(ev(1).created_at),command:true,count:1,returned:1});
+ assert.equal(run.toolStarts.size,1);
+ p.ingest(ev(6,'task_phase','r','{"phase":"waiting_children"}'));assert.equal(run.toolStarts.size,0);assert.equal(wait(),null);
+ start(7,'web','web_fetch');assert.equal(wait().returned,undefined);
+ p.ingest(ev(8,'task_failed','r','{}'));assert.equal(run.toolStarts.size,0);assert.equal(wait(),null);
+});
+
+test('new assistant boundaries do not reuse earlier thinking or typing',()=>{
+ const p=create();p.ingest(ev(1,'assistant_message_start','r','{"index":1}'));p.ingest(ev(2,'thinking_delta','r','private'));
+ const run=p.state('leader').runs.get('r');assert.equal(p.response(task,run).kind,'thinking');
+ p.ingest(ev(3,'assistant_message_end','r','{"index":1}'));p.ingest(ev(4,'assistant_message_start','r','{"index":2}'));
+ assert.equal(p.response(task,run).kind,'responding');assert.equal(run.lastStream,'');assert.equal(run.thinking,'private');
+ p.ingest(ev(5,'text_delta','r','public'));p.ingest(ev(6,'assistant_message_end','r','{"index":2}'));
+ assert.equal(p.response(task,run,true,Date.parse(ev(5).created_at)+50).kind,'responding');
+});
+
 test('mismatched or malformed expiry events never fabricate a record',()=>{
  for(const extra of [{task_id:'other'},{run_id:'elsewhere'},{status:'pending'},{capability:'Shell; rm'},{id:''}]){
   const p=create();p.ingest(ev(1,'run_starting','run1',''));p.ingest(expiredEvent(2,'run1','req',extra));

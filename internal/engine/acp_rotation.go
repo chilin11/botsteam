@@ -34,11 +34,13 @@ func (e *Engine) acpRotationAfter(ctx context.Context, j *job, t *core.Task, emp
 	if failure.Source != "model" && failure.Source != "agent" || failure.Code != "quota" && failure.Code != "rate_limit" {
 		return nil
 	}
+	if t.Loop != nil && t.Loop.JobID == "" && !workflowLoop(t) && j.loopSubmitted >= t.Loop.MaxRounds {
+		return nil
+	}
 	if e.stoppedByUser(ctx, t) {
 		return nil
 	}
-	// No quota or cooldown tracking: the next signed-in account not yet tried
-	// by this task becomes the account in use; none left means model fallback.
+	// The manager excludes known cooldowns; no eligible account means model fallback.
 	fromID, from, to, err := e.opts.ACPRotateAccount(sessionDir, sessionID, j.acpTried)
 	if err != nil || to == "" || fromID == "" {
 		return nil

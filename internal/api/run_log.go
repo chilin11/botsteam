@@ -31,18 +31,30 @@ func modelCommandLog(logs *runlog.Manager, scope runlog.Owner, run permissions.R
 	return runlog.Report{}, false
 }
 
+type runLogArgs struct {
+	Path    string `json:"path"`
+	Glob    string `json:"glob"`
+	Context int    `json:"context"`
+	runlog.Query
+}
+
+func (args runLogArgs) validFilters(w http.ResponseWriter) bool {
+	if args.Glob != "" || args.Context != 0 {
+		writeArgumentFailure(w, &argumentFailure{Code: "filters_only_for_files", Fields: []string{"glob", "context"}})
+		return false
+	}
+	return true
+}
+
 // ServeRuntimeRunLog is for the authenticated local runtime dispatcher only.
 // A handle is not a path and is never passed through ordinary file resolution.
 func (s *Server) ServeRuntimeRunLog(ctx context.Context, w http.ResponseWriter, r *http.Request, run permissions.Run) {
 	var req struct {
-		Name   string `json:"name"`
-		CallID string `json:"call_id"`
-		Args   struct {
-			Path string `json:"path"`
-			runlog.Query
-		} `json:"args"`
+		Name   string     `json:"name"`
+		CallID string     `json:"call_id"`
+		Args   runLogArgs `json:"args"`
 	}
-	if !decodeToolEnvelope(w, r, &req) {
+	if !decodeToolEnvelope(w, r, &req) || !req.Args.validFilters(w) {
 		return
 	}
 	deny := func() { writeError(w, http.StatusForbidden, "run log unavailable") }

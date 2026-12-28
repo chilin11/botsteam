@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestPriceOnlyForMatchedEndpoint(t *testing.T) {
+	s, err := parse([]byte(`{"openai":{"models":{"m":{"limit":{"context":2000},"cost":{"input":0,"output":3.25}},"broken":{"limit":{"context":2000},"cost":{"input":"n/a","output":1}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := View{current: s}
+	h, ok := v.Hints("custom", "https://api.openai.com/v1/", "m")
+	if !ok || h.Price == nil || h.Price.Input != 0 || h.Price.Output != 3.25 {
+		t.Fatal(h)
+	}
+	for _, tc := range [][2]string{{"https://relay.example/v1", "m"}, {"https://api.openai.com/v1", "broken"}, {"", "m"}} {
+		if h, ok := v.Hints("openai", tc[0], tc[1]); !ok || h.Price != nil {
+			t.Fatal(tc, h)
+		}
+	}
+}
+
 func TestBundledExactPublisherAndRelay(t *testing.T) {
 	m := Default()
 	for _, target := range [][2]string{{"openai", "https://api.openai.com/v1"}, {"CPA", "http://127.0.0.1:8317/v1"}} {

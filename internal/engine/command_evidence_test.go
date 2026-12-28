@@ -69,6 +69,57 @@ func TestCommandEvidenceFailureCancellationAndOrder(t *testing.T) {
 	}
 }
 
+func TestChecklistWarningsDoNotMergeRedactedCommandsOrOverlappingChecks(t *testing.T) {
+	zero, bad := 0, 1
+	first := commandReceipt{RunID: "run", Start: 1, End: 4, Command: "npm test", Outcome: "exited", ExitCode: &bad}
+	second := commandReceipt{RunID: "run", Start: 5, End: 6, Command: "npm test", check: true, Outcome: "exited", ExitCode: &zero}
+	check := func(n int) {
+		t.Helper()
+		if got := (commandEvidence{Commands: []commandReceipt{first, second}}).warnings(); len(got) != n {
+			t.Fatal(got, first, second)
+		}
+	}
+	check(0)
+	first.tool, second.tool = "bash", "powershell"
+	check(1)
+	second.tool = first.tool
+	first.Outcome, first.ExitCode = "unconfirmed", nil
+	check(1)
+	first.Outcome, first.ExitCode = "exited", &bad
+	second.RunID = "different"
+	check(1)
+	second.RunID, second.Start = "run", 3
+	check(1)
+	second.Start, second.WriteOrder = 5, "write_completed_while_command_open"
+	check(2)
+	second.WriteOrder = ""
+	first.Command, second.Command = evidenceCommand("npm run private-one", false), evidenceCommand("npm run private-two", false)
+	check(1)
+}
+
+func TestChecklistStaleHintOnlyForChecks(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"pwd": false, "git status": false, "echo npm test": false, "git diff --check": false,
+		"npm run check": true, "go test -race ./internal/engine": true, "node --test scripts/demo.test.cjs": true,
+		"./gradlew --offline :app:assembleDebug": true, "./gradlew tasks": false,
+	} {
+		if got := checkInvocation.MatchString(cmd); got != want {
+			t.Errorf("%q: check=%v", cmd, got)
+		}
+	}
+}
+
+func TestObservedShellKeepsMixedOutcomesInBoundedDelivery(t *testing.T) {
+	o := newObservedChanges("")
+	for _, event := range []string{`{"toolName":"bash","exitCode":1}`, `{"toolName":"bash","outcomeUnconfirmed":true}`, `{"toolName":"powershell","exitCode":0}`} {
+		o.record("tool_execution_end", []byte(event))
+	}
+	rows, _ := readyDeliveries([]core.Task{{ID: "work", Status: core.TaskCompleted, Handoff: &core.HandoffContract{TestEvidence: o.evidence()}}})
+	if !strings.Contains(rows[0].Evidence, "failed or were blocked") || !strings.Contains(rows[0].Evidence, "lacked confirmed exits") || !strings.Contains(o.evidence(), shellUntrackedMarker) {
+		t.Fatal(rows)
+	}
+}
+
 func TestCommandEvidenceOmitsSensitiveAndLongArguments(t *testing.T) {
 	for _, cmd := range []string{"curl https://user:PRIVATE@host/a", "PRIVATE=abc go test ./...", "echo PRIVATE", "go test ./...\nprintf PRIVATE", "go test -args --password PRIVATE", "bash -c 'echo PRIVATE'", "go test ./" + strings.Repeat("PRIVATE", 500)} {
 		if got := evidenceCommand(cmd, false); strings.Contains(got, "PRIVATE") || len(got) > 64 {

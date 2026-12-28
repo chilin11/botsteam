@@ -3,6 +3,8 @@ package com.chi.botsteam.android;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pure Loop/workflow display rules for the phone, mirroring web/loops.js and web/workflows.js.
@@ -15,6 +17,31 @@ final class LoopViews {
     static boolean ended(String endsAt, Instant now) {
         if (endsAt == null || endsAt.isEmpty()) return false;
         try { return !Instant.parse(endsAt).isAfter(now); } catch (Exception ignored) { return false; }
+    }
+
+    /**
+     * A Loop that hit a quota or rate limit and starts again by itself (same rules as
+     * web/quota-reset.js). This only words the wait; the computer schedules it.
+     */
+    static final class QuotaWait {
+        final String code; final Instant at;
+        private QuotaWait(String code, Instant at) { this.code = code; this.at = at; }
+    }
+    private static final Pattern PLAN_WAIT = Pattern.compile("^Waiting for (quota|rate_limit) reset \\(\\d+s\\); next iteration at (\\S+)\\.$");
+    /** A loop_reset_wait payload, or null when it is not a recognized one. */
+    static QuotaWait quotaWait(String code, long resetSeconds, String resumeAt) {
+        Instant at = TaskPage.instant(resumeAt);
+        return at == null || resetSeconds <= 0 || !("quota".equals(code) || "rate_limit".equals(code)) ? null : new QuotaWait(code, at);
+    }
+    /** A plan keeps the same wait as one fixed sentence in last_error; null for any other text. */
+    static QuotaWait planWait(String lastError) {
+        Matcher match = PLAN_WAIT.matcher(lastError == null ? "" : lastError);
+        return match.matches() ? quotaWait(match.group(1), 1, match.group(2)) : null;
+    }
+    /** resumes is the local clock time of the next start, empty when unknown. */
+    static String quotaLabel(QuotaWait wait, String resumes, boolean zh) {
+        String base = wait != null && wait.code.equals("rate_limit") ? (zh ? "等待限流解除后继续" : "Waiting for the rate limit to reset") : (zh ? "等待额度重置后继续" : "Waiting for quota reset");
+        return resumes.isEmpty() ? base : base + (zh ? " · 预计 " + resumes + " 恢复" : " · resumes around " + resumes);
     }
 
     /** Same rule as desktop: only a paused, idle plan with remaining budget and time can resume. */

@@ -177,7 +177,7 @@ func (e *Engine) delegateSubtaskMode(ctx context.Context, parentTaskID, assigned
 	}
 	childContext := context.Background()
 	if parentJob != nil {
-		childContext = parentJob.ctx
+		childContext = e.dispatchContext(parentJob, parent)
 	}
 	j := e.newJobLocked(acpChildContext(childContext, child, target.allowACP), child)
 	j.submittedAt = submittedAt

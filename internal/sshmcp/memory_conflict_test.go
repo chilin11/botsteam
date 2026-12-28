@@ -30,7 +30,7 @@ func (f memoryFailure) MemoryInputReason() string    { return string(f) }
 func TestMemoryErrorAllowlistAndSchema(t *testing.T) {
 	for _, member := range []bool{false, true} {
 		c := coordinatorCatalog{member: member}
-		for _, reason := range []string{"employee_core_limit", "summary_invalid", "summary_too_long", "summary_sync_required", "invalid_pin_tier", "invalid_pin_transition", "possible_credential", "private-input"} {
+		for _, reason := range []string{"employee_core_limit", "summary_invalid", "summary_too_long", "summary_sync_required", "invalid_pin_tier", "invalid_pin_transition", "possible_credential", "revision_pair_required", "private-input"} {
 			raw := c.invoke(t.Context(), json.RawMessage(`1`), "memory_save", json.RawMessage(`{"title":"a","content":"b","pin_tier":""}`), func(context.Context, string, json.RawMessage) (any, error) { return nil, memoryFailure(reason) })
 			msg := payload(t, raw, true)
 			if strings.Contains(msg, "private") {

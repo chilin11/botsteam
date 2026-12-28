@@ -81,4 +81,13 @@ public class RedesignModelsTest {
         int total = 0; for (List<TeamStages.Work> stage : stages) total += stage.size();
         assertEquals(2, total);
     }
+
+    @Test public void powershellIsACommandAndToolsHaveReadableNames() {
+        ActivitySummary summary = ActivitySummary.of(java.util.Arrays.asList(
+                new ActivitySummary.Tool("powershell", "", false, false, -1, -1), new ActivitySummary.Tool("PowerShell", "", false, false, -1, -1)));
+        assertEquals(2, summary.commands); assertEquals("运行了 2 条命令", summary.text(true));
+        for (String name : new String[]{"powershell", "get_task_result", "task_status", "task_stop", "memory_list", "memory_update", "skill_search", "loop_create", "ssh_command", "apply_patch"})
+            assertFalse(name, ActivitySummary.title(name, true).equals(name));
+        assertEquals("unknown_tool", ActivitySummary.title("unknown_tool", true));
+    }
 }

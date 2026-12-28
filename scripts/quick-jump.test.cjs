@@ -35,7 +35,7 @@ function fixture({ platform = 'MacIntel', lang = 'zh', projects, recent, actiona
   doc = { activeElement: null, body, readyState: undefined, createElement: tag => new El(tag), getElementById: id => ids.get(id) || null,
     querySelector: s => s === MODAL ? (state.modal || body.children.some(c => c.open) ? {} : null) : selectors.get(s) || null };
   const before = control('chat-input-text'); before.focus();
-  for (const id of ['btn-new-project', 'btn-sidebar-settings', 'btn-history-search', 'btn-sidebar-toggle', 'btn-context-files', 'btn-sidebar-inbox', 'btn-new-loop', 'btn-sidebar-workflows', 'btn-sidebar-knowledge',
+  for (const id of ['btn-new-project', 'btn-sidebar-settings', 'btn-history-search', 'btn-sidebar-toggle', 'btn-context-files', 'btn-new-loop', 'btn-sidebar-workflows', 'btn-sidebar-knowledge',
     'btn-composer-model', 'btn-composer-reasoning', 'btn-composer-target', 'btn-composer-workspace', 'btn-close-composer-popover']) control(id);
   control('btn-composer-permission', { hiddenAncestor: true });
   control('btn-plan-first', { disabled: true });
@@ -189,7 +189,7 @@ test('> ＞ 》 enter command mode with only visible, enabled controls; Enter cl
     const all = f.groups();
     assert.deepEqual(all.map(g => g.label), ['会话', '输入框', '界面', '前往'], prefix);
     const names = all.flatMap(g => g.rows);
-    assert.ok(names.includes('切换模型…') && names.includes('通知') && names.includes('设置'));
+    assert.ok(names.includes('切换模型…') && !names.includes('通知') && names.includes('设置'));
     assert.ok(!names.includes('切换权限模式…'), 'hidden controls are not listed');
     assert.ok(!names.some(n => n.startsWith('先出方案')), 'disabled controls are not listed');
     assert.ok(!names.includes('打开本轮审阅') && !names.includes('打开浏览器'), 'commands without their surface are not listed');
@@ -260,6 +260,19 @@ test('guards: modals block opening, composer popovers close first, menu and shor
   f.options.rail = () => null; f.api.init(f.options);
   assert.equal(f.winKey('K', { metaKey: true, shiftKey: true }).defaultPrevented, false, 'without the shared rail ⌘⇧K stays native');
   f.api.open(); assert.equal(f.groups()[0].note, '正在读取会话状态…'); f.api.close();
+});
+
+test('selected text and side chat: captured before the input takes focus, listed only while usable', async () => {
+  const f = fixture({ recent: RECENT(), actionable: NEEDS() }), ran = []; let snapshot = { text: 'words' }, sideReason = '';
+  const row = (id, zh, en, available = () => true) => ({ id, zh, en, aliases: 'side chat quote', available, run: () => { ran.push([id, f.ctx.document.querySelector(MODAL) ? 'modal-open' : 'closed']); return true; } });
+  f.options.selection = () => ({ capture() { ran.push(['capture', f.ctx.document.activeElement.id]); return snapshot; }, commands: held => held ? [row('quote-selection', '引用所选文字', 'Quote selected text'), row('side-chat-selection', '旁问所选文字', 'Side chat about selected text', () => !sideReason)] : [] });
+  f.options.sideChat = () => ({ commands: () => [row('side-chat', '旁问当前会话', 'Side chat about this conversation', () => !sideReason)] }); f.api.init(f.options);
+  const label = '所选文字', group = name => f.groups().find(item => item.label === name), key = id => f.rows().find(item => item.dataset.key === `command:${id}`);
+  f.api.open(); assert.deepEqual(ran, [['capture', 'chat-input-text']]); assert.equal(f.groups()[0].label, '需要我', 'what needs the user stays first'); assert.equal(f.groups()[1].label, label);
+  assert.ok(key('quote-selection') && key('side-chat-selection')); key('quote-selection').fire('click'); await tick(); assert.deepEqual(ran.at(-1), ['quote-selection', 'closed']);
+  f.api.open(); f.type('旁问'); assert.ok(key('side-chat') && key('side-chat-selection')); f.type('>旁问'); key('side-chat').fire('click'); await tick(); assert.deepEqual(ran.at(-1), ['side-chat', 'closed']);
+  sideReason = 'Loop'; f.api.open(); assert.equal(key('side-chat-selection'), undefined); assert.ok(key('quote-selection')); f.type('>旁问'); assert.equal(f.rows().length, 0); f.api.close();
+  sideReason = ''; snapshot = null; f.api.open(); assert.equal(group(label), undefined, 'no stale passage from the last time'); f.type('>'); assert.equal(key('quote-selection'), undefined); assert.ok(key('side-chat')); f.api.close();
 });
 
 test('score and key labels', () => {

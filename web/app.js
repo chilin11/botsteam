@@ -23,7 +23,7 @@
   let sessionWorkspace = null; // 会话级独立工作区 (phase 2); absent → the original shared paths
   let workspaceLayout = null, deliveryUI = null, turnChangesUI = null, turnUsageUI = null, turnEvidenceUI = null, turnReviewUI = null, turnRestoreUI = null, memberSteer = null;
   let conversationsUI = null, currentConversationId = "", conversationRail = null, todoDock = null, questionInbox = null;
-  let credentialInbox = null;
+  let credentialInbox = null, messageSelection = null, sideChat = null, syncSideChatAction = null;
   let longConversation = null, conversationExport = null, questionDialog = null;
   let sessionRenewal = null, chatAttachments = null, reviewComments = null, queuePolish = null, connectionHealth = null;
   // Active View State (PI-Desktop & Codex style dual workspace)
@@ -150,7 +150,7 @@
       settingsManager.imageGeneration?.localize(); settingsManager.webSearch?.render();
       if (settingsManager.tab === "permissions") permissionsManager?.localize();
     }
-    workbench?.localize();
+    workbench?.localize(); sideChat?.localize();
     historySearch?.localize?.();
     loopsManager?.localize();
     window.BotsTeamChoices?.refreshAll(); composerControls?.refresh();
@@ -288,7 +288,7 @@
     return P.availability({team: conversationTarget() === "team" && dispatchAvailable("team"), loop: isLoopConversation(), directoryless: isDirectoryless(), running: activeTaskIDs.size > 0, leader: effective, attachments: !!chatAttachments?.has()});
   }
   function updateWorkspaceUI() {
-    sessionWorkspace?.sync();
+    sessionWorkspace?.sync(); messageSelection?.sync(); sideChat?.sync();
     const hasProject = !!currentProject;
     questionInbox?.render(); conversationExport?.sync();
     const hasWorkspace = hasProject && !isDirectoryless();
@@ -458,7 +458,7 @@
     }
     for (const key of [...composerDrafts.keys()]) if (key.startsWith(`${project.id}:`)) composerDrafts.delete(key);
     composerDrafts.flush?.();
-    composerHistory?.forget(`${project.id}:`, true);
+    composerHistory?.forget(`${project.id}:`, true); sideChat?.forget(`${project.id}:`, true);
     localStorage.removeItem?.(`botsteam_conversation:${project.id}`);
     localStorage.removeItem?.(`botsteam_dev_url_${project.id}`);
     if (localStorage.getItem("botsteam_project") === project.id) localStorage.removeItem?.("botsteam_project");
@@ -481,60 +481,11 @@
     });
   }
 
-  // Idle Bots remain reachable by an explicit search, never pinned by an open DM.
-  // Runs on every status poll: rebuild only when something visible changed.
   function renderSidebarBots() {
-    const list = document.getElementById("sidebar-bot-list");
-    if (!list) return;
-    const en = currentLang === "en";
-
-    const filtered = employees.filter(emp => {
-      if (!sidebarSearchQuery) return true;
-      return `${employeeDisplayName(emp)} ${emp.name || ""} ${emp.model_id || ""}`.toLowerCase().includes(sidebarSearchQuery) ||
-             (emp.role || "").toLowerCase().includes(sidebarSearchQuery);
-    });
-    const rows = filtered.map(emp => {
-      const activity = statusReachable ? window.BotsTeamProjectLive?.employee?.(emp.id) : {state:"unknown", text:en ? "Status unknown" : "状态未知"};
-      const isRunning = activity?.state === "running";
-      const isSelected = currentView.type === "bot" && currentView.id === emp.id;
-      const time = activity?.text || (isRunning ? (en ? "Active" : "运行中") : window.BotsTeamTargets.available(emp) ? (en ? "Ready" : "就绪") : (en ? "Disabled" : "已停用"));
-      return {emp, activity, isRunning, isSelected, time};
-    });
-    const shown = sidebarSearchQuery ? rows : rows.filter(row => row.isRunning);
-    const unknown = !statusReachable || rows.some(row => !row.activity || row.activity.state === "unknown");
-    const signature = JSON.stringify([currentLang, sidebarSearchQuery, unknown, !!botFastManager,
-      shown.map(({emp, activity, isRunning, isSelected, time}) => [emp.id, getBotRoleKey(emp), employeeDisplayName(emp), emp.role || "", emp.model_id || "", emp.provider_id || "",
-        !!emp.fast_mode, emp.fast_mode_supported ?? null, activity?.state || "", time, isRunning, isSelected])]);
-    if (list.dataset.signature === signature) { botFastManager?.refresh(); return; }
-    list.dataset.signature = signature;
-    list.replaceChildren();
-    const make = (tag, cls, text) => { const el = document.createElement(tag); el.className = cls; if (text !== undefined) el.textContent = text; return el; };
-    if (!shown.length) list.appendChild(make("p", "sidebar-empty", sidebarSearchQuery ? t("noMatches") : unknown ? (en ? "Status unknown" : "状态未知") : (en ? "No Bots running · search to start a chat" : "暂无运行中的 Bot，可搜索成员开聊")));
-
-    shown.forEach(({emp, isRunning, isSelected, time}) => {
-      const item = make("button", "sidebar-item sidebar-bot-item" + (isSelected ? " is-active" : "") + (isRunning ? " is-running" : ""));
-      item.type = "button";
-      item.dataset.botId = emp.id;
-      if (isSelected) item.setAttribute("aria-current", "page");
-
-      const avatar = make("span", "sidebar-item-avatar");
-      mountBotAvatar(avatar, emp, 28);
-      const name = make("span", "sidebar-item-name sidebar-bot-name", employeeDisplayName(emp));
-      name.title = name.textContent;
-      const topRow = make("div", "sidebar-bot-top-row");
-      topRow.append(name, make("span", "sidebar-bot-time", time));
-      const sub = make("div", "sidebar-bot-sub", emp.model_id || (en ? "Model not configured" : "未配置模型"));
-      sub.title = [emp.provider_id, emp.model_id].filter(Boolean).join(" / ");
-      const info = make("div", "sidebar-bot-info");
-      info.append(topRow, sub);
-      item.append(avatar, info);
-
-      item.addEventListener("click", () => {
-        switchView({ type: "bot", id: emp.id }).then(changed => { if (changed) focusComposer(); });
-      });
-      list.appendChild(botFastManager?.wrap(item, emp) || item);
-    });
-    botFastManager?.refresh();
+    window.BotsTeamProjectRail.bots({employees, selected:currentView.type === "bot" ? currentView.id : null,
+      en:currentLang === "en", query:sidebarSearchQuery, reachable:statusReachable, fast:botFastManager,
+      name:employeeDisplayName, role:getBotRoleKey, avatar:mountBotAvatar, noMatches:t("noMatches"),
+      open:id => switchView({type:"bot", id}).then(changed => { if (changed) focusComposer(); })});
   }
 
   function draftKey(projectID = currentProject?.id, view = currentView, conversation = currentConversationId) { return `${projectID || ""}:${view.type === "bot" ? `bot:${view.id}` : `project:${conversation || ""}`}`; }
@@ -592,7 +543,7 @@
     const removedKey = draftKey(projectID, {type:"project"}, id);
     if (composerDrafts.forget) composerDrafts.forget(removedKey); else composerDrafts.delete(removedKey);
     composerDrafts.flush?.();
-    composerHistory?.forget(draftKey(projectID, {type:"project"}, id));
+    composerHistory?.forget(removedKey); sideChat?.forget(removedKey);
     conversationTargets.delete(id);
     try { localStorage.setItem("botsteam_conversation_targets", JSON.stringify(Object.fromEntries(conversationTargets))); } catch { /* local preference only */ }
     taskWindows?.drop(([project, type, conversation]) => project === projectID && type === "project" && conversation === id);
@@ -681,7 +632,6 @@
     updateSendStopButton();
   }
 
-
   function focusComposer() {
     const input = document.getElementById("chat-input-text");
     if (!input.disabled && !activeModals().length && !composerControls?.kind) input.focus?.();
@@ -760,6 +710,18 @@
   function workspaceExpectation(conversationID) {
     const expectation = conversationID && conversationID === currentConversationId && currentView.type === "project" ? sessionWorkspace?.expectation() : undefined;
     return expectation ? {workspace_expectation: expectation} : {};
+  }
+  // Side chat: the chat on screen, the Bot the server lets answer in it, and what this page already knows forbids it.
+  function sideChatTarget() {
+    const inProject = currentView.type === "project", newest = currentWindow()?.summary.latest;
+    const latest = inProject ? newest && loadedTask(newest) || lastLoadedTasks.filter(task => taskInCurrentView(task) && !task.parent_id).at(-1) : null;
+    return window.BotsTeamSideChat.target({project: currentProject, bot: inProject ? "" : currentView.id, conversationID: currentConversationId, latest, conversation: conversationsUI?.current(), directoryless: isDirectoryless(), execution: sessionWorkspace?.current()?.status, managed: workspaceExpectation(currentConversationId).workspace_expectation});
+  }
+  function sideChatBlocked() {
+    const inProject = currentView.type === "project", owner = employees.find(e => e.id === sideChatTarget()?.assigned_employee_id), bot = inProject && conversationsUI?.modelEmployee(owner) || owner;
+    if (isLoopConversation()) return "loop_unsupported";
+    if (workspaceAttachBusy || historyMutationBusy() || (inProject && sessionWorkspace?.viewState().pending)) return "loading";
+    return (inProject && sessionWorkspace?.submitBlock()) || (window.BotsTeamCapabilities?.of(bot).runtime === "antigravity-acp" ? "acp_unsupported" : "");
   }
 
   async function changeBotWorkspace(projectID) {
@@ -898,12 +860,14 @@
 
   // Version + build stamp of the running backend (settings sidebar); hidden for an unstamped dev build of an old host.
   function renderAppVersion(data) { const el = document.getElementById("settings-app-version"), version = typeof data?.app_version === "string" ? data.app_version.trim() : "", build = typeof data?.app_build === "string" ? data.app_build.trim() : ""; if (!el) return; el.hidden = !version; el.textContent = version ? `${t("appVersion")} ${version}${build ? ` · ${build}` : ""}` : ""; el.title = el.textContent; }
+  let schedulerStatus;
   async function pollStatus() {
     try {
       const res = await apiFetch("/api/status");
       const data = await res.json();
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       statusReachable = true; renderAppVersion(data);
+      schedulerStatus = data.scheduler;
       sshMCP.setReady(data.acp_ssh_mcp === true);
       if (currentProject && (!streams.main || streams.main.source.readyState === 2)) startSSE(false);
       statusActiveRuns = data.live_runs ?? data.active_runs ?? 0;
@@ -913,11 +877,14 @@
       updateSendStopButton();
       renderSidebarBots();
       recentRail?.refresh();
-    } catch (e) { statusReachable = false; window.BotsTeamProjectLive?.update(null); sshMCP.setReady(false); renderConnectionStatus(); renderSidebarBots(); }
+    } catch (e) { statusReachable = false; schedulerStatus = null; window.BotsTeamProjectLive?.update(null); sshMCP.setReady(false); renderConnectionStatus(); renderSidebarBots(); }
+    settingsManager?.efficiency?.slots();
   }
 
   function renderConnectionStatus() {
     const state = !statusReachable ? "reconnecting" : currentProject ? streamState : "connected";
+    const now = Date.now();
+    for (const id of activeTaskIDs) conversationUI?.tickPresence?.(taskCards[id], now, state === "connected");
     const labels = { connecting: currentLang === "en" ? "Restoring conversation…" : "正在恢复对话…", reconnecting: currentLang === "en" ? "Reconnecting…" : "连接中断 · 正在重连…" };
     const label = document.getElementById("active-runs-label");
     if (label) label.textContent = labels[state] || (statusActiveRuns ? `${statusActiveRuns} ${t("runsRunning")}` : statusCleanupPending ? (currentLang === "en" ? `${statusCleanupPending} cleanup unconfirmed` : `${statusCleanupPending} 项清理待核验`) : t("ready"));
@@ -935,7 +902,7 @@
       const res = await apiFetch(`/api/employees?project_id=${encodeURIComponent(projectID)}`);
       const data = res.ok ? await res.json() : null;
       if (!isCurrent()) return;
-      if (Array.isArray(data)) { applyRoster(data); return; }
+      if (Array.isArray(data)) { applyRoster(data); return true; }
     } catch { /* handled like an invalid response below */ }
     if (isCurrent() && rosterStatus !== "ready") { rosterStatus = "error"; composerControls?.refresh(); }
   }
@@ -944,6 +911,8 @@
     employees = data; rosterStatus = "ready";
     renderTargetPicker(); renderSidebarBots(); updateWorkspaceUI();
     roleEditor().renderList();
+    const efficiency = settingsManager?.efficiency;
+    if (efficiency?.visible && !efficiency.busy && !efficiency.members.length) efficiency.resetTeam();
     if (composerControls?.kind === "target") composerControls.close(false);
     if (document.getElementById("retry-task-modal")?.classList.contains("active")) renderRetryPicker();
     if (document.getElementById("workflows-modal")?.classList.contains("active")) workflowsManager?.render();
@@ -1009,6 +978,10 @@
       settingsManager = new window.BotsTeamSettings({
         api: apiFetch, language: () => currentLang, project:()=>currentProject, employees:()=>employees, employeeName: employeeDisplayName,
         roleBusy: () => roleEditor().saving,
+        roleDirty: () => roleEditor().hasChanges(), reloadEmployees: loadEmployees,
+        scheduler: () => schedulerStatus,
+        usageRoot: () => lastLoadedTasks.findLast(task => !task.parent_id && task.project_id === currentProject?.id && taskInCurrentView(task))?.id,
+        usageScope: () => timelineKey(),
         notice: showNotice,
         onRemoteProjectOpen: async (project, target) => {
           if (roleEditor().saving || settingsManager?.busy || permissionsManager?.busy || !roleEditor().canDiscard() || !settingsManager.canDiscard()) return false;
@@ -1052,7 +1025,7 @@
   function mainContextUI() {
     if (!mainContext && window.BotsTeamContext) mainContext = new window.BotsTeamContext.Context({
       api: apiFetch, language: () => currentLang, notice: showNotice, onDraft: saveComposerDraft, onBusy: updateSendStopButton,
-      onContextChange: () => composerControls?.refreshSwitchChoice(),
+      onContextChange: () => composerControls?.refreshSwitchChoice(), openSettings: openBotSettings,
       state: () => {
         const employee = composerControls?.employee() || dispatchEmployee();
         const chat = currentView.type === "project" ? conversationsUI?.current() : null, model = employee && modelForEmployee(employee);
@@ -1087,32 +1060,12 @@
     select.setAttribute("aria-label",wrap.title=T("运行中发送方式", "Send mode while running"));
     el("send-mode-steer").textContent = acp ? T("Steer · ACP 不支持中途引导","Steer · unavailable for ACP") : handover ? T("交给团队（需确认）","Hand over to Team (confirm)") : steerLabel;
     el("send-mode-next").textContent = T("下一轮","Next round");
-    sendModeMenu?.sync(scope, acp);
+    sendModeMenu?.sync(scope, acp); syncSideChatAction?.();
     const next = running && !steerTarget && (acp || select.value === "next"), guiding = running && !next && !handover;
     const teamACP = guiding && teamBusy && lastLoadedTasks.some(task => taskInCurrentView(task) && task.parent_id && task.steer_after_turn && ["pending","running"].includes(task.status));
     btn.setAttribute("aria-busy", String(dispatchBusy));
-    const persist = el("btn-persist");
-    if (persist && window.BotsTeamContext?.persistentGoal) {
-      const on = window.BotsTeamContext.persistentGoal(input.value) !== null;
-      persist.hidden = !currentProject || loop || (running && !next) || !!steerTarget;
-      persist.disabled = input.disabled || input.readOnly || dispatchBusy || workspaceAttachBusy || historyMutationBusy();
-      persist.setAttribute("aria-checked", String(on));
-      persist.title = T("持续执行 · 自动核对目标并继续，最多 12 轮，可能增加用量。全程自动，不请求授权。仅本条消息生效。", "Persistent · Check the goal and continue for up to 12 rounds. May use more tokens. Runs automatically without asking for approval. This message only.");
-      persist.setAttribute("aria-label", persist.title);
-      if (!persist._bound) {
-        persist._bound = true;
-        persist.addEventListener("click", () => {
-          const goal = window.BotsTeamContext.persistentGoal(input.value);
-          input.value = goal === null ? "/persistent " + input.value : goal;
-          input.dispatchEvent(new Event("input", {bubbles:true}));
-          if (goal === null) {
-            const notice = showNotice(persist.title);
-            setTimeout(() => { if (noticeVersion === notice) showNotice(""); }, 6000);
-          } else if (el("workspace-notice-text").textContent === persist.title) showNotice("");
-          focusComposerEnd();
-        });
-      }
-    }
+    window.BotsTeamComposer?.persistToggle(el("btn-persist"), {input, text: T, hidden: !currentProject || loop || (running && !next) || !!steerTarget, disabled: input.disabled || input.readOnly || dispatchBusy || workspaceAttachBusy || historyMutationBusy(),
+      notice: showNotice, dismiss: shown => { if (noticeVersion === shown) showNotice(""); }, focus: focusComposerEnd});
     const planToggle = el("btn-plan-first");
     if (planToggle && window.BotsTeamPlanFirst) {
       if (!planToggle._planBound) { planToggle._planBound = true; planToggle.addEventListener("click", () => { const key = draftKey(), on = planFirstOn.get(key) === true; if (on) planFirstOn.delete(key); else { if (planFirstState().reason) return; planFirstOn.set(key, true); } updateSendStopButton(); focusComposer(); }); }
@@ -1301,6 +1254,7 @@
   // Turn review "send back": the draft review comments go through the coordinator. A running turn gets exactly
   // one Steer; an ended turn gets one new Leader turn in the same conversation. Comments are cleared only after a
   // confirmed receipt. prompt (failed PR checks) is sent instead of comments; a single-Bot turn keeps its own Bot.
+  const draftTitle = text => window.BotsTeamMessageSelection?.titleFromDraft(text, currentLang === "en") ?? text.slice(0, 60); // the user's own words, not a quoted passage
   async function sendTurnReview(rootID, prompt = "") {
     const T = (zh, en) => currentLang === "en" ? en : zh;
     const snap = prompt ? null : reviewComments?.capture();
@@ -1330,7 +1284,7 @@
       if (!target) throw new Error(T("找不到协调员，请检查团队配置。", "Coordinator not found; check the team setup."));
       const mode = direct || !leader ? "direct" : "leader";
       if (!direct && root.conversation_id === currentConversationId && sessionWorkspace?.submitBlock()) throw new Error(sessionWorkspace.submitBlock());
-      const response = await apiFetch("/api/tasks", {method:"POST", body:{project_id:project.id, assigned_employee_id:target.id, channel:direct ? "direct" : "project", conversation_id:direct ? undefined : root.conversation_id || undefined, title:message.slice(0, 60), description:message, mode, ...(direct ? {} : workspaceExpectation(root.conversation_id))}});
+      const response = await apiFetch("/api/tasks", {method:"POST", body:{project_id:project.id, assigned_employee_id:target.id, channel:direct ? "direct" : "project", conversation_id:direct ? undefined : root.conversation_id || undefined, title:draftTitle(message), description:message, mode, ...(direct ? {} : workspaceExpectation(root.conversation_id))}});
       const created = await response.json();
       if (!response.ok) throw new Error(created?.error || `HTTP ${response.status}`);
       if (!created?.id || created.project_id !== project.id || created.assigned_employee_id !== target.id || (!direct && root.conversation_id && created.conversation_id !== root.conversation_id)) throw new Error(T("未确认新一轮回执，请先查看会话再决定是否重发。", "New-turn receipt not confirmed; check the conversation before resending."));
@@ -1419,7 +1373,7 @@
         method: "POST", body: {
           project_id: project.id, attachment_ids: attachmentSnapshot?.ids || [],
           assigned_employee_id: replying.id,
-          channel: botSubmission ? "direct" : "project", conversation_id: conversationID || undefined, title: desc.slice(0, 60), description: desc, mode: target === "team" ? "leader" : "direct",
+          channel: botSubmission ? "direct" : "project", conversation_id: conversationID || undefined, title: draftTitle(desc), description: desc, mode: target === "team" ? "leader" : "direct",
           ...(botSubmission || !workspaceSnapshot?.expectation ? {} : {workspace_expectation: workspaceSnapshot.expectation}),
           ...(sendPersist ? {persist: true} : {}),
           ...(sendPlanFirst ? {plan_first: true} : {})
@@ -1669,11 +1623,13 @@
   }
 
   function filterAndRenderTimeline(tasks = lastLoadedTasks) {
+    settingsManager?.efficiency?.checkScope();
     const filtered = tasks.filter(taskInCurrentView);
     activeTaskIDs = new Set(filtered.filter(task => ["pending", "running"].includes(task.status)).map(task => task.id));
     renderTimeline(filtered);
     renderTodoDock(filtered);
     approvals.render(); // also renders the question inbox
+    messageSelection?.sync(); sideChat?.sync(); window.BotsTeamNotifications?.viewed?.();
   }
 
   function renderTodoDock(filtered) {
@@ -1787,6 +1743,11 @@
     ref.continueBtn.hidden = ref.adjustBtn.hidden = !recover;
     ref.continueBtn.disabled = !retryTargetAvailable(ref.currentTask, employees.find(e => e.id === ref.empId));
     ref.continueBtn.textContent=t("continueNew"); ref.adjustBtn.textContent=t("adjustRetry");
+    if (ref.settingsBtn) {
+      const fix = recover && ref.status === "failed" && ref.settingsFix;
+      ref.settingsBtn.hidden = !fix || (fix.tab === "bots" && !employees.some(emp => emp.id === ref.empId));
+      if (fix) ref.settingsBtn.textContent = fix.label;
+    }
     if (ref.sshRow?.update(recover && !!window.BotsTeamWorkspace?.isRemote(currentProject) && window.BotsTeamSSHRecovery.isOffline(ref.lastSummary || ref.currentTask?.result_summary))) ref.continueBtn.hidden = true;
     ref.recoveryActions.hidden = ref.continueBtn.hidden && ref.adjustBtn.hidden; ref.acpRow?.update(recover && !ref.continueBtn.disabled, ref);
     ref.phaseLabel.textContent = cleanupPendingTask(ref.currentTask) ? t(`phase_${ref.phase}`) : ref.control?.dispatch_paused ? t("dispatchPaused") : ref.control?.blocked_by ? t("blockedUpstream") : live && ref.phase ? t(`phase_${ref.phase}`) : "";
@@ -1891,6 +1852,7 @@
       steer: targetMember, steerable: memberSteerable, steering: taskID => !!memberSteer?.is(taskID),
       continue: id => { const ref = taskRef(id); if (ref) continueTask(ref); }, retry: id => { const ref = taskRef(id); if (ref) openRetry(ref); },
       runs: id => messageProjection ? [...messageProjection.state(id).runs.values()] : [], todos: id => taskStreams[id]?.todos, capability: id => approvals.capabilities.get(id) || "",
+      openSettings: openBotSettings, locateQuestion: id => questionInbox?.locate(id, () => questionDialog?.returnButton.click()),
       locateApproval: id => approvals.locate(id), capabilityLabel: value => approvals.capabilityLabel(value),
       markdownOptions, version: () => fileRenderVersion,
       handoff: (task, fetch) => deliveryUI?.peek(task, fetch ? scheduleTimelineRender : null), path: path => window.BotsTeamMessages?.localPath(path, window.BotsTeamWorkspace.root(currentProject) || "") || path
@@ -1987,12 +1949,14 @@
         let ref=messageRefs.get(entry.id);
         if(!ref){node=createChatCard(task,entry.id,!entering&&entry.latest&&["pending","running"].includes(entry.status));ref=taskCards[task.id];messageRefs.set(entry.id,ref);}else node=ref.card;
         ref.latest=entry.latest;ref.latestRoot=!task.parent_id && teamView.latest===task.id;ref.control=task.control;ref.phase=task.phase;ref.runID=entry.runID||task.run_id||"";
+        ref.settingsFix = entry.status === "failed" && window.BotsTeamMessageProjection?.recoverySettings?.(entry, currentLang === "en");
         ref.currentTask = task;
         if (ref.delivery && !entry.latest) ref.delivery.hidden = true;
         if(entry.latest)taskCards[task.id]=ref;
         const member=employees.find(e=>e.id===task.assigned_employee_id);
         if(member&&ref.namedAs!==`${member.id}:${member.name}:${member.role}`){ref.namedAs=`${member.id}:${member.name}:${member.role}`;ref.nameNode.textContent=employeeDisplayName(member);mountBotAvatar(ref.avatarNode,member,24);}
         node.dataset.messageId=entry.id;node.dataset.taskId=task.id;node.dataset.side="left";
+        const quoteSource={kind:"reply",taskID:task.id,messageID:entry.id,employeeID:task.assigned_employee_id}; window.BotsTeamMessageSelection?.mark(ref.sumTextNode,quoteSource);
         // Children without a persisted plan (legacy/direct delegation) still get a block.
         const plans = planless(entry) ? [{id:`plan:children:${task.id}`,plan:{tasks:[]},time:task.created_at}] : Array.isArray(entry.plans) ? entry.plans : [];
         // In the team view the team block sits inside the Leader's words, at the
@@ -2007,7 +1971,7 @@
         if(!entry.text&&["pending","running"].includes(entry.status))renderMessageBody(ref, "");
         // Keep the main Bot visible from receipt through real work and speech.
         // Full tool/thinking content still belongs in the explicit inspector.
-        conversationUI?.update(ref,entry,currentLang==="en",true);window.BotsTeamMemoryBar?.attach(ref,entry.latest?activityProjection?.memory(task.id):null,{taskID:task.id,english:currentLang==="en"});
+        conversationUI?.update(ref,entry,currentLang==="en",true,statusReachable && streamState!=="reconnecting");window.BotsTeamMemoryBar?.attach(ref,entry.latest?activityProjection?.memory(task.id):null,{taskID:task.id,english:currentLang==="en"});
         ref.card.classList.add("speech-only");
         ref.actions.hidden = ref.details.hidden = true;
         // The Leader's plan is part of the message that created it: its team block
@@ -2030,7 +1994,7 @@
           if (!ref.planTail) { ref.planTail = document.createElement("div"); ref.planTail.className = "chat-summary-box chat-plan-tail"; const body = document.createElement("div"); body.className = "message-markdown"; ref.planTail.appendChild(body); ref.planTailBody = body; }
           const slotAt = Array.from(ref.card.children).indexOf(ref.planSlot); if (slotAt >= 0 && ref.card.children[slotAt + 1] !== ref.planTail) ref.card.insertBefore(ref.planTail, ref.card.children[slotAt + 1] || null);
           renderSpeechInto(ref.planTailBody,split?.tailSpeech||[]);foldReply(ref,ref.planTailBody,":tail");
-          ref.planTail.hidden = !split?.tail;
+          ref.planTail.hidden = !split?.tail; window.BotsTeamMessageSelection?.mark(ref.planTailBody,quoteSource);
           if (split?.tail) ref.typingCursor.style.display = "none";
         }
         const hasContent = words.some(block=>String(block.text||"").trim()) || entry.images?.length || entry.pendingImages?.length;
@@ -2259,7 +2223,12 @@
     const interruptBtn=document.createElement("button"),continueBtn=document.createElement("button"),adjustBtn=document.createElement("button");
     for(const button of [interruptBtn,continueBtn,adjustBtn]){button.type="button";button.className="task-message-button";}
     interruptBtn.classList.add("interrupt-task-button");const interruptIcon=document.createElement("span"),interruptLabel=document.createElement("span");interruptIcon.className="interrupt-task-icon";interruptLabel.className="interrupt-task-label";interruptLabel.textContent=t("interruptTask");mountIcon(interruptIcon,"square",12);interruptBtn.append(interruptIcon,interruptLabel);continueBtn.classList.add("continue-task-button");adjustBtn.classList.add("adjust-task-button");
-    actions.append(summaryHeader,interruptBtn);recoveryActions.append(continueBtn,adjustBtn);
+    const settingsBtn=document.createElement("button");settingsBtn.type="button";settingsBtn.className="task-message-button";settingsBtn.hidden=true;
+    settingsBtn.addEventListener("click",()=>{
+      const ref=taskCards[task.id];
+      if(!settingsBtn.hidden && ref?.settingsBtn===settingsBtn && ref.settingsFix) openBotSettings(ref.settingsFix.tab,ref.settingsFix.tab==="bots"?ref.empId:"");
+    });
+    actions.append(summaryHeader,interruptBtn);recoveryActions.append(settingsBtn,continueBtn,adjustBtn);
     details.append(detailsMeta,contextBox,delivery,detailsBody);
     summaryHeader.addEventListener("click",()=>{
       details.dataset.userToggled="true";
@@ -2274,7 +2243,7 @@
 
     taskCards[task.id] = {
       card: card,
-      sshRow,acpRow,actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,interruptLabel,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
+      sshRow,acpRow,actions,recoveryActions,phaseLabel,lastActivityLabel,interruptBtn,interruptLabel,settingsBtn,continueBtn,adjustBtn,copyBtn,latest:true,runID:task.run_id,control:task.control,phase:task.phase,
       details,delivery,currentTask:task,detailsHeader:summaryHeader,authorInfo,nameNode:name,avatarNode:avatar,namedAs:emp?emp.id:"",
       empId: task.assigned_employee_id,
       taskId: task.id,
@@ -2574,7 +2543,6 @@
   }
   function openLoopTask() { getLoops()?.open(); }
 
-
   const modalFocus = new Map();
   function activeModals() { return Array.from(document.querySelectorAll(".grok-modal-overlay.active")); }
 
@@ -2707,7 +2675,9 @@
     if(window.BotsTeamLongConversation)longConversation=new window.BotsTeamLongConversation(document.getElementById("batch-navigation"),{english:()=>currentLang==="en",timeline:()=>document.getElementById("chat-timeline"),scroll:()=>timelineScroll,cards:()=>taskCards,todos:id=>taskStreams[id]?.todos,name:id=>{const member=employees.find(e=>e.id===id);return member?employeeDisplayName(member):id;},focus:focusTask,earlier:()=>{const win=currentWindow();const count=win&&!win.legacy?win.before():0;return count>0?{count,loading:win.earlier==="loading",load:()=>loadEarlierTurns(true)}:null;}});
     if(window.BotsTeamCredentials)credentialInbox=new window.BotsTeamCredentials({api:apiFetch,language:()=>currentLang,notice:showNotice});
     if (window.BotsTeamConversations) conversationsUI = new window.BotsTeamConversations({api:conversationHistoryAPI,project:()=>isDirectoryless()?null:currentProject,language:()=>currentLang,icon:mountIcon,onSelect:selectConversation,onRemoved:conversationRemoved,onDeleteState:updateWorkspaceUI,onLoaded:timelineConversationsLoaded,onLoadFailure:timelineConversationsFailed,notice:showNotice,rerender:renderConversationRail,onLoopOpen:loadTasks,workspaceTag:item=>sessionWorkspace?.summary(item.id,item)||null,workspaceMenu:()=>sessionWorkspace?.openMenu(),status:item=>recentRail?.conversationStatus(currentProject?.id||"",item)||null});
-    const historyOptions = {api:apiFetch, language:()=>currentLang, navigation:()=>chatNavigation, busy:()=>dispatchBusy||retryBusy||workspaceAttachBusy||conversationsUI?.busy, canLeave:canLeaveProject, project:()=>currentProject, activateProject:(project,view)=>{viewSwitchSequence++;return activateProject(project,view);}, conversations:()=>conversationsUI, loadTasks, focusTask, ready:()=>!timelineLoad||timelineLoad.status==="ready", locate:node=>timelineScroll?.hold(node), ensureTask:taskWindows?ensureTaskLoaded:null}; historySearch = window.BotsTeamHistoryNavigation?.init(historyOptions) || null; window.BotsTeamNotifications?.init({api:apiFetch, language:()=>currentLang, notice:showNotice, showModal, hideModal, navigate:window.BotsTeamHistoryNavigation?.(historyOptions), projectName:id=>{const p=projects.find(x=>x.id===id);return p?projectDisplayName(p):"";}, employeeName:id=>{const m=employees.find(e=>e.id===id);return m?employeeDisplayName(m):"";}, viewing:()=>currentProject&&!activeModals().length?{project_id:currentProject.id,conversation_id:currentView.type==="project"?currentConversationId:"",employee_id:currentView.type==="bot"?currentView.id:""}:null, refreshActions:()=>Promise.allSettled([approvals.poll(),questionInbox?.refresh()]), openCredential:async id=>{await credentialInbox?.refresh();return credentialInbox?.current?.id===id;}, openLoops:()=>{openLoopTask();return !!document.getElementById("loops-modal")?.classList.contains("active");}});
+    const historyOptions = {api:apiFetch, language:()=>currentLang, navigation:()=>chatNavigation, busy:()=>dispatchBusy||retryBusy||workspaceAttachBusy||conversationsUI?.busy, canLeave:canLeaveProject, project:()=>currentProject, activateProject:(project,view)=>{viewSwitchSequence++;return activateProject(project,view);}, conversations:()=>conversationsUI, loadTasks, focusTask, ready:()=>!timelineLoad||timelineLoad.status==="ready", locate:node=>timelineScroll?.hold(node), ensureTask:taskWindows?ensureTaskLoaded:null}; historySearch = window.BotsTeamHistoryNavigation?.init(historyOptions) || null; window.BotsTeamNotifications?.init({api:apiFetch, language:()=>currentLang, notice:showNotice, navigate:window.BotsTeamHistoryNavigation?.(historyOptions),
+      onUnreadChange:()=>{ if (!conversationsUI?.editing) renderConversationRail(); recentRail?.render(); renderSidebarBots(); },
+      viewing:()=>currentProject && !activeModals().length && (!timelineLoad || timelineLoad.status==="ready") && (!taskWindows || currentWindow()) ? {project_id:currentProject.id,conversation_id:currentView.type==="project"?currentConversationId:"",employee_id:currentView.type==="bot"?currentView.id:""}:null, refreshActions:()=>Promise.allSettled([approvals.poll(),questionInbox?.refresh()]), openCredential:async id=>{await credentialInbox?.refresh();return credentialInbox?.current?.id===id;}, openLoops:()=>{openLoopTask();return !!document.getElementById("loops-modal")?.classList.contains("active");}});
     if (window.BotsTeamRecentRail) recentRail = new window.BotsTeamRecentRail({...historyOptions, navigation:()=>`${viewSwitchSequence}:${chatNavigation}`, query:()=>sidebarSearchQuery, name:id=>{const emp=employees.find(e=>e.id===id); return emp && employeeDisplayName(emp);}, selected:r=>currentProject?.id===r.project_id && (r.channel==="direct" ? currentView.type==="bot" && currentView.id===r.employee_id : currentView.type==="project" && currentConversationId===r.conversation_id), notice:msg=>showNotice(msg,true), inform:msg=>showNotice(msg), focusComposer:focusComposerEnd, attend:r=>window.BotsTeamNotifications?.openPending?.(r.notification_id),
       // One status read serves Recent, the project rail (with this project's full status) and the approval banner.
       sidebarProject:()=>currentView.type==="project"&&currentProject&&!isDirectoryless()?currentProject.id:"", background:()=>!!currentProject, onStatus:()=>{renderConversationRail();approvals.renderElsewhere();}});
@@ -2778,6 +2748,12 @@
     });
     workbench.init();
     window.workbench = workbench;
+    const composerInput = () => document.getElementById("chat-input-text");
+    if (window.BotsTeamSideChat) sideChat = window.BotsTeamSideChat.create({api: apiFetch, language: () => currentLang, notice: showNotice, workbench: () => workbench, input: composerInput, markdown: markdownOptions, blocked: sideChatBlocked,
+      scope: () => { const target = sideChatTarget(); return target && {key: draftKey(), ...target, name: memberName(target.assigned_employee_id), folder: !isDirectoryless()}; }});
+    if (window.BotsTeamMessageSelection) messageSelection = window.BotsTeamMessageSelection.init({language: () => currentLang, scope: () => draftKey(), task: loadedTask, name: memberName, turn: id => currentWindow()?.ordinal(id) || 0, detailTask: () => workbench.memberView?.taskID, input: composerInput, notice: showNotice,
+      ...(sideChat ? {sideChat: snapshot => sideChat.ask(snapshot), sideChatBlocked: () => sideChat.blocked()} : {})});
+    window.BotsTeamTrayStatus?.init({language: () => currentLang, rail: () => recentRail, employeeName: memberName, projectName: id => { const project = projects.find(item => item.id === id); return project ? projectDisplayName(project) : ""; }});
     permissionsManager = new window.BotsTeamPermissions({ api: apiFetch, project: () => isDirectoryless()?null:currentProject, language: () => currentLang, onChange: () => approvals.poll(), onState: () => composerControls?.refresh() });
     permissionsManager.init();
     if(window.BotsTeamMCP){mcpManager=new window.BotsTeamMCP({api:apiFetch,project:()=>currentProject,language:()=>currentLang});mcpManager.init();}
@@ -2830,7 +2806,7 @@
         const rootID = currentWindow()?.summary.latest || lastLoadedTasks.filter(task => taskInCurrentView(task) && !task.parent_id).at(-1)?.id;
         return rootID && currentProject && turnReviewUI && turnChangesUI?.cards?.get(rootID)?.review ? () => !!turnReviewUI.open(rootID, currentProject.id) : null;
       },
-      workbench: () => workbench, focusComposer: focusComposerEnd,
+      workbench: () => workbench, selection: () => messageSelection, sideChat: () => sideChat, focusComposer: focusComposerEnd,
       dismiss: () => { composerControls?.close(false); setAttachMenu(false); },
       notice: message => showNotice(message, true)
     });
@@ -2926,6 +2902,7 @@
     // Sending and stopping are separate; a mode selection alone cannot dispatch.
     document.getElementById("btn-send-stop").addEventListener("click", handleSendOrStop);
     sendModeMenu = new window.BotsTeamSendModeMenu(document.getElementById("send-mode-wrap"), () => { updateSendStopButton(); focusComposer(); });
+    if (sideChat) syncSideChatAction = window.BotsTeamComposer.sendAction(sendModeMenu, document.getElementById("send-side-chat"), {label: reason => reason ? `${t("sideChat")} · ${reason}` : t("sideChatSend"), blocked: () => sideChat.blocked(), run: () => sideChat.openFromComposer()});
     document.getElementById("chat-input-text").addEventListener("input", () => { composerHistory?.reset(); saveComposerDraft(); });
     window.addEventListener("pagehide", () => { if (currentProject) composerDrafts.set(draftKey(), document.getElementById("chat-input-text").value); composerDrafts.flush?.(); });
     document.getElementById("dispatch-target-select").addEventListener("change", event => {

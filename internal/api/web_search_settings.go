@@ -11,28 +11,28 @@ import (
 )
 
 const (
-	searchDuck  = "duckduckgo"
-	searchBrave = "brave"
+	searchKeenable = "keenable"
+	searchBrave    = "brave"
 )
 
 type webSearchConfig struct {
-	Provider string `json:"provider"`
-	Revision int    `json:"revision"`
-	APIKey   string `json:"api_key,omitempty"`
+	Provider    string `json:"provider"`
+	Revision    int    `json:"revision"`
+	APIKey      string `json:"api_key,omitempty"` // Brave only, including existing installations
+	KeenableKey string `json:"keenable_key,omitempty"`
 }
 
 func (c webSearchConfig) validate() error {
-	switch c.Provider {
-	case searchDuck:
-		if c.APIKey != "" {
-			return errors.New("DuckDuckGo does not use an API key")
-		}
-	case searchBrave:
-		if c.APIKey == "" || len(c.APIKey) > 512 || strings.IndexFunc(c.APIKey, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
-			return errors.New("a valid Brave Search API key is required")
-		}
-	default:
+	if c.Provider != searchBrave && c.Provider != searchKeenable {
 		return errors.New("unknown web search provider")
+	}
+	if c.Provider == searchBrave && c.APIKey == "" {
+		return errors.New("a valid Brave Search API key is required")
+	}
+	for _, key := range []string{c.APIKey, c.KeenableKey} {
+		if len(key) > 512 || strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+			return errors.New("invalid search API key")
+		}
 	}
 	return nil
 }
@@ -44,7 +44,7 @@ func (s *Server) webSearchConfigPath() string {
 func loadWebSearchConfig(path string) (webSearchConfig, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		return webSearchConfig{Provider: searchDuck}, nil
+		return webSearchConfig{Provider: searchKeenable}, nil
 	}
 	if err != nil {
 		return webSearchConfig{}, err
@@ -58,6 +58,10 @@ func loadWebSearchConfig(path string) (webSearchConfig, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, 4097))
 	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &cfg) != nil || cfg.Revision < 0 {
 		return cfg, errors.New("invalid web search settings file")
+	}
+	// The former no-key provider migrates in memory; keep the revision fence.
+	if cfg.Provider == "duckduckgo" && cfg.APIKey == "" && cfg.KeenableKey == "" {
+		cfg.Provider = searchKeenable
 	}
 	return cfg, cfg.validate()
 }
@@ -100,6 +104,7 @@ func (s *Server) handleWebSearchSettings(w http.ResponseWriter, r *http.Request)
 			Provider string `json:"provider"`
 			Revision *int   `json:"revision"`
 			APIKey   string `json:"api_key"`
+			ClearKey string `json:"clear_key"`
 		}
 		if decode(r, &req) != nil || req.Revision == nil {
 			writeError(w, 400, "invalid web search settings")
@@ -110,10 +115,24 @@ func (s *Server) handleWebSearchSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		cfg.Provider = req.Provider
-		if cfg.Provider == searchDuck {
-			cfg.APIKey = ""
-		} else if key := strings.TrimSpace(req.APIKey); key != "" {
-			cfg.APIKey = key
+		key := strings.TrimSpace(req.APIKey)
+		if req.ClearKey != "" {
+			if key != "" || (req.ClearKey != searchBrave && req.ClearKey != searchKeenable) {
+				writeError(w, 400, "invalid key removal request")
+				return
+			}
+			if req.ClearKey == searchBrave {
+				cfg.APIKey = ""
+			} else {
+				cfg.KeenableKey = ""
+			}
+		} else if key != "" {
+			switch cfg.Provider {
+			case searchBrave:
+				cfg.APIKey = key
+			case searchKeenable:
+				cfg.KeenableKey = key
+			}
 		}
 		if err := cfg.validate(); err != nil {
 			writeError(w, 400, err.Error())
@@ -126,5 +145,6 @@ func (s *Server) handleWebSearchSettings(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"provider": cfg.Provider, "revision": cfg.Revision, "has_api_key": cfg.APIKey != ""})
+	keys := map[string]bool{searchBrave: cfg.APIKey != "", searchKeenable: cfg.KeenableKey != ""}
+	writeJSON(w, 200, map[string]any{"provider": cfg.Provider, "revision": cfg.Revision, "has_api_key": keys[cfg.Provider], "configured": keys})
 }

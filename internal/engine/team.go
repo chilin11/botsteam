@@ -2,6 +2,7 @@ package engine
 
 import (
 	"botsteam/internal/core"
+	"botsteam/internal/readbatch"
 	"botsteam/internal/store"
 	"context"
 	"encoding/json"
@@ -18,7 +19,8 @@ type teamMember struct {
 
 	Tools          []string `json:"tool_capabilities"`
 	ToolRuntime    string   `json:"tool_runtime,omitempty"`
-	BrowserRuntime string   `json:"browser_runtime,omitempty"`
+	WebSearch      string   `json:"web_search"`
+	BrowserRuntime string   `json:"browser_runtime"`
 }
 
 const memberFocusBytes = 240
@@ -101,13 +103,12 @@ func (e *Engine) teamMembersFromRows(routes delegationRoutes, rows []core.Employ
 			continue // unavailable members are not listed; no other Bot substitutes
 		}
 		tools := []string{}
-		runtime, browser := "", ""
+		runtime, search, browser := "pi", "host", "none"
 		if actual.IsACPEmployee() && routes.remote {
-			runtime, tools, browser = "antigravity_ssh_mcp", sshMCPGroups(actual), "none"
+			runtime, tools, search = "antigravity_ssh_mcp", sshMCPGroups(actual), "none"
 		} else if actual.IsACPEmployee() {
-			runtime = "antigravity"
+			runtime, search = "antigravity", "native"
 			tools = []string{"files", "shell"} // native agy tools, not BotsTeam grants
-			browser = "none"
 			if routes.browserWorkspace && core.AllowsToolCapability(actual.ToolCapabilities, "browser") {
 				if !acpBrowserKnown && e.opts.ACPBrowserMode != nil {
 					acpBrowser, acpBrowserKnown = e.opts.ACPBrowserMode(), true
@@ -118,6 +119,12 @@ func (e *Engine) teamMembersFromRows(routes delegationRoutes, rows []core.Employ
 				}
 			}
 		} else {
+			if routes.remote {
+				runtime = "pi_ssh"
+			}
+			if (routes.remote || routes.browserWorkspace) && core.AllowsToolCapability(actual.ToolCapabilities, "browser") {
+				browser = "panel_if_online"
+			}
 			for _, group := range []string{"files", "shell", "browser", "computer", "review", "planning"} {
 				if core.AllowsToolCapability(actual.ToolCapabilities, group) && (group != "planning" || actual.Role == "leader") {
 					tools = append(tools, group)
@@ -134,7 +141,7 @@ func (e *Engine) teamMembersFromRows(routes delegationRoutes, rows []core.Employ
 		if focus == "" {
 			focus = memberFocus(row.Instructions)
 		}
-		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: actual.TaskLevel, Focus: focus, Tools: tools, ToolRuntime: runtime, BrowserRuntime: browser})
+		members = append(members, teamMember{ID: row.ID, Name: row.Name, Role: row.Role, Level: actual.TaskLevel, Focus: focus, Tools: tools, ToolRuntime: runtime, WebSearch: search, BrowserRuntime: browser})
 	}
 	return members
 }
@@ -157,9 +164,9 @@ func (e *Engine) teamDirectory(ctx context.Context, t *core.Task) (any, error) {
 			}
 		}
 	}
-	instruction := "Use exact member IDs. An explicit user assignment overrides default role, focus and level routing. For unnamed work compare eligible members against the acceptance criterion, focus, exclusions and indispensable tools. Profiles describe their owners, not which titles must receive other tasks. Never invent a replacement. Tool groups do not grant permissions."
+	instruction := "Use exact member IDs. An explicit user assignment overrides default role, focus and level routing. For unnamed work compare eligible members against the acceptance criterion, focus, exclusions and indispensable tools. Profiles describe their owners, not which titles must receive other tasks. Never invent a replacement. Tool groups do not grant permissions. web_search=host uses the configured Pi search provider; native includes Antigravity URL reading. panel_if_online needs the Electron host. Automatic review gates have no search or browser."
 	if remoteProject(p) {
-		instruction += " antigravity_ssh_mcp members use only the listed SSH tool groups. Files includes versioned writes with project approval; shell requires remote shell approval. Do not assign browser or local desktop work to them."
+		instruction += " Pi SSH uses host search and the local Browser panel with remote port forwarding, not BrowserPreview. antigravity_ssh_mcp members use only the listed SSH tool groups. Files includes versioned writes with project approval; shell requires remote shell approval. Do not assign browser or local desktop work to them."
 	} else {
 		instruction += " For Antigravity, browser_runtime=panel means the member drives this chat's Browser panel page with the user's Browser grants; browser_runtime=headless means ACP prepares isolated browser MCP tools automatically. Describe the interaction, not how to attach to Chrome. Static source research need not require interactive browser control."
 	}
@@ -177,17 +184,18 @@ const (
 )
 
 type dependencyOutcome struct {
-	TaskID       string   `json:"task_id"`
-	Title        string   `json:"title"`
-	EmployeeID   string   `json:"member_id"`
-	Reply        string   `json:"reply,omitempty"`
-	ReplyMode    string   `json:"reply_mode"`
-	Revision     int      `json:"revision,omitempty"` // consumed handoff version
-	APISpec      string   `json:"api_spec,omitempty"`
-	ChangedFiles []string `json:"changed_files,omitempty"`
-	Evidence     string   `json:"evidence,omitempty"`
-	Blockers     string   `json:"blockers,omitempty"`
-	Truncated    bool     `json:"truncated,omitempty"`
+	TaskID        string             `json:"task_id"`
+	Title         string             `json:"title"`
+	EmployeeID    string             `json:"member_id"`
+	Reply         string             `json:"reply,omitempty"`
+	ReplyMode     string             `json:"reply_mode"`
+	Revision      int                `json:"revision,omitempty"` // consumed handoff version
+	APISpec       string             `json:"api_spec,omitempty"`
+	ChangedFiles  []string           `json:"changed_files,omitempty"`
+	Evidence      string             `json:"evidence,omitempty"`
+	Blockers      string             `json:"blockers,omitempty"`
+	SuggestedRead *readbatch.Request `json:"suggested_read_batch,omitempty"`
+	Truncated     bool               `json:"truncated,omitempty"`
 }
 
 func compactDependency(dep *core.Task) dependencyOutcome {
@@ -223,6 +231,12 @@ func boundDependencyMetadata(list []dependencyOutcome, budget int) []dependencyO
 		}
 		raw, _ := json.Marshal(metadata)
 		return len(raw)
+	}
+	if size() <= budget {
+		return list
+	}
+	for i := range list {
+		list[i].SuggestedRead = nil
 	}
 	for guard := 0; size() > budget && guard < 64; guard++ {
 		changed := false

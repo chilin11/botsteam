@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="remote-access.css">
   <link rel="stylesheet" href="transcript.css">
   <link rel="stylesheet" href="team-block.css">
+  <link rel="stylesheet" href="message-selection.css">
+  <link rel="stylesheet" href="side-chat.css">
   <link rel="stylesheet" href="workflows.css">
   <link rel="stylesheet" href="loops.css">
   <link rel="stylesheet" href="preview.css">
@@ -27,6 +29,7 @@
   <link rel="stylesheet" href="task-window.css">
   <link rel="stylesheet" href="attachments.css">
   <link rel="stylesheet" href="provider-wizard.css">
+  <link rel="stylesheet" href="efficiency.css">
   <link rel="stylesheet" href="model-gate.css">
   <link rel="stylesheet" href="bot-fast.css">
   <link rel="stylesheet" href="reply-fold.css">
@@ -67,7 +70,6 @@
         <button type="button" class="sidebar-nav-item" id="btn-new-loop"><span data-icon="refresh"></span><span data-i18n="loopTasks">Loop 任务</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-workflows"><span data-icon="flow"></span><span data-i18n="workflowsNav">工作流</span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-knowledge"><span data-icon="book"></span><span data-i18n="knowledge">技能与记忆</span></button>
-        <button type="button" class="sidebar-nav-item" id="btn-sidebar-inbox" aria-haspopup="dialog" aria-controls="notifications-modal"><span data-icon="bell"></span><span id="inbox-label" data-i18n-pair>通知 / Notifications</span><span class="nav-badge" id="inbox-badge" aria-hidden="true" hidden></span></button>
         <button type="button" class="sidebar-nav-item" id="btn-sidebar-settings"><span data-icon="settings"></span><span data-i18n="settings">设置</span></button>
         <div class="status-indicator sidebar-status" role="status"><span class="pulse-dot" aria-hidden="true"></span><span id="active-runs-label">就绪</span></div>
       </nav>
@@ -131,6 +133,7 @@
                   <div class="send-mode-menu" id="send-mode-menu" role="menu" aria-labelledby="send-mode" hidden>
                     <button type="button" role="menuitemradio" data-send-mode="steer" aria-checked="true"><span data-icon="steer" data-icon-size="16" aria-hidden="true"></span><span id="send-mode-steer">Steer · 引导当前任务</span></button>
                     <button type="button" role="menuitemradio" data-send-mode="next" aria-checked="false"><span data-icon="queueNext" data-icon-size="16" aria-hidden="true"></span><span id="send-mode-next">下一轮</span></button>
+                    <button type="button" role="menuitem" id="send-side-chat"><span data-icon="chat" data-icon-size="16" aria-hidden="true"></span><span data-label data-i18n="sideChatSend">旁问 · 不影响当前任务</span></button>
                   </div>
                 </div>
               </div>
@@ -153,8 +156,13 @@
           <section class="main-context" id="main-context" aria-label="主会话上下文 / Main-chat context" hidden>
             <div class="main-context-meter">
               <div class="context-ring" id="main-context-ring" role="meter" tabindex="0" aria-label="主会话上下文 / Main-chat context" aria-describedby="main-context-tokens" aria-valuemin="0" aria-valuemax="100"><span class="context-meter-percent" id="main-context-percent">—</span></div>
-              <div class="main-context-popover" role="group" aria-labelledby="main-context-label">
-                <span class="main-context-caption"><strong id="main-context-label">主会话 · Context</strong><span id="main-context-tokens">— / —</span></span>
+              <div class="main-context-popover" id="main-context-popover" role="group" aria-labelledby="main-context-label">
+                <div class="main-context-caption"><strong id="main-context-label">主会话上下文</strong><span id="main-context-source"></span></div>
+                <div class="context-capacity"><strong id="main-context-left">—</strong><span id="main-context-free"></span></div>
+                <div class="context-track" id="main-context-track" aria-hidden="true"><span id="main-context-fill"></span><i id="main-context-marker" hidden></i></div>
+                <div class="context-amount"><span id="main-context-used"></span><span id="main-context-tokens">— / —</span></div>
+                <button type="button" class="context-policy" id="btn-context-policy"><span id="main-context-policy"></span><strong id="main-context-target"></strong><span aria-hidden="true">›</span></button>
+                <p class="context-state" id="main-context-state" hidden></p>
                 <div class="main-context-actions"><span class="main-context-feedback" id="main-context-feedback" role="status" aria-live="polite"></span><button type="button" class="btn-compact main-context-compact" id="btn-context-compact" disabled>压缩上下文</button></div>
               </div>
             </div>
@@ -184,13 +192,6 @@
     <p id="question-dialog-hint"></p>
     <section class="question-stack" id="question-stack" aria-label="等待回答 / Questions" aria-live="polite" hidden></section>
   </dialog>
-
-  <div class="grok-modal-overlay" id="notifications-modal">
-    <section class="grok-modal-dialog notifications-dialog" role="dialog" aria-modal="true" aria-labelledby="notifications-title" tabindex="-1">
-      <header class="grok-modal-header"><h2 class="grok-modal-title" id="notifications-title" data-i18n-pair>通知 / Notifications</h2><div class="notifications-toolbar"><button type="button" class="grok-btn grok-btn-subtle" id="btn-notifications-read-all" data-i18n-pair>全部标为已读 / Mark all read</button><button type="button" class="grok-btn grok-btn-subtle" id="btn-notifications-refresh" data-i18n-pair>刷新 / Refresh</button></div><button type="button" class="grok-modal-close" id="btn-close-notifications" aria-label="关闭 / Close"><span data-icon="close"></span></button></header>
-      <div class="grok-modal-body notifications-body" id="notifications-body" aria-live="polite"></div>
-    </section>
-  </div>
 
   <div class="grok-modal-overlay" id="loops-modal">
     <section class="grok-modal-dialog loops-dialog" role="dialog" aria-modal="true" aria-labelledby="loops-title" tabindex="-1">
@@ -247,12 +248,21 @@
 
   <div class="grok-modal-overlay" id="bot-config-modal">
     <section class="grok-modal-dialog settings-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-bot-name" tabindex="-1">
-      <header class="grok-modal-header"><h2 class="grok-modal-title" id="modal-bot-name" data-i18n="cfgTitle">设置</h2><button type="button" class="grok-modal-close" id="btn-cancel-bot-cfg" aria-label="关闭设置 / Close settings"><span data-icon="close"></span></button></header>
+      <header class="grok-modal-header">
+        <h2 class="grok-modal-title" id="modal-bot-name" data-i18n="cfgTitle">设置</h2>
+        <div class="settings-jump">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input class="grok-input" type="search" id="settings-search" role="combobox" aria-label="搜索设置 / Search settings" placeholder="搜索设置 / Search settings" aria-autocomplete="list" aria-controls="settings-matches" aria-expanded="false" autocomplete="off" spellcheck="false">
+          <div id="settings-matches" role="listbox" aria-label="匹配的设置 / Matching settings" hidden></div>
+        </div>
+        <button type="button" class="grok-modal-close" id="btn-cancel-bot-cfg" aria-label="关闭设置 / Close settings"><span data-icon="close"></span></button>
+      </header>
       <div class="settings-layout">
         <nav class="settings-modal-tabs" role="tablist" aria-orientation="vertical" aria-label="设置分区 / Settings sections">
           <p class="settings-nav-group-label" role="presentation" data-i18n-pair>智能体 / Agent</p>
           <button type="button" class="settings-tab-btn active" id="tab-btn-providers" data-tab="providers" role="tab" aria-controls="pane-providers" aria-selected="true" title="服务商 / Providers"><span data-icon="plug"></span><span data-i18n="settingsProviders">服务商</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-bots" data-tab="bots" role="tab" aria-controls="pane-bots" aria-selected="false" title="模型与角色 / Models and roles"><span data-icon="bot"></span><span data-i18n="settingsBots">模型与角色</span></button>
+          <button type="button" class="settings-tab-btn" id="tab-btn-efficiency" data-tab="efficiency" role="tab" aria-controls="pane-efficiency" aria-selected="false" title="效率与用量 / Efficiency &amp; usage"><span data-icon="sliders"></span><span data-i18n-pair>效率与用量 / Efficiency &amp; usage</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-image-generation" data-tab="image-generation" role="tab" aria-controls="pane-image-generation" aria-selected="false" title="图像生成 / Image generation"><span data-icon="image"></span><span id="imagegen-tab-label">图像生成</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-skills" data-tab="skills" role="tab" aria-controls="pane-skills" aria-selected="false" title="技能与记忆 / Skills and memory"><span data-icon="book"></span><span data-i18n="settingsSkills">技能与记忆</span></button>
           <p class="settings-nav-group-label" role="presentation" data-i18n-pair>扩展 / Extensions</p>
@@ -265,6 +275,7 @@
           <p class="settings-nav-group-label" role="presentation" data-i18n-pair>偏好 / Preferences</p>
           <button type="button" class="settings-tab-btn" id="tab-btn-notifications" data-tab="notifications" role="tab" aria-controls="pane-notifications" aria-selected="false" title="通知 / Notifications"><span data-icon="bell"></span><span data-i18n-pair>通知 / Notifications</span></button>
           <button type="button" class="settings-tab-btn" id="tab-btn-appearance" data-tab="appearance" role="tab" aria-controls="pane-appearance" aria-selected="false" title="外观 / Appearance"><span data-icon="palette"></span><span data-i18n="settingsAppearance">外观</span></button>
+          <button type="button" class="settings-tab-btn" id="tab-btn-storage" data-tab="storage" role="tab" aria-controls="pane-storage" aria-selected="false" title="存储维护 / Storage"><span data-icon="database"></span><span data-i18n="settingsStorage">存储维护</span></button>
           <p class="settings-app-version" id="settings-app-version" hidden></p>
         </nav>
         <div class="grok-modal-body settings-content">
@@ -285,16 +296,19 @@
                 <div class="grok-form-group"><label for="prov-key-input">API Key</label><div class="input-with-action"><input type="password" id="prov-key-input" class="grok-input" placeholder="sk-…" autocomplete="new-password" spellcheck="false" aria-describedby="provider-key-hint"><button type="button" class="icon-btn" id="btn-prov-toggle-key" aria-label="显示或隐藏密钥 / Show or hide API key" title="显示或隐藏密钥 / Show or hide API key"><span data-icon="eye"></span></button></div><p class="field-hint" id="provider-key-hint" data-i18n="providerKeyHint">编辑已有服务商时，留空会保留原密钥。</p></div>
                 <div class="grok-form-group" id="prov-auth-group" hidden><label for="prov-auth-select" data-i18n="providerAuth">认证方式</label><select id="prov-auth-select" class="grok-select" data-choice="segments"><option value="default" data-i18n="authAnthropic">Anthropic 标准 · x-api-key</option><option value="bearer" data-i18n="authBearer">兼容网关 · Bearer</option></select></div>
                 <p class="field-hint provider-protocol-hint" id="provider-protocol-hint"></p>
+                <div id="provider-next" class="provider-next" role="status"></div>
                 <div class="provider-model-heading"><label for="prov-model-add-input" data-i18n="providerModels">可用模型</label><button type="button" class="grok-btn grok-btn-subtle" id="btn-prov-test"><span data-icon="refresh" data-icon-size="15"></span><span data-i18n="providerFetchModels">获取模型</span></button></div>
-                <div class="model-catalog-toolbar"><input id="prov-model-search" type="search" class="grok-input" aria-label="搜索模型 / Search models" autocomplete="off"><span id="prov-model-selection-count" class="field-hint" role="status"></span></div>
+                <div class="model-catalog-toolbar"><input id="prov-model-search" type="search" class="grok-input" aria-label="搜索模型 / Search models" autocomplete="off"><button type="button" id="prov-model-selection-count" class="text-btn" aria-pressed="false" aria-controls="prov-models-chips"></button></div>
                 <div class="model-selection-actions"><button type="button" class="text-btn" id="btn-model-select-all" data-i18n="selectAll">全选</button><button type="button" class="text-btn" id="btn-model-select-none" data-i18n="selectNone">全不选</button><button type="button" class="text-btn" id="btn-model-invert" data-i18n="invertSelection">反选</button><span class="field-hint" data-i18n="selectionFilterHint">仅作用于当前搜索结果</span></div>
                 <div id="prov-models-chips" class="model-catalog-list" aria-label="模型选择 / Model selection"></div>
+                <div id="prov-inference-result" class="provider-inference" role="status" hidden></div>
+                <p id="model-price-note" class="field-hint" hidden data-i18n-pair>models.dev 基础参考价（美元），不含分档、缓存或账户折扣，以服务商账单为准。 / Base rates from models.dev (USD), excluding tiers, caching and discounts. Check your provider’s bill.</p>
                 <section class="model-editor" id="model-editor" hidden aria-labelledby="model-editor-id"><header><strong id="model-editor-id"></strong><button type="button" class="text-btn" id="btn-close-model-editor" aria-label="收起模型参数 / Close model parameters">×</button></header><div class="model-fields-grid" id="model-fields-body"></div></section>
                 <p class="field-hint model-config-note" data-i18n="modelConfigNote">只保存勾选模型。新服务商会预选几个推荐模型；编辑已有服务商时新获取的模型不会自动勾选。各模型可单独设置上下文和思考等级，实际支持以 Pi 运行时回读为准。</p>
                 <div class="inline-form-row"><input type="text" id="prov-model-add-input" class="grok-input" placeholder="Model ID" aria-label="手动添加模型 ID / Add model ID" autocomplete="off" spellcheck="false"><button type="button" class="grok-btn grok-btn-subtle" id="btn-prov-add-model"><span data-icon="plus" data-icon-size="16"></span><span data-i18n="providerAddModel">添加</span></button></div>
               </div>
             </div>
-            <div class="provider-list-extras"><div class="model-catalog-toolbar"><span id="model-catalog-status" class="field-hint" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-model-catalog-refresh" data-i18n-pair>刷新公开模型资料 / Refresh model metadata</button></div><div id="cache-warming-settings"></div><div id="web-search-settings"></div></div>
+            <div class="provider-list-extras"><div class="model-catalog-toolbar"><span id="model-catalog-status" class="field-hint" role="status"></span><button type="button" class="grok-btn grok-btn-subtle" id="btn-model-catalog-refresh" data-i18n-pair>刷新公开模型资料 / Refresh model metadata</button></div><button type="button" id="provider-efficiency" class="text-btn" data-i18n-pair>缓存保活与用量 → / Cache warming and usage →</button><div id="web-search-settings"></div></div>
             <div class="settings-save-bar is-bottom provider-save-bar"><div class="settings-save-actions"><span class="settings-save-hint"><span class="when-clean" data-i18n-pair>保存后对后续任务生效 / Applies to later tasks once saved</span><span class="when-dirty" data-i18n-pair>有未保存的修改 / Unsaved changes</span></span><button type="button" class="grok-btn grok-btn-primary" id="btn-prov-save" data-i18n="save">保存</button></div><div id="prov-test-feedback" class="prov-feedback-box" role="status" aria-live="polite" style="display: none;"></div></div>
           </section>
 
@@ -357,6 +371,23 @@
                   <input type="text" id="cfg-model" class="grok-input" placeholder="手动模型 ID / Manual model ID" aria-label="手动模型 ID / Manual model ID" spellcheck="false" autocomplete="off">
                   <p class="model-context-tip" id="cfg-model-context-tip"></p>
                 </div>
+                <div class="role-context" id="role-context">
+                  <div class="setting-row">
+                    <div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" id="cfg-compact-tip"></p></div>
+                    <input type="checkbox" class="switch-input" id="cfg-auto-compact" aria-describedby="cfg-compact-tip" aria-controls="cfg-threshold-group" checked>
+                  </div>
+                  <div id="cfg-threshold-group">
+                    <div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">触发用量</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div>
+                    <input type="range" id="cfg-compact-threshold" min="50" max="90" step="1" value="75" aria-describedby="cfg-compact-estimate cfg-compact-tradeoff">
+                    <div class="compact-presets" role="group" aria-label="快速选择压缩时机 / Compaction presets">
+                      <button type="button" id="compact-early"><span data-i18n-pair>较早 / Early</span> 60%</button>
+                      <button type="button" id="compact-default"><span data-i18n-pair>默认 / Default</span> 75%</button>
+                      <button type="button" id="compact-late"><span data-i18n-pair>较晚 / Late</span> 90%</button>
+                    </div>
+                    <p id="cfg-compact-estimate" aria-live="polite"></p>
+                    <p class="field-hint" id="cfg-compact-tradeoff"></p>
+                  </div>
+                </div>
                 <h5 class="section-label" data-i18n-pair>分工与工具 / Delegation &amp; tools</h5>
                 <div class="grok-form-group">
                   <div class="field-label-row"><label for="cfg-dispatch-focus" data-i18n="cfgDispatchFocus">适合委派的任务（可选）</label><span class="field-hint" id="cfg-dispatch-bytes">0 / 480 B</span></div>
@@ -386,18 +417,26 @@
                         </button>
                       </div>
                   </div>
-                  <div class="setting-row">
-                    <div><label for="cfg-auto-compact" data-i18n="cfgAutoCompact">自动压缩上下文</label><p class="field-hint" data-i18n="cfgAutoCompactTip">接近上下文上限时，自动整理对话。</p></div>
-                    <input type="checkbox" class="switch-input" id="cfg-auto-compact" checked>
-                  </div>
-                  <div class="grok-form-group threshold-group" id="cfg-threshold-group">
-                    <div class="field-label-row"><label for="cfg-compact-threshold" data-i18n="cfgCompactThreshold">压缩触发阈值</label><output id="cfg-threshold-val" for="cfg-compact-threshold">75%</output></div>
-                    <input type="range" id="cfg-compact-threshold" min="50" max="90" step="5" value="75">
-                  </div>
                 </details>
               </div>
             </div>
             <div class="settings-save-bar is-bottom"><div class="settings-save-actions"><strong id="role-editing-label"></strong><span class="settings-save-hint"><span class="when-clean" data-i18n-pair>保存后对后续任务生效 / Applies to later tasks once saved</span><span class="when-dirty" data-i18n-pair>有未保存的修改 / Unsaved changes</span></span><button type="button" class="grok-btn grok-btn-primary" id="btn-save-bot-cfg" data-i18n="saveApply">保存角色</button></div><p id="bot-save-feedback" class="settings-feedback" role="status" aria-live="polite"></p></div>
+          </section>
+
+          <section class="settings-tab-pane" id="pane-efficiency" aria-labelledby="tab-btn-efficiency" style="display: none;">
+            <div class="settings-pane-heading efficiency-line"><h3 data-i18n-pair>效率与用量 / Efficiency &amp; usage</h3><button type="button" class="grok-btn grok-btn-subtle" id="usage-refresh" data-i18n-pair>刷新用量 / Refresh usage</button></div>
+            <div id="efficiency-usage" role="status"></div>
+            <div id="efficiency-slots" tabindex="-1"></div>
+            <div id="cache-warming-settings"></div>
+            <div id="efficiency-team">
+              <div class="efficiency-line"><strong data-i18n-pair>批量设置自动压缩 / Batch auto-compaction</strong><button id="team-reload" type="button" class="text-btn" data-i18n-pair>刷新成员 / Reload members</button></div>
+              <p class="field-hint" data-i18n-pair>应用于所选 Bot 的后续任务，所有项目共享。只调整压缩，关闭时保留原阈值。 / Applies to future tasks across projects for selected Bots. Only compaction changes. Off keeps each threshold.</p>
+              <div id="team-presets" class="choice-group" role="group" aria-label="压缩时机 / Compaction timing"></div>
+              <p id="team-timing" class="field-hint"></p>
+              <div id="team-targets"></div>
+              <div class="efficiency-line"><button type="button" class="text-btn" id="team-select"></button><button type="button" class="grok-btn grok-btn-primary" id="team-apply" disabled></button></div>
+              <p class="field-hint" id="team-feedback" role="status"></p>
+            </div>
           </section>
 
           <section class="settings-tab-pane" id="pane-image-generation" aria-labelledby="tab-btn-image-generation" style="display: none;">
@@ -505,6 +544,7 @@
               <div class="setting-row"><div><label for="appearance-code-size" data-i18n-pair>代码字号 / Code font size</label><p class="field-hint" id="appearance-code-size-hint" data-i18n-pair>独立调整代码块、文件编辑器、Diff 和工具输出。 / Independently adjust code blocks, the file editor, diffs and tool output.</p></div><div class="appearance-size-control"><input id="appearance-code-size" type="range" min="10" max="20" step="1" value="12" aria-describedby="appearance-code-size-hint"><output id="appearance-code-size-value" for="appearance-code-size">12 px</output></div></div>
             </div>
             <div class="appearance-group" id="quick-entry-settings" hidden></div>
+            <div class="appearance-group" id="tray-settings" hidden></div>
             <section class="appearance-preview" aria-labelledby="appearance-preview-title">
               <h4 id="appearance-preview-title" data-i18n-pair>实时预览 / Live preview</h4>
               <div class="appearance-preview-conversation"><div class="chat-user-message"><div class="chat-user-bubble" data-i18n-pair>一起，把想法变成现实。 / Let's turn ideas into reality.</div></div><article class="chat-card"><strong class="chat-author-name" data-i18n="roleLeader">协调员</strong><div class="chat-summary-content message-markdown"><p data-i18n-pair>清晰的文字，让每一次对话都更轻松。 / Clear typography makes every conversation easier to read.</p><pre class="message-code"><code>const greeting = "Hello, 世界";
@@ -512,6 +552,11 @@ console.log(greeting);</code></pre></div></article></div>
             </section>
             <div class="appearance-footer"><p class="field-hint" data-i18n-pair>立即生效，仅保存在当前设备；不改变窗口缩放。 / Applies immediately on this device only; window zoom is unchanged.</p><button type="button" class="grok-btn grok-btn-subtle" id="btn-appearance-reset" data-i18n-pair>恢复外观默认值 / Reset appearance</button></div>
             <p class="appearance-storage-warning" id="appearance-storage-warning" role="status" hidden data-i18n-pair>无法保存本机偏好，本次调整仅在当前页面有效。 / Local preferences could not be saved; changes apply to this page only.</p>
+          </section>
+
+          <section class="settings-tab-pane" id="pane-storage" aria-labelledby="tab-btn-storage" style="display: none;">
+            <div class="settings-pane-heading"><h3 data-i18n="settingsStorage">存储维护</h3><p data-i18n="storageDescription">查看本机数据库占用，裁剪不再需要的旧工具输出。</p></div>
+            <div id="storage-settings"></div>
           </section>
         </div>
       </div>
@@ -545,6 +590,8 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="command-jobs.js"></script>
   <script src="image-generation.js"></script>
   <script src="cache-warming.js"></script>
+  <script src="efficiency.js"></script>
+  <script src="storage.js"></script>
   <script src="web-search-settings.js"></script>
   <script src="skills.js"></script>
   <script src="provider-wizard.js"></script>
@@ -559,6 +606,7 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="project-rail.js"></script>
   <script src="sidebar-recent.js"></script>
   <script src="preview-kit.js"></script>
+  <script src="quota-reset.js"></script>
   <script src="activity.js"></script>
   <script src="browser.js"></script>
   <script src="vendor/marked.umd.js"></script>
@@ -632,6 +680,9 @@ console.log(greeting);</code></pre></div></article></div>
   <script src="download-status.js"></script>
   <script src="notification-sync.js"></script>
   <script src="notifications.js"></script>
+  <script src="message-selection.js"></script>
+  <script src="side-chat.js"></script>
+  <script src="tray-status.js"></script>
   <script src="polling.js"></script>
   <script src="app.js"></script>
 </body>

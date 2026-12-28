@@ -89,7 +89,7 @@ func TestCoordinatorMCPNewResumeCoexistsAndRebinds(t *testing.T) {
 		if !ok || json.Unmarshal(body, &req) != nil || mustJSON(want) != mustJSON(req.Servers) || strings.Contains(string(body), "BOTSTEAM_RUN_TOKEN") {
 			t.Fatalf("%s: %s", method, body)
 		}
-		var eager []string
+		eager := []string{headlessName}
 		if i == 1 {
 			eager = []string{sshServerName, sshmcp.CoordinatorServerName}
 		}

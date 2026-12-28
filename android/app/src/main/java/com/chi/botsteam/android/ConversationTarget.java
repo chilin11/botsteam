@@ -21,6 +21,15 @@ final class ConversationTarget {
 
     private ConversationTarget() {}
 
+    static boolean stillSelected(String anchor, String latest, boolean draft) {
+        return draft || anchor == null || latest.isEmpty() || anchor.equals(latest);
+    }
+
+    static String continuation(String original, String choice, boolean direct, String fork) {
+        if (direct || !fork.isEmpty() || choice == null || choice.isEmpty() || TEAM.equals(choice)) return original;
+        return choice;
+    }
+
     /** @return the Bot ID, {@link #TEAM}, or null when the conversation has no known root round. */
     static String latest(Iterable<Round> rounds, String conversation) {
         Round latest = null;

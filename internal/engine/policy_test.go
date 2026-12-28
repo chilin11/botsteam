@@ -125,6 +125,8 @@ func TestCoordinatorFixesConfirmedDefects(t *testing.T) {
 	for _, rule := range []string{
 		"is remaining work, not a question", "Ask first only for a material preference",
 		"redo a requested artifact (build, package, install) the fix makes stale",
+		"rejecting review task ID in the fix's dependency_task_ids", "original finding and required check in acceptance",
+		"Check every needs_reverify", "approval of unrelated work is not re-approval",
 		"the user asked for a report only",
 	} {
 		if !strings.Contains(leaderPolicy, rule) {
@@ -227,5 +229,16 @@ func TestExplorerPolicy(t *testing.T) {
 	}
 	if strings.Contains(basePolicy+leaderPolicy+knowledgePolicy, "repo_map") {
 		t.Fatal("deferred tool injected")
+	}
+}
+
+func TestPiWebVerificationPolicy(t *testing.T) {
+	for _, leader := range []bool{true, false} {
+		prompt := systemPrompt(&core.Employee{Name: "Bot", Role: "frontend"}, leader)
+		for _, rule := range []string{"current external facts", "competitor comparisons", "official docs", "web_search", "Browser for dynamic pages", "known source URLs", "raw HTTP debugging", "Playwright tests", "Never bypass a denial, CAPTCHA or rate limit", "could not verify and why"} {
+			if !strings.Contains(prompt, rule) {
+				t.Errorf("missing Pi verification rule %q", rule)
+			}
+		}
 	}
 }

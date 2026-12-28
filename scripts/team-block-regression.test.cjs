@@ -83,6 +83,15 @@ test('remote cleanup quarantine is unfinished (stoppable) but never shown as run
   assert.equal(rows[0].state, 'blocked'); assert.equal(rows[0].live, true); assert.match(rows[0].label, /cleanup unconfirmed/);
 });
 
+test('parallel labels count only open top-level calls; no private argument or unknown name enters the summary', () => {
+  const run={tools:new Map([['x','read'],['y','read_batch'],['x/1','write'],['z','code_query'],['w','grep']]),lastActivity:{tool:'read',args:{path:'PRIVATE'}}};
+  assert.equal(B.actionText(run,true),'Read ×2 · Search ×2');
+  run.tools.set('shell','bash');run.tools.set('custom','PRIVATE');
+  assert.equal(B.actionText(run,false),'命令 · 读取 ×2 +3');
+  assert.equal(B.rowContent({state:'running',label:'Working',count:1,task:{}},{run},true).text,'Command · Read ×2 +3');
+  run.phase='starting';assert.equal(B.actionText(run,true),'Starting');
+});
+
 test('running rows show the current action: category · short object, then thinking/writing', () => {
   const row = { state: 'running', label: 'Working', count: 1, task: {} };
   const run = (extra) => ({ tools: new Map(), ...extra });
@@ -185,6 +194,87 @@ test('separate batches keep a single visible stop per Bot and its whole-turn sco
   assert.equal(first._messages.get('one').stop.hidden,true);assert.equal(later._messages.get('two').stop.hidden,false);
   tasks[1].control={user_interrupted:true};block.update(later,{...input,english:false,plan:{tasks:[{key:'two',task_id:'two'}]}});
   assert.equal(later._messages.get('two').stop.textContent,'■ 停止中');assert.equal(later._messages.get('two').stop.disabled,true);
+});
+
+test('current work follows the live checklist, not tool payloads or an earlier answer, and counts direct waits only',()=>{
+  const runs={'c-fe':{tools:new Map([['tool','bash']]),lastActivity:{tool:'bash',args:{command:'PRIVATE'}}}};
+  const {block,calls}=ui({runs}),root=block.create(),tasks=[child('c-fe','fe',{status:'running'}),child('c-be','be',{status:'completed'}),child('c-rv','rv',{phase:'waiting_dependency',dependency_task_ids:['c-fe','c-fe','c-be']})];
+  const list=[{status:'completed',content:'old'},{status:'in_progress',content:'Wire keyboard navigation'},{status:'cancelled',content:'Cancelled item'},{status:'pending',content:'Check focus'},{status:'pending',content:'Check layout'}];
+  block.o.todos=id=>id==='c-fe'?list:undefined;
+  render(block,root,tasks);
+  const {remaining,links,attention}=root._refs,live=links.get('c-fe');
+  assert.equal(remaining.textContent,'2 open · 1 working');assert.equal(links.size,2);
+  assert.equal(live.what.textContent,'Wire keyboard navigation');assert.equal(live.next.textContent,'2 pending · Check focus');
+  assert.equal(live.impact.textContent,'1 waiting on this');assert.equal(links.get('c-rv').who.textContent,'Reviewer · Waiting for Frontend');
+  assert.doesNotMatch(attention.textContent,/PRIVATE|Cancelled item|old|Backend/);
+  live.listeners.click();assert.deepEqual(calls.locate,['c-fe']);assert.deepEqual(calls.stop,[]);
+  list[1].status='completed';list[3].status='in_progress';render(block,root,tasks);
+  assert.equal(links.get('c-fe'),live);assert.equal(live.what.textContent,'Check focus');assert.equal(live.next.textContent,'1 pending · Check layout');
+  tasks[0].phase='compacting';render(block,root,tasks);assert.equal(live.what.textContent,'Page');assert.equal(live.next.hidden,true);assert.equal(root._messages.get('c-fe').status.textContent,'Compacting context');
+  tasks[0].phase='waiting_approval';block.o.capability=()=> 'Write files';render(block,root,tasks);
+  assert.match(live.who.textContent,/Awaiting approval · Write files/);assert.equal(live.what.textContent,'Page');assert.equal(live.next.hidden,true);
+  tasks[0].status='completed';render(block,root,tasks);
+  assert.equal(links.has('c-fe'),false);assert.equal(remaining.textContent,'1 open · 0 working');
+  assert.doesNotMatch(attention.textContent,/Frontend|Check focus/);live.listeners.click();assert.deepEqual(calls.locate,['c-fe']);
+});
+
+test('large live batches prioritize requests and failures, keep open state and ignore unissued and replaced work',()=>{
+  const {block}=ui(),root=block.create();
+  const tasks=Array.from({length:8},(_,i)=>child('t'+i,'fe',{title:'Item '+i,status:'running'}));
+  tasks[0].status='failed';tasks[0].control={replacement_task_id:'t1'};tasks[6].status='failed';tasks[7].phase='waiting_input';
+  const config={plan:{tasks:tasks.map(t=>({key:t.id,task_id:t.id,title:t.title,assigned_employee_id:'fe'})).concat([{key:'idea',title:'Never dispatched'}])}};
+  render(block,root,tasks,config);const {attention,moreWork,links}=root._refs;
+  assert.equal(links.size,7);assert.equal(attention.children[0],links.get('t7'));assert.equal(attention.children[1],links.get('t6'));
+  assert.equal(attention.children.filter(b=>!b.hidden).length,4);assert.equal(moreWork.textContent,'Show 3 more');
+  moreWork.listeners.click();render(block,root,tasks,config);assert.ok(attention.children.every(b=>!b.hidden));assert.equal(moreWork.getAttribute('aria-expanded'),'true');
+  moreWork.listeners.click();for(const t of tasks.slice(1,6))t.phase='waiting_input';render(block,root,tasks,config);
+  assert.equal(attention.children.filter(b=>!b.hidden && b.dataset.phase==='waiting_input').length,6);assert.equal(links.get('t6').hidden,false);
+  for(const t of tasks)t.status='completed';render(block,root,tasks,config);assert.equal(moreWork.hidden,true);assert.equal(root._refs.remaining.hidden,true);assert.equal(attention.hidden,true);
+});
+
+test('an open question or approval on this Run takes precedence before the phase arrives and does not leak across Runs',()=>{
+  const {Messages}=load(),projection=new Messages(),{block,calls}=ui({projection}),root=block.create();
+  const member=child('c-fe','fe',{status:'running',run_id:'r'}),tasks=[member];
+  const emit=(id,type)=>projection.ingest({id,type,task_id:'c-fe',run_id:'r',payload:JSON.stringify({id:'p'}),created_at:'2026-01-01T00:00:01Z'});
+  const located=[];block.o.locateQuestion=id=>located.push(id);block.o.capability=()=> 'Write';
+  emit(1,'question_pending');render(block,root,tasks);const link=root._refs.links.get('c-fe');
+  assert.equal(link.dataset.phase,'waiting_input');assert.equal(root._structure.items.get('c-fe').button.dataset.state,'approval');
+  assert.equal(root._messages.get('c-fe').authorize.hidden,true);link.listeners.click();assert.deepEqual(located,['c-fe']);
+  emit(2,'question_answered');render(block,root,tasks);assert.equal(link.dataset.tone,'live');
+  emit(3,'permission_pending');render(block,root,tasks);assert.equal(link.dataset.phase,'waiting_approval');
+  member.run_id='r2';render(block,root,tasks);assert.equal(link.dataset.tone,'live');assert.equal(link.dataset.phase,'');assert.deepEqual(calls.stop,[]);
+});
+
+test('batch attention follows tasks, even with two concurrent tasks owned by the same Bot',()=>{
+  const {block,calls}=ui(),root=block.create(),questions=[],approvals=[];
+  block.o.locateQuestion=id=>questions.push(id);block.o.locateApproval=id=>approvals.push(id);
+  const tasks=[child('c-fe','fe',{status:'running'}),child('c-be','fe',{status:'running',phase:'waiting_input'}),child('c-rv','rv')];
+  const rows=render(block,root,tasks);assert.equal(rows.length,2);
+  assert.equal(root._refs.progress.textContent,'1 waiting for you');
+  const link=root._refs.attention.children[0];assert.match(link.textContent,/Frontend · Waiting for your choice/);
+  link.listeners.click();assert.deepEqual(questions,['c-be']);assert.deepEqual(approvals,[]);
+  tasks[1].phase='waiting_approval';render(block,root,tasks);
+  assert.equal(root._refs.attention.children[0],link);link.listeners.click();assert.deepEqual(approvals,['c-be']);
+  root._refs.links.get('c-rv').listeners.click();assert.deepEqual(calls.locate,['c-rv']);
+  tasks[1].status='completed';render(block,root,tasks);link.listeners.click();assert.deepEqual(approvals,['c-be']);
+  assert.equal(root._refs.progress.textContent,'1 / 3 done');
+  tasks[0].status='completed';tasks[2].status='completed';render(block,root,tasks);
+  assert.equal(root._refs.attention.hidden,true);assert.match(root._refs.label.textContent,/3 tasks · 2 members all done/);
+  assert.deepEqual([calls.cont,calls.retry,calls.stop],[[],[],[]]);
+});
+
+test('recovery opens settings only from validated failure metadata and never replays the task',()=>{
+  const runs={'c-fe':{failure:{source:'model',code:'authentication'}}},settings=[];
+  const {block,calls}=ui({runs}),root=block.create();block.o.openSettings=(...args)=>settings.push(args);
+  const task=child('c-fe','fe',{status:'failed',result_summary:'model_unavailable'});
+  render(block,root,[task]);const button=root._messages.get(task.id).settings;
+  assert.equal(button.hidden,false);button.listeners.click();
+  runs['c-fe'].failure={source:'process',code:'model_unavailable'};render(block,root,[task]);button.listeners.click();
+  for(const failure of [{code:'authentication',source:'invalid'},{source:'model',code:'rate_limit'},null]) {
+    runs['c-fe'].failure=failure;render(block,root,[task]);assert(button.hidden);button.listeners.click();
+  }
+  runs['c-fe'].startup='model:not_configured';render(block,root,[{...task,control:{replacement_task_id:'next'}}]);assert(button.hidden);
+  assert.deepEqual(settings,[['providers',''],['bots','fe']]);assert.deepEqual([calls.cont,calls.retry],[[],[]]);
 });
 
 test('failure decisions and approval context remain available without extra reply cards',()=>{
@@ -602,7 +692,8 @@ test('complex horizontal DAG skip edges use clear inner gaps or bottom bypass in
   }
 });
 
-test('pipeline nodes display real deduplicated step counts, live activity and todo progress in place',()=>{
+test('pipeline nodes display real deduplicated step counts, live activity and todo progress in place',t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-01-01T00:00:06Z')});
   const {Messages} = load(), projection = new Messages();
   const todos = { 'c-be': [{content:'Wire service',status:'completed'},{content:'Edit dx12fg.cpp',status:'in_progress'},{content:'Syntax check',status:'pending'}] };
   const {block} = ui({ projection, todos: id => todos[id] });
@@ -653,6 +744,10 @@ test('pipeline nodes display real deduplicated step counts, live activity and to
   assert.match(be.button.title, /已执行 3 步/);
   assert.equal(be.status.textContent, '执行中');
   assert.equal(be.stepsUnit.textContent, '步');
+  t.mock.timers.tick(15000);render(block,root,tasks,{english:false});
+  assert.equal(be.status.textContent,'命令 · 0:16');
+  assert.doesNotMatch(be.button.title,/go test|dx12fg/);
+  assert.equal(be.button.dataset.quiet,'false');
 
   // Once settled, total step count remains visible while status returns to Done / 已完成.
   emit(7, 'c-be', 'tool_execution_end', {toolCallId:'tc3', toolName:'bash'});

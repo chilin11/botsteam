@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -116,21 +117,64 @@ func (l *accountLease) verifyHome() error {
 	return nil
 }
 
+// detach runs only without live leases, after every Run's process group is
+// confirmed gone. What still holds the volume is a daemon that left its group
+// (such as `adb start-server`, whose log is in the Run's TMPDIR). It is not ours
+// to kill and may never exit, so a verified volume is finally ejected by force.
 func (l *accountLease) detach() error {
-	id, err := l.verify()
-	if err != nil || id != l.fsID {
+	if d, err := l.disk(); err != nil {
+		return err
+	} else if d == nil {
+		return l.confirmDetached() // already ejected
+	}
+	if err := l.eject(); err != nil {
+		time.Sleep(500 * time.Millisecond) // a short-lived reader may let go
+		if err = l.eject(); err != nil {
+			if err = l.eject("-force"); err != nil {
+				return err
+			}
+		}
+	}
+	return l.confirmDetached()
+}
+
+// unmountedDevice returns this vault's device if its volume was unmounted but
+// the image is still attached (an interrupted eject, or `umount`).
+func (l *accountLease) unmountedDevice() string {
+	d, err := l.disk()
+	if err != nil || d == nil || !d.Encrypted || d.PID <= 0 || l.attachmentPID != 0 && l.attachmentPID != d.PID || len(d.Entities) != 1 || d.Entities[0].Mount != "" || !strings.HasPrefix(d.Entities[0].Device, "/dev/disk") {
+		return ""
+	}
+	if fi, err := os.Lstat(l.image); err != nil || !os.SameFile(fi, l.imageID) {
+		return ""
+	}
+	return d.Entities[0].Device
+}
+
+func (l *accountLease) eject(flags ...string) error {
+	if device := l.unmountedDevice(); device != "" { // nothing mounted, so never forced
+		if _, err := runVaultTool(nil, hdiutil, "detach", device); err != nil {
+			return errors.New("could not detach account vault")
+		}
+		return nil
+	}
+	if id, err := l.verify(); err != nil || id != l.fsID {
 		return errors.New("refusing to detach an unverified account vault")
 	}
-	if _, err := runVaultTool(nil, hdiutil, "detach", l.mount); err != nil {
-		return errors.New("could not detach account vault; stop its processes before ejecting it")
+	if _, err := runVaultTool(nil, hdiutil, append([]string{"detach", l.mount}, flags...)...); err != nil {
+		return errors.New("could not detach account vault")
 	}
+	return nil
+}
+
+func (l *accountLease) confirmDetached() error {
 	d, err := l.disk()
 	if err != nil || d != nil {
 		return errors.New("could not confirm account vault detach")
 	}
 	var st unix.Statfs_t
 	if err := unix.Statfs(l.mount, &st); err == nil {
-		if unix.ByteSliceToString(st.Mntonname[:]) == l.mount || st.Fsid == id {
+		if unix.ByteSliceToString(st.Mntonname[:]) == l.mount || st.Fsid == l.fsID {
 			return errors.New("account vault mountpoint is still in use")
 		}
 	} else if !errors.Is(err, unix.ENOENT) {
@@ -260,16 +304,18 @@ func openVaultWithKey(dir string, key func(string, bool) ([]byte, error)) (home 
 	}
 	if d != nil {
 		// The directory lock excludes live leases. Never adopt a leftover mount:
-		// verify and normally eject it, then authenticate again for a fresh lease.
+		// verify and eject it, then authenticate again for a fresh lease.
 		old := *l
 		old.attachmentPID = d.PID
 		old.imageID, err = privateVaultPath(old.image, false)
 		if err != nil {
 			return "", nil, err
 		}
-		old.fsID, err = old.verify()
-		if err != nil {
-			return "", nil, err
+		if old.unmountedDevice() == "" {
+			old.fsID, err = old.verify()
+			if err != nil {
+				return "", nil, err
+			}
 		}
 		if err = old.detach(); err != nil {
 			return "", nil, err
@@ -345,15 +391,24 @@ func openVaultWithKey(dir string, key func(string, bool) ([]byte, error)) (home 
 		return "", nil, errors.Join(err, l.detach())
 	}
 	accountLeases.Store(l.home, l)
-	return l.home, sync.OnceValue(func() error {
+	var mu sync.Mutex
+	released := false
+	// A failed release keeps the directory lock and may be called again.
+	return l.home, func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if released {
+			return nil
+		}
 		accountLeases.CompareAndDelete(l.home, l)
-		defer lock.Close()
 		if err := l.detach(); err != nil {
 			return err
 		}
-		if err := os.Remove(l.mount); !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(l.mount); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		released = true
+		lock.Close()
 		return nil
-	}), nil
+	}, nil
 }

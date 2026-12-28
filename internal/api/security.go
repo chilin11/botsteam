@@ -166,7 +166,7 @@ func (s *Server) serveSecure(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		http.SetCookie(w, &http.Cookie{Name: "botsteam_session", Value: s.security.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
-		writeJSON(w, 200, map[string]string{"csrf": s.security.csrf})
+		s.writeSession(w, r, s.security.csrf, false)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {

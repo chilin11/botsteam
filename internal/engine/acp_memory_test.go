@@ -47,10 +47,10 @@ func TestACPMemorySearchPinsLikePi(t *testing.T) {
 	}
 	resumed := &piruntime.EffectiveSettings{SessionID: "s1", ACPResumed: true}
 	continued := sessionPlan{kind: sessionNewTurn, marker: sessionMarker{ACPSessionID: "s1"}}
-	if !acpContextContinued(parent, continued, resumed) {
+	if !acpContextContinued(continued, resumed) {
 		t.Fatal("matching native session not treated as continued")
 	}
-	if acpContextContinued(parent, continued, &piruntime.EffectiveSettings{SessionID: "s2", ACPResumed: true}) || acpContextContinued(parent, sessionPlan{kind: sessionFresh}, resumed) || acpContextContinued(parent, continued, &piruntime.EffectiveSettings{SessionID: "s1"}) {
+	if acpContextContinued(continued, &piruntime.EffectiveSettings{SessionID: "s2", ACPResumed: true}) || acpContextContinued(sessionPlan{kind: sessionFresh}, resumed) || acpContextContinued(continued, &piruntime.EffectiveSettings{SessionID: "s1"}) {
 		t.Fatal("new native context treated as continued")
 	}
 }

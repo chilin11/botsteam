@@ -115,24 +115,44 @@ func TestCommandReceiptsMatchOnlyLiveCallsAndKnownExitCodes(t *testing.T) {
 // the returned function closes the stream.
 func bridgeEvents(t *testing.T, m *Manager, proc *agentProc) (*bridge, func() map[string]map[string]any) {
 	t.Helper()
+	b, finish := bridgeToolStream(t, m, proc)
+	return b, func() map[string]map[string]any {
+		ends := map[string]map[string]any{}
+		for _, event := range finish() {
+			if event["type"] == "tool_execution_end" {
+				id := event["toolCallId"].(string)
+				if ends[id] != nil {
+					t.Errorf("duplicate end: %v", event)
+				}
+				ends[id] = event
+			}
+		}
+		return ends
+	}
+}
+
+func bridgeToolStream(t *testing.T, m *Manager, proc *agentProc) (*bridge, func() []map[string]any) {
+	t.Helper()
 	r, w := io.Pipe()
 	b := &bridge{m: m, proc: proc, sessionID: "live", outW: w, tools: map[string]*toolState{}, active: true}
-	out := make(chan map[string]map[string]any, 1)
+	out := make(chan []map[string]any, 1)
 	go func() {
-		ends := map[string]map[string]any{}
+		var events []map[string]any
 		scan := bufio.NewScanner(r)
 		for scan.Scan() {
 			var event map[string]any
-			if json.Unmarshal(scan.Bytes(), &event) == nil && event["type"] == "tool_execution_end" {
-				if ends[event["toolCallId"].(string)] != nil {
-					t.Errorf("duplicate end: %v", event)
-				}
-				ends[event["toolCallId"].(string)] = event
+			if err := json.Unmarshal(scan.Bytes(), &event); err != nil {
+				t.Error(err)
+			} else if event["type"] == "tool_execution_start" || event["type"] == "tool_execution_end" {
+				events = append(events, event)
 			}
 		}
-		out <- ends
+		if err := scan.Err(); err != nil {
+			t.Error(err)
+		}
+		out <- events
 	}()
-	return b, func() map[string]map[string]any { w.Close(); return <-out }
+	return b, func() []map[string]any { w.Close(); return <-out }
 }
 
 // ACP tool updates carry `content` as an array (message chunks as an object).

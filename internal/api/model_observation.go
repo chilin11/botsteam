@@ -25,6 +25,7 @@ type modelObservation struct {
 	ToolsSHA256          string                 `json:"tools_sha256"`
 	SystemBytes          *int64                 `json:"system_bytes"`
 	ToolsBytes           *int64                 `json:"tools_bytes"`
+	DeliverySavedBytes   *int64                 `json:"delivery_saved_bytes,omitempty"`
 	GapMS                *int64                 `json:"gap_ms"`
 	FirstStreamEventMS   *int64                 `json:"first_stream_event_ms,omitempty"`
 	ResponseDurationMS   *int64                 `json:"response_duration_ms,omitempty"`
@@ -63,6 +64,9 @@ func (o modelObservation) valid() bool {
 		!observationEnum(o.StopReason, "stop", "length", "toolUse", "error", "aborted", "unknown") ||
 		o.Settled != observationEnum(o.StopReason, "stop", "length", "toolUse") ||
 		o.Call == 1 && o.GapMS != nil {
+		return false
+	}
+	if n := o.DeliverySavedBytes; n != nil && (o.Call != 1 || *n <= 0 || *n > 32<<20 || o.Protocol == "unknown") {
 		return false
 	}
 	for _, pair := range []struct {
@@ -123,7 +127,7 @@ func (s *Server) serveModelObservation(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 	for name := range fields {
-		if !observationEnum(name, "call", "protocol", "system_sha256", "tools_sha256", "system_bytes", "tools_bytes", "gap_ms", "first_stream_event_ms", "response_duration_ms", "requested_cache_policy", "breakpoint_count", "cache_key_present", "tokens", "settled", "stop_reason") {
+		if !observationEnum(name, "call", "protocol", "system_sha256", "tools_sha256", "system_bytes", "tools_bytes", "delivery_saved_bytes", "gap_ms", "first_stream_event_ms", "response_duration_ms", "requested_cache_policy", "breakpoint_count", "cache_key_present", "tokens", "settled", "stop_reason") {
 			writeError(w, 400, "invalid bounded model observation")
 			return
 		}

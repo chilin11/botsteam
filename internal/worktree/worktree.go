@@ -288,35 +288,32 @@ func (m *Manager) Verify(ctx context.Context, projectID, repoRoot, scope string)
 }
 
 func (m *Manager) Remove(ctx context.Context, projectID, repoRoot, scope string) error {
-	repo, path, st, err := m.verified(ctx, projectID, repoRoot, scope)
+	info, err := m.Verify(ctx, projectID, repoRoot, scope)
 	if err != nil {
 		return err
 	}
+	repo, path := info.RepositoryRoot, info.CanonicalRoot
 	current, dir, err := checkout(ctx, path)
 	if err != nil {
 		return err
 	}
-	if current.Identity != st.Identity {
+	if current.Identity != info.WorktreeIdentity {
 		return ErrIdentity
 	}
 	if err = safeConfig(ctx, path, dir); err != nil {
 		return err
 	}
+	if err = removalSafety(ctx, path); err != nil {
+		return err
+	}
 	if err = clean(ctx, path, true); err != nil {
+		return err
+	}
+	if err = checkPaused(dir); err != nil {
 		return err
 	}
 	if _, err = runGit(ctx, repo, "worktree", "remove", path); err != nil {
 		return err
 	}
-	if _, err = os.Lstat(path); !os.IsNotExist(err) {
-		return ErrIdentity
-	}
-	head, _, err := registered(ctx, repo, path)
-	if err != nil {
-		return err
-	}
-	if head != "" {
-		return ErrIdentity
-	}
-	return nil
+	return m.ConfirmAbsent(ctx, projectID, repo, scope, info.RepositoryIdentity, path)
 }

@@ -77,15 +77,22 @@ if (process.versions.electron) {
     // Exercise the real footer markup, styles and composer with fixture state, not a live host.
     const js = code => win.webContents.executeJavaScript(code);
     win.webContents.session.webRequest.onBeforeRequest((req, done) => done({cancel:
-      !req.url.startsWith('file:') || (req.url.endsWith('.js') && !/\/(composer|remote|employee-targets|model-capabilities)\.js$/.test(req.url))}));
+      !req.url.startsWith('file:') || (req.url.endsWith('.js') && !/\/(composer|context|remote|employee-targets|settings)\.js$/.test(req.url))}));
     await win.loadFile(path.join(root, 'web/index.html'));
     await js(`document.documentElement.classList.remove('app-starting');
       window.fixtureProject={id:'remote',workspace:{kind:'ssh',canonical_root:'/srv/'+'long-name-'.repeat(14)}};
-      const emp={id:'bot',enabled:true,model_id:'Gemini',thinking_level:'high'};
+      const emp={id:'bot',enabled:true,provider_id:'local',model_id:'base',thinking_level:'high'};
+      const models=[{id:'base',contextWindow:128000},{id:'code-plus',contextWindow:200000,supportedThinkingLevels:['low','high']},{id:'text',reasoning:false}];
+      window.saves=[];window.modeWrites=[];
+      const permissions={mode:()=>'ask',loaded:true,applyMode:async mode=>{modeWrites.push(mode);return false;}};
       window.fixtureComposer=new BotsTeamComposer({project:()=>fixtureProject,projects:()=>[fixtureProject],
         view:()=>({type:'project'}),target:()=>emp.id,employee:()=>emp,employeeName:()=>emp.id,language:()=>'en',
-        providers:()=>[],model:()=>null,permissions:()=>({mode:()=>'ask',loaded:true})});
-      fixtureComposer.init();document.getElementById('main-context').hidden=false;`);
+        providers:()=>[{id:'local',models},{kind:'acp',id:'antigravity-acp',models:[{id:'acp-only'}]}],model:()=>models[0],permissions:()=>permissions,
+        conversationScoped:()=>true,saveModel:async(e,p,m,t)=>saves.push([e.id,p,m.id,t])});
+      fixtureComposer.init();window.contextVisits=[];
+      window.meter=new BotsTeamContext.Context({language:()=>innerWidth>600?'zh':'en',api:async()=>({ok:false}),openSettings:(...args)=>contextVisits.push(args),
+        state:()=>({enabled:true,scope:'fixture',employee:{...emp,auto_compact:true,compact_threshold:75},model:models[0],tasks:[{id:'task',assigned_employee_id:'bot',status:'completed'}]})});
+      meter.refresh();meter.ingest('task',{contextUsage:{tokens:87040,contextWindow:128000}});`);
     const assert = require('node:assert/strict');
     win.webContents.debugger.attach('1.3');
     const key=async (key,code)=>{for(const type of ['keyDown','keyUp']) await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code,text:type==='keyDown'&&key==='Enter'?'\r':''});};
@@ -99,15 +106,46 @@ if (process.versions.electron) {
           ssh:el('composer-workspace-label').textContent.startsWith('SSH · ') && el('btn-composer-workspace').title===fixtureProject.workspace.canonical_root,
           note:!!el('composer-note')}; })()`);
       assert.deepEqual(layout,{width,aligned:true,fits:true,ssh:true,note:false});
+      await js(`meter.refresh();document.getElementById('main-context-ring').focus()`);
+      await key('Enter',13);
+      assert.equal(await js('document.activeElement.id'),'btn-context-policy');
+      assert.ok(await js(`(()=>{const p=document.getElementById('main-context-popover'),b=p.getBoundingClientRect();return getComputedStyle(p).visibility==='visible'&&b.left>=0&&b.top>=0&&b.right<=innerWidth&&p.scrollWidth<=p.clientWidth+1&&document.getElementById('main-context-left').textContent==='41.0K'})()`));
+      await key('Escape',27);
+      assert.equal(await js('document.activeElement.id'),'main-context-ring');
+      await key('Enter',13);await key('Enter',13);
+      assert.deepEqual(await js('contextVisits.splice(0)'),[['bots','bot']]);
       for (const kind of ['workspace','permission']) {
         const trigger=`btn-composer-${kind}`;
         await js(`document.getElementById('${trigger}').focus()`);
         await key('Enter',13);
         const opened=await js(`(() => { const p=document.getElementById('composer-popover');return {hidden:p.hidden,top:p.getBoundingClientRect().top,focus:document.activeElement.id}; })()`);
         assert.ok(!opened.hidden && opened.top>=0, `${width}: ${kind}: ${JSON.stringify(opened)}`);
+        if(kind==='permission') {
+          assert.equal(await js(`document.activeElement.dataset.permissionMode`),'ask');
+          await key('ArrowDown',40);await js('fixtureComposer.refresh()');
+          assert.equal(await js(`document.activeElement.dataset.permissionMode`),'files');
+          assert.deepEqual(await js('modeWrites'),[]);
+        }
         await key('Escape',27);
         assert.ok(await js(`document.getElementById('composer-popover').hidden && document.activeElement.id==='${trigger}'`));
       }
+      await js(`saves.length=0;document.getElementById('btn-composer-model').click()`);
+      assert.equal(await js(`document.querySelectorAll('.composer-model-row').length`),3);
+      assert.ok(await js(`document.querySelectorAll('.composer-level-pick').length===2 && document.getElementById('composer-popover-body').scrollWidth<=document.getElementById('composer-popover-body').clientWidth+1`));
+      await js(`document.activeElement.value='plus local';document.activeElement.dispatchEvent(new Event('input'));document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));`);
+      assert.deepEqual(await js('saves'),[]);
+      await key('ArrowDown',40); assert.equal(await js('document.activeElement.dataset.modelId'),'code-plus');
+      await key('ArrowRight',39);assert.equal(await js('document.activeElement.className'),'composer-level-pick');
+      await key('Enter',13);assert.deepEqual(await js('saves'),[]);
+      await js(`document.querySelector('#composer-popover-body button:last-child').click()`);
+      assert.equal(await js(`document.querySelector('.composer-search').value`),'plus local');
+      await key('Enter',13);await key('ArrowDown',40);await key('Enter',13);
+      assert.deepEqual(await js('saves'),[['bot','local','code-plus','high']]);
+      assert.equal(await js(`document.activeElement.id`),'btn-composer-model');
+      await key('Enter',13);
+      await js(`document.activeElement.value='text';document.activeElement.dispatchEvent(new Event('input'));`);
+      await key('Enter',13);
+      assert.deepEqual(await js('saves.at(-1)'),['bot','local','text','off']);
     }
     assert.ok(await js(`fixtureProject={id:'bot'};fixtureComposer.refresh();document.getElementById('btn-composer-permission').hidden && document.getElementById('composer-workspace-label').textContent==='Add workspace'`));
     win.close(); app.quit();

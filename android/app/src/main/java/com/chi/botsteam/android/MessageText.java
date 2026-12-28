@@ -35,123 +35,132 @@ final class MessageText {
     private static final Pattern INLINE = Pattern.compile(
             "(`[^`\\n]+`)|(\\*\\*([^*\\n]+)\\*\\*)|(__([^_\\n]+)__)|(~~([^~\\n]+)~~)|(?<![\\w*])\\*([^*\\s][^*\\n]*?)\\*(?![\\w*])"
                     + "|\\[([^\\]\\n]+)]\\(([^\\s)]+)\\)|(https?://[^\\s<>()\\[\\]`]+[^\\s<>()\\[\\]`.,;:!?'\"])");
-    private static final Pattern LIST = Pattern.compile("^(\\s*)([-*+]|\\d{1,3}[.)])\\s+(.*)$");
-    private static final Pattern RULE = Pattern.compile("^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$");
-    private static final Pattern TABLE_SEPARATOR = Pattern.compile("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$");
     private MessageText() {}
 
-    static LinearLayout render(NativeUi ui, String source, float size, int color, Links links) {
-        LinearLayout out = ui.column(0);
-        String[] lines = source.replace("\r\n", "\n").split("\n", -1);
-        SpannableStringBuilder paragraph = new SpannableStringBuilder();
-        int i = 0;
-        while (i < lines.length) {
-            String line = lines[i];
-            String trimmed = line.trim();
-            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                flush(ui, out, paragraph, size, color, links);
-                String fence = trimmed.substring(0, 3), language = trimmed.substring(3).trim();
-                StringBuilder code = new StringBuilder(); i++;
-                while (i < lines.length && !lines[i].trim().startsWith(fence)) { if (code.length() > 0) code.append('\n'); code.append(lines[i]); i++; }
-                i++; // closing fence (or end of streamed text)
-                out.addView(code(ui, code.toString(), language), blockParams(ui));
-                continue;
+    /** The view of one block, with its layout parameters. */
+    static View view(NativeUi ui, MarkdownBlocks.Block block, boolean first, float size, int color, Links links) {
+        View view; LinearLayout.LayoutParams params = blockParams(ui); List<String> lines = block.lines;
+        switch (block.kind) {
+            case CODE: view = code(ui, codeText(block), language(block)); break;
+            case TABLE: {
+                List<String[]> rows = new ArrayList<>(); rows.add(cells(lines.get(0)));
+                for (String line : lines.subList(2, lines.size())) rows.add(cells(line));
+                view = table(ui, rows, size, color, links); break;
             }
-            if (trimmed.startsWith("|") && i + 1 < lines.length && TABLE_SEPARATOR.matcher(lines[i + 1]).matches()) {
-                flush(ui, out, paragraph, size, color, links);
-                List<String[]> rows = new ArrayList<>(); rows.add(cells(line)); i += 2;
-                while (i < lines.length && lines[i].trim().startsWith("|")) { rows.add(cells(lines[i])); i++; }
-                out.addView(table(ui, rows, size, color, links), blockParams(ui));
-                continue;
-            }
-            if (trimmed.isEmpty()) { flush(ui, out, paragraph, size, color, links); i++; continue; }
-            if (RULE.matcher(line).matches()) {
-                flush(ui, out, paragraph, size, color, links);
-                View rule = ui.rule(); LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, Math.max(1, ui.dp(1)));
-                params.setMargins(0, ui.dp(10), 0, ui.dp(10)); out.addView(rule, params); i++; continue;
-            }
-            int heading = 0;
-            while (heading < Math.min(6, line.length()) && line.charAt(heading) == '#') heading++;
-            if (heading > 0 && line.length() > heading && line.charAt(heading) == ' ') {
-                flush(ui, out, paragraph, size, color, links);
-                SpannableStringBuilder text = new SpannableStringBuilder(); inline(ui, text, line.substring(heading + 1).trim(), links);
+            case RULE:
+                view = ui.rule(); params = new LinearLayout.LayoutParams(-1, Math.max(1, ui.dp(1))); params.setMargins(0, ui.dp(10), 0, ui.dp(10)); break;
+            case HEADING: {
+                int level = MarkdownBlocks.heading(lines.get(0));
+                SpannableStringBuilder text = new SpannableStringBuilder(); inline(ui, text, lines.get(0).substring(level + 1).trim(), links);
                 span(text, new StyleSpan(Typeface.BOLD), 0, text.length());
-                span(text, new RelativeSizeSpan(heading == 1 ? 1.24f : heading == 2 ? 1.14f : heading == 3 ? 1.05f : 1f), 0, text.length());
-                TextView view = textView(ui, text, size, heading >= 5 ? ui.muted : color, links);
-                LinearLayout.LayoutParams params = blockParams(ui); params.topMargin = out.getChildCount() == 0 ? 0 : ui.dp(heading <= 2 ? 14 : 10);
-                out.addView(view, params); i++; continue;
+                span(text, new RelativeSizeSpan(level == 1 ? 1.24f : level == 2 ? 1.14f : level == 3 ? 1.05f : 1f), 0, text.length());
+                view = textView(ui, text, size, level >= 5 ? ui.muted : color, links);
+                params.topMargin = first ? 0 : ui.dp(level <= 2 ? 14 : 10); break;
             }
-            Matcher list = LIST.matcher(line);
-            if (list.matches()) {
-                if (paragraph.length() > 0 && !isListParagraph(paragraph)) flush(ui, out, paragraph, size, color, links);
-                int level = Math.min(4, list.group(1).replace("\t", "    ").length() / 2);
-                String marker = list.group(2), body = list.group(3);
-                String bullet = marker.matches("\\d.*") ? marker.replace(")", ".") : level % 2 == 0 ? "•" : "◦";
-                if (body.startsWith("[ ] ")) { bullet = "☐"; body = body.substring(4); }
-                else if (body.startsWith("[x] ") || body.startsWith("[X] ")) { bullet = "☑"; body = body.substring(4); }
-                if (paragraph.length() > 0) paragraph.append('\n');
-                int start = paragraph.length();
-                paragraph.append(bullet).append('\u2002');
-                inline(ui, paragraph, body, links);
-                int indent = ui.dp(6 + level * 16), hanging = ui.dp(6 + level * 16 + (bullet.length() > 1 ? 22 : 16));
-                span(paragraph, new LeadingMarginSpan.Standard(indent, hanging), start, paragraph.length());
-                span(paragraph, new ListMarker(), start, start + 1);
-                i++; continue;
-            }
-            if (trimmed.startsWith(">")) {
-                flush(ui, out, paragraph, size, color, links);
-                SpannableStringBuilder quote = new SpannableStringBuilder();
-                while (i < lines.length && lines[i].trim().startsWith(">")) {
-                    if (quote.length() > 0) quote.append('\n');
-                    String body = lines[i].trim().substring(1); inline(ui, quote, body.startsWith(" ") ? body.substring(1) : body, links); i++;
-                }
-                span(quote, android.os.Build.VERSION.SDK_INT >= 28 ? new QuoteSpan(ui.borderMedium, ui.dp(3), ui.dp(12)) : new QuoteSpan(ui.borderMedium), 0, quote.length());
-                out.addView(textView(ui, quote, size, ui.muted, links), blockParams(ui));
-                continue;
-            }
-            if (isListParagraph(paragraph)) flush(ui, out, paragraph, size, color, links);
-            if (paragraph.length() > 0) paragraph.append('\n');
-            inline(ui, paragraph, line, links);
-            i++;
+            case QUOTE: view = textView(ui, quote(ui, lines, links), size, ui.muted, links); break;
+            default: view = textView(ui, paragraph(ui, lines, links), size, color, links);
         }
-        flush(ui, out, paragraph, size, color, links);
-        return out;
+        view.setLayoutParams(params); return view;
     }
-
-    /** Marks list paragraphs so a following plain line starts a new block. */
-    private static final class ListMarker {}
-    private static boolean isListParagraph(SpannableStringBuilder text) { return text.length() > 0 && text.getSpans(0, text.length(), ListMarker.class).length > 0; }
+    /** Puts a grown block into the view it already has; false when that needs another view. */
+    static boolean refill(NativeUi ui, View view, MarkdownBlocks.Block before, MarkdownBlocks.Block block, Links links) {
+        if (before.kind != block.kind) return false;
+        switch (block.kind) {
+            case TEXT: fill((TextView) view, paragraph(ui, block.lines, links)); return true;
+            case QUOTE: fill((TextView) view, quote(ui, block.lines, links)); return true;
+            case CODE:
+                if (!language(before).equals(language(block))) return false;
+                ((TextView) view.getTag()).setText(codeText(block)); return true;
+            default: return false;
+        }
+    }
+    private static String language(MarkdownBlocks.Block block) { return block.lines.get(0).trim().substring(3).trim(); }
+    /** Without the fences; the closing one is missing while the block is still being written. */
+    static String codeText(MarkdownBlocks.Block block) {
+        List<String> lines = block.lines; int last = lines.size() - 1;
+        boolean closed = last > 0 && lines.get(last).trim().startsWith(MarkdownBlocks.fence(lines.get(0).trim()));
+        StringBuilder code = new StringBuilder();
+        for (int i = 1; i < (closed ? last : last + 1); i++) { if (i > 1) code.append('\n'); code.append(lines.get(i)); }
+        return code.toString();
+    }
+    private static SpannableStringBuilder quote(NativeUi ui, List<String> lines, Links links) {
+        SpannableStringBuilder quote = new SpannableStringBuilder();
+        for (String line : lines) {
+            if (quote.length() > 0) quote.append('\n');
+            String body = line.trim().substring(1); inline(ui, quote, body.startsWith(" ") ? body.substring(1) : body, links);
+        }
+        span(quote, android.os.Build.VERSION.SDK_INT >= 28 ? new QuoteSpan(ui.borderMedium, ui.dp(3), ui.dp(12)) : new QuoteSpan(ui.borderMedium), 0, quote.length());
+        return quote;
+    }
+    /** Plain lines or list items (a block never mixes them). */
+    private static SpannableStringBuilder paragraph(NativeUi ui, List<String> lines, Links links) {
+        SpannableStringBuilder paragraph = new SpannableStringBuilder();
+        for (String line : lines) {
+            if (paragraph.length() > 0) paragraph.append('\n');
+            Matcher list = MarkdownBlocks.LIST.matcher(line);
+            if (!list.matches()) { inline(ui, paragraph, line, links); continue; }
+            int level = Math.min(4, list.group(1).replace("\t", "    ").length() / 2);
+            String marker = list.group(2), body = list.group(3);
+            String bullet = marker.matches("\\d.*") ? marker.replace(")", ".") : level % 2 == 0 ? "•" : "◦";
+            if (body.startsWith("[ ] ")) { bullet = "☐"; body = body.substring(4); }
+            else if (body.startsWith("[x] ") || body.startsWith("[X] ")) { bullet = "☑"; body = body.substring(4); }
+            int start = paragraph.length();
+            paragraph.append(bullet).append('\u2002');
+            inline(ui, paragraph, body, links);
+            int indent = ui.dp(6 + level * 16), hanging = ui.dp(6 + level * 16 + (bullet.length() > 1 ? 22 : 16));
+            span(paragraph, new LeadingMarginSpan.Standard(indent, hanging), start, paragraph.length());
+        }
+        return paragraph;
+    }
 
     private static LinearLayout.LayoutParams blockParams(NativeUi ui) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = ui.dp(8); return params;
     }
-    private static void flush(NativeUi ui, LinearLayout out, SpannableStringBuilder text, float size, int color, Links links) {
-        if (text.length() == 0) return;
-        out.addView(textView(ui, new SpannableStringBuilder(text), size, color, links), blockParams(ui));
-        text.clear(); text.clearSpans();
-    }
     private static TextView textView(NativeUi ui, CharSequence text, float size, int color, Links links) {
-        TextView view = ui.text("", size, color); view.setText(text); view.setLineSpacing(0, size >= 15.5f ? 1.44f : 1.42f);
-        view.setTextIsSelectable(true);
-        if (text instanceof Spanned && ((Spanned) text).getSpans(0, text.length(), ClickableSpan.class).length > 0) view.setMovementMethod(LinkMovementMethod.getInstance());
-        view.setLinkTextColor(ui.accent);
+        TextView view = ui.text("", size, color); view.setLineSpacing(0, size >= 15.5f ? 1.44f : 1.42f);
+        view.setTextIsSelectable(true); view.setLinkTextColor(ui.accent); fill(view, text);
         return view;
+    }
+    private static void fill(TextView view, CharSequence text) {
+        view.setText(text);
+        if (text instanceof Spanned && ((Spanned) text).getSpans(0, text.length(), ClickableSpan.class).length > 0) view.setMovementMethod(LinkMovementMethod.getInstance());
     }
     private static View code(NativeUi ui, String code, String language) {
         LinearLayout card = ui.column(0); card.setBackground(ui.dark ? ui.outline(ui.surface, ui.borderSubtle, 12) : ui.shape(ui.cardSubtle, 12));
         LinearLayout head = ui.row(); head.setPadding(ui.dp(12), ui.dp(4), ui.dp(4), 0);
-        TextView label = ui.single(language, 11, ui.dim); head.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView copy = ui.single(ui.context.getString(R.string.copy_code), 12, ui.muted); copy.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(4));
+        boolean zh = ui.context.getResources().getBoolean(R.bool.ui_chinese);
+        TextView label = ui.single(language.isEmpty() ? (zh ? "代码" : "Code") : language, 12, ui.dim); label.setTypeface(NativeUi.medium());
+        head.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView copy = ui.single(ui.context.getString(R.string.copy_code), 12, ui.muted); copy.setPadding(ui.dp(9), 0, ui.dp(9), 0);
+        copy.setGravity(android.view.Gravity.CENTER); copy.setMinHeight(ui.dp(42)); ui.press(copy, 0, 14);
         copy.setContentDescription(ui.context.getString(R.string.copy_code));
+        TextView text = ui.mono(code, ui.reading.code(14), ui.ink); card.setTag(text);
+        Runnable reset = () -> copy.setText(R.string.copy_code);
         copy.setOnClickListener(view -> {
             android.content.ClipboardManager clipboard = (android.content.ClipboardManager) ui.context.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
             if (clipboard == null) return;
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("code", code));
-            copy.setText(R.string.copied); copy.postDelayed(() -> copy.setText(R.string.copy_code), 1500);
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("code", text.getText().toString()));
+            copy.removeCallbacks(reset); copy.setText(R.string.copied); copy.postDelayed(reset, 1500);
         });
-        head.addView(copy); card.addView(head);
-        HorizontalScrollView scroll = overflowHint(ui, new HorizontalScrollView(ui.context)); scroll.setFillViewport(true);
-        TextView text = ui.mono(code, ui.reading.code(14), ui.ink); text.setTextIsSelectable(true);
+        HorizontalScrollView scroll = overflowHint(ui, new HorizontalScrollView(ui.context) {
+            @Override protected void onMeasure(int width, int height) {
+                int limit = isSelected() ? MeasureSpec.getSize(width) : Integer.MAX_VALUE;
+                if (text.getMaxWidth() != limit) text.setMaxWidth(limit);
+                super.onMeasure(width, height);
+            }
+        });
+        scroll.setFillViewport(true);
+        TextView wrap = ui.single(zh ? "换行" : "Wrap", 12, ui.muted);
+        wrap.setGravity(android.view.Gravity.CENTER); wrap.setPadding(ui.dp(10), 0, ui.dp(10), 0); wrap.setMinHeight(ui.dp(42)); ui.press(wrap, 0, 14);
+        wrap.setOnClickListener(v -> {
+            boolean on = !wrap.isSelected(); NativeHaptics.tick(v); wrap.setSelected(on);
+            wrap.setText(on ? (zh ? "不换行" : "Unwrap") : (zh ? "换行" : "Wrap")); wrap.setTextColor(on ? ui.accent : ui.muted);
+            scroll.scrollTo(0, 0); scroll.setSelected(on); scroll.requestLayout();
+        });
+        head.addView(wrap); head.addView(copy); card.addView(head);
+        text.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
+        text.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        text.setTextIsSelectable(true);
         text.setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(12));
         scroll.addView(text); card.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         return card;

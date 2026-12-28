@@ -84,6 +84,10 @@ func TestForkProjectionOwnsAttachmentsAfterSourceDeletion(t *testing.T) {
 	if err != nil || len(branch.Attachments) != 1 || branch.Attachments[0].ID == original.ID {
 		t.Fatalf("unexpected attachment copy: %+v %v", branch, err)
 	}
+	mobile, err := s.ReadMobileSync(ctx, MobileScope{ProjectID: pid, Channel: core.ChannelProject, ConversationID: result.ConversationID}, MobileSyncOptions{})
+	if err != nil || len(mobile.Tasks) != 1 || mobile.Tasks[0].ID != id || len(mobile.Tasks[0].Attachments) != 1 || len(mobile.Events[id]) != 3 || len(mobile.Events[task.ID]) != 0 {
+		t.Fatalf("mobile fork scope: %+v %v", mobile, err)
+	}
 	root, err := s.attachmentRoot(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -84,4 +84,32 @@ final class ConnectionPolicy {
     static boolean retryable(Problem problem) {
         return problem != Problem.REJECTED && problem != Problem.CERTIFICATE;
     }
+
+    /** What to tell the user about a failed request of a signed-in phone (anything but 401, which signs out). */
+    static String message(Exception error, boolean mutation, boolean zh, boolean lan) {
+        String message; Problem problem = classify(error); int status = error instanceof ApiClient.Failure ? ((ApiClient.Failure) error).status : 0;
+        if (status == 403) message = zh ? "操作被拒绝，请检查电脑端的远程访问或权限。" : "Access denied. Check remote access and permissions on the computer.";
+        else if (status == 409) message = zh ? "电脑上的状态已变化，等界面同步后再试。" : "State changed on the computer. Wait for it to sync, then try again.";
+        else if (MobileSyncProtocol.fault(error) == MobileSyncProtocol.Fault.GONE) message = zh ? "这个会话已不在电脑上。" : "This chat no longer exists on the computer.";
+        else if (TaskPage.tooLarge(error)) message = zh ? "这段会话有一轮内容超过 8 MB，手机无法加载，重试也不会成功。请在电脑上查看。" : "One turn of this chat is over 8 MB, so the phone can't load it and retrying won't help. View it on the computer.";
+        else if (status > 0) message = (zh ? "服务器未接受请求" : "Server rejected the request") + " (HTTP " + status + ")";
+        else if (problem == Problem.REJECTED) message = zh ? "服务器返回了无法识别的响应，请稍后重试。" : "The server returned an unexpected response. Try again shortly.";
+        else if (problem == Problem.NETWORK) message = mutation ? zh ? "连接中断。" : "Connection interrupted." : zh ? "连接中断，恢复后会自动同步。" : "Connection interrupted; it syncs again once the network is back.";
+        else message = text(problem, zh, lan);
+        return !mutation ? message : message + (zh ? " 这次操作没有自动重发，恢复后请先确认结果再重试。" : " The action was not resent; once reconnected, check the result before retrying.");
+    }
+
+    /** One sentence per failure kind; never echoes server bodies. */
+    static String text(Problem problem, boolean zh, boolean lan) {
+        switch (problem) {
+            case CERTIFICATE: return zh ? "HTTPS 证书验证失败，请检查服务器证书。" : "HTTPS certificate verification failed.";
+            case NO_ADDRESS: return zh ? "找不到服务器地址（域名无法解析）。请检查网络或地址。" : "Server address not found (DNS). Check the network or the address.";
+            case UNREACHABLE: return lan ? zh ? "电脑没有响应：确认 BotsTeam 已打开、电脑未休眠，且手机与电脑在同一 Wi‑Fi。" : "The computer did not answer: make sure BotsTeam is open, the computer is awake and both are on the same Wi‑Fi."
+                    : zh ? "服务器没有响应：确认电脑上的 BotsTeam 与隧道 / 反向代理正在运行。" : "The server did not answer: make sure BotsTeam and its tunnel / reverse proxy are running.";
+            case TIMEOUT: return zh ? "连接超时：网络较慢，或电脑暂时没有响应。" : "Connection timed out: slow network, or the computer is not responding.";
+            case SERVER_DOWN: return zh ? "隧道已连通，但电脑上的 BotsTeam 没有响应。请确认电脑已开机、App 正在运行。" : "The tunnel answered, but BotsTeam on the computer did not. Make sure the computer is on and the App is running.";
+            case NETWORK: return zh ? "连接中断，请检查网络。" : "Connection interrupted. Check the network.";
+            default: return zh ? "连接被拒绝，请检查 Token 和远程访问开关。" : "Connection rejected. Check the Token and remote access switch.";
+        }
+    }
 }

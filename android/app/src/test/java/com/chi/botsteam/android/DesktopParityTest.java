@@ -117,12 +117,11 @@ public class DesktopParityTest {
         assertEquals("c++/x.h", MobileFeatures.localPath("c++/x.h", ""));
         assertEquals("out/a b.apk", MobileFeatures.localPath("file:///work/p/out/a%20b.apk", "/work/p"));
         assertEquals("out/app.apk", MobileFeatures.localPath("FILE://localhost/work/p/out/app.apk", "/work/p"));
-        assertEquals(java.util.Collections.singletonList("sango/out/hd.apk"), ReplyArtifacts.paths("新包：[hd.apk](file:///work/p/sango/out/hd.apk)", "/work/p"));
-        // A real Mac-project reply (root /Users/chi/Documents): bold label, size note and a CJK file name.
-        assertEquals(java.util.Arrays.asList("sango2-port/out/Sango2_arm64_HD.apk", "三国群英传2威力加强版V2.11.4.apk"), ReplyArtifacts.paths(
-                "- **唯一成品 APK**：[Sango2_arm64_HD.apk](file:///Users/chi/Documents/sango2-port/out/Sango2_arm64_HD.apk)（705 MiB）\n"
-                + "- **校验文件**：[Sango2_arm64_HD.apk.sha256](file:///Users/chi/Documents/sango2-port/out/Sango2_arm64_HD.apk.sha256)\n"
-                + "原始 [三国群英传2威力加强版V2.11.4.apk](file:///Users/chi/Documents/三国群英传2威力加强版V2.11.4.apk) 未动。", "/Users/chi/Documents"));
+        assertEquals(java.util.Collections.singletonList("demo/out/hd.apk"), ReplyArtifacts.paths("新包：[hd.apk](file:///work/p/demo/out/hd.apk)", "/work/p"));
+        assertEquals(java.util.Arrays.asList("demo-app/out/Demo_arm64_HD.apk", "示例应用 V2.11.4.apk"), ReplyArtifacts.paths(
+                "- **唯一成品 APK**：[Demo_arm64_HD.apk](file:///Users/fixture/Documents/demo-app/out/Demo_arm64_HD.apk)（705 MiB）\n"
+                + "- **校验文件**：[Demo_arm64_HD.apk.sha256](file:///Users/fixture/Documents/demo-app/out/Demo_arm64_HD.apk.sha256)\n"
+                + "原始 [示例应用 V2.11.4.apk](file:///Users/fixture/Documents/示例应用%20V2.11.4.apk) 未动。", "/Users/fixture/Documents"));
         for (String bad : new String[]{"/etc/passwd", "../x", "a/../../x", "mailto:a@b", "javascript:x", "C:\\x", "a?b", "", "file:///etc/passwd", "file://host/work/p/a.apk", "file:///work/pX/a.apk"})
             assertNull(bad, MobileFeatures.localPath(bad, "/work/p"));
         assertTrue(MobileFeatures.downloadableArtifact("dist/app-release.APK"));

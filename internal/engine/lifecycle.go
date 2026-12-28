@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -184,6 +185,7 @@ func (e *Engine) execute(j *job) (result error) {
 			clock.sample.Location = "ssh"
 		}
 		if err = e.checkAttemptRuntime(j.ctx, t, emp, remote); err != nil {
+			cause = store.PreRunRuntimeCheck
 			return err
 		}
 		if err = e.checkRemoteTaskTarget(j.ctx, t, p); err != nil {
@@ -272,8 +274,9 @@ func (e *Engine) execute(j *job) (result error) {
 				return err
 			}
 		}
-		attemptErr := e.attempt(j, t, p, emp, root, coldPi, clock)
-		if errors.Is(attemptErr, errYield) || attemptErr == errPiHistoryLost || errors.Is(attemptErr, errModelFallback) || errors.Is(attemptErr, errACPRotation) {
+		release = sync.OnceFunc(release)
+		attemptErr := e.attempt(j, t, p, emp, root, coldPi, clock, release)
+		if attemptErr == errLoopReset || errors.Is(attemptErr, errYield) || attemptErr == errPiHistoryLost || errors.Is(attemptErr, errModelFallback) || errors.Is(attemptErr, errACPRotation) {
 			e.performance.record(clock, attemptErr, j.ctx.Err() != nil)
 			clock = nil
 		}
@@ -288,6 +291,13 @@ func (e *Engine) execute(j *job) (result error) {
 			return attemptErr
 		}
 		release() // process close and event drain have completed before root/slot release
+		if attemptErr == errLoopReset {
+			if err = e.waitLoopReset(j); err != nil {
+				return err
+			}
+			clock = newAttemptClock(j, true)
+			continue
+		}
 		if coldPi || errors.Is(attemptErr, errModelFallback) || errors.Is(attemptErr, errACPRotation) {
 			clock = newAttemptClock(j, true)
 			continue // the same task, once, on this same Bot's fallback model

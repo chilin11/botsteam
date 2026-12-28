@@ -22,6 +22,18 @@ test('reviewer waits only for unfinished upstream members and names them', () =>
   assert.equal(model.nodes.get('page').state, 'running'); assert.equal(model.settled, 1);
 });
 
+test('persisted dependencies across batches use same-turn sources only and never replace explicit queue phases',()=>{
+  const task={id:'review',parent_id:'root',project_id:'p',conversation_id:'chat',status:'pending',phase:'waiting_dependency',dependency_task_ids:['old','old','other','outside','unknown','review']};
+  const prior={...task,id:'old',assigned_employee_id:'backend',status:'running',phase:''};
+  const byID=new Map([task,prior,{...prior,id:'other',conversation_id:'elsewhere',assigned_employee_id:'PRIVATE'},{...prior,id:'outside',parent_id:'other-root',assigned_employee_id:'FOREIGN'}].map(t=>[t.id,t]));
+  const state=()=>P.nodeState({task_id:'review'},task,{tasks:[]},byID,id=>names[id]||id,true);
+  assert.equal(state().label,'Waiting for Backend');assert.deepEqual(Array.from(state().waitingOn),['old']);
+  task.phase='run_slot_queue';assert.equal(state().label,'Queued · waiting for a run slot');assert.equal(state().waitingOn,undefined);
+  task.phase='waiting_dependency';prior.status='completed';assert.equal(state().label,'Waiting for dependencies');
+  task.phase='waiting_children';task.status='running';assert.equal(state().label,'Waiting for child tasks');
+  task.phase='dispatch_paused';assert.equal(state().label,'Dispatch paused');
+});
+
 test('review verdict, idle skip and upstream failure come from persisted results', () => {
   const done = [{ id: 't-api', status: 'completed' }, { id: 't-page', status: 'completed' }];
   assert.equal(run([...done, { id: 't-review', status: 'completed', result_summary: 'CHANGES_REQUESTED\nweb/a.js:3 bug' }]).nodes.get('review_gate').state, 'changes');
@@ -30,6 +42,14 @@ test('review verdict, idle skip and upstream failure come from persisted results
   assert.equal(run([{ id: 't-api', status: 'pending', phase: 'workspace_queue' }]).nodes.get('api').label, 'Queued · workspace busy');
   assert.equal(run([{ id: 't-api', status: 'pending', phase: 'run_slot_queue' }]).nodes.get('api').label, 'Queued · waiting for a run slot');
   assert.equal(run([{ id: 't-api', status: 'running', phase: 'waiting_approval' }], false).nodes.get('api').label, '等待你的授权');
+});
+
+test('a verdict must occupy the first line, not be a word in commentary', () => {
+  const state = result_summary => run([{id:'t-review', status:'completed', result_summary}]).nodes.get('review_gate').state;
+  for (const text of ['NOT APPROVED', 'Cannot APPROVE', 'DISAPPROVE', 'No CHANGES_REQUESTED', 'APPROVE / CHANGES_REQUESTED', 'Notes\nAPPROVE']) assert.equal(state(text), 'done', text);
+  assert.equal(state('**APPROVE**\r\nVerified'), 'approved');
+  assert.equal(state('changes_requested\nFix'), 'changes');
+  assert.equal(run([{id:'t-api',status:'running',phase:'waiting_question'}]).nodes.get('api').state, 'approval');
 });
 
 test('malformed cyclic plans render without looping', () => {

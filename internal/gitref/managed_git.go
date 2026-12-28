@@ -20,6 +20,10 @@ func ManagedGit(ctx context.Context, root string, stdin io.Reader, limit int64, 
 // A private index isolates candidate construction. A frozen timestamp makes
 // the exact commit reproducible during the second confirmation pass.
 func ManagedPlumbing(ctx context.Context, root string, stdin io.Reader, limit int64, index string, stamp int64, args ...string) ([]byte, error) {
+	return managedPlumbing(ctx, root, stdin, limit, index, stamp, "", args...)
+}
+
+func managedPlumbing(ctx context.Context, root string, stdin io.Reader, limit int64, index string, stamp int64, objects string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -30,6 +34,9 @@ func ManagedPlumbing(ctx context.Context, root string, stdin io.Reader, limit in
 	cmd.Dir = root
 	cmd.Stdin = stdin
 	cmd.Env = HostGitEnvironment([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C"})
+	if objects != "" {
+		cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objects, "GIT_ALLOW_PROTOCOL=")
+	}
 	if index != "" {
 		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
 	}

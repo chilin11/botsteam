@@ -16,6 +16,10 @@ func (s *Server) publishNativeTracked(dir, tmp, name string, mode os.FileMode, b
 	return false, false, nil
 }
 
+func (s *Server) publishNativeDeleteTracked(dir, name string, mode os.FileMode, before string, vault *os.File, object string) (bool, bool, error) {
+	return false, false, nil
+}
+
 func openRecoveryVault(dir string) (*os.File, error)    { return nil, os.ErrPermission }
 func sameRestoreVolume(vault *os.File, dir string) bool { return false }
 

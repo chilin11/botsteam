@@ -28,7 +28,7 @@ func (s *Server) prepareACPHostShell(ctx context.Context, task *core.Task, proje
 	if err != nil || !info.IsDir() {
 		return "", nil, nil
 	}
-	run := permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: emp.ToolCapabilities, AutoApprove: false}
+	run := permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ToolCapabilities: emp.ToolCapabilities, AutoApprove: s.engine.AutoApproveTask(ctx, task)}
 	token, unregister := broker.Register(ctx, run)
 	shell := hostShell{broker: broker, token: token, root: info, active: s.engine.ACPRunActive}
 	socket, closeHost, err := sshmcp.HostShellHost(ctx, shell.call)
@@ -50,7 +50,7 @@ var errHostShellDir = errors.New("HostShell cwd must be an existing, unprotected
 
 func (h hostShell) resolve(cwd string) (permissions.Run, string, os.FileInfo, error) {
 	run, err := h.broker.Lookup(h.token)
-	if err != nil || run.AutoApprove || !run.AllowsTool("bash") || !h.active(run.TaskID, run.RunID) {
+	if err != nil || !run.AllowsTool("bash") || !h.active(run.TaskID, run.RunID) {
 		return run, "", nil, errors.New("HostShell disabled or Run no longer active; do not retry")
 	}
 	root, err := os.Stat(run.Root)
@@ -91,7 +91,7 @@ func (h hostShell) call(ctx context.Context, in sshmcp.HostShellInput) (sshmcp.H
 	}) >= 0 {
 		return result, errors.New("HostShell requires a fully displayable command and directory; omit secrets")
 	}
-	if err = h.broker.AskOnce(ctx, run, core.NewID("host_shell"), "shell", in.Command, reason); err != nil {
+	if err = h.broker.Ask(ctx, run, "shell", in.Command, reason); err != nil {
 		return result, err
 	}
 	_, now, current, err := h.resolve(in.CWD)

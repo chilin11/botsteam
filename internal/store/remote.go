@@ -73,6 +73,7 @@ func (s *Store) migrateRemote() error {
 CREATE TABLE IF NOT EXISTS ssh_profiles(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, config_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_workspaces(task_id TEXT PRIMARY KEY REFERENCES tasks(id), workspace_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS remote_executions(run_id TEXT PRIMARY KEY REFERENCES runs(id), task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL REFERENCES projects(id), authority_id TEXT NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL, workspace_json TEXT NOT NULL, receipt_json TEXT NOT NULL DEFAULT '', updated_at DATETIME NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_remote_unknown_task ON remote_executions(task_id) WHERE state='unknown';
 CREATE INDEX IF NOT EXISTS ix_remote_execution_authority ON remote_executions(authority_id,state);`)
 	if err != nil {
 		return err

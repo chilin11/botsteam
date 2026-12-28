@@ -220,7 +220,8 @@
     }
     renderJob(node, job) {
       const running = !!job.current_task_id, waiting = running && attention.has(job.conversation_id);
-      const status = waiting ? this.text("等待你处理", "Needs your input") : job.status === "active" ? running ? this.text("正在执行", "Running") : this.text("等待", "Waiting") : job.status === "completed" && ended(job) ? this.text("已到结束时间", "End time reached") : ({paused:this.text("暂停", "Paused"), completed:this.text("完成", "Completed"), exhausted:this.text("次数已用完", "Runs exhausted")}[job.status] || job.status);
+      const quota = window.BotsTeamQuotaReset?.plan(job.last_error), resetting = quota && job.status === "active" && !running;
+      const status = waiting ? this.text("等待你处理", "Needs your input") : job.status === "active" ? running ? this.text("正在执行", "Running") : resetting ? this.text("等待额度重置", "Waiting for quota reset") : this.text("等待", "Waiting") : job.status === "completed" && ended(job) ? this.text("已到结束时间", "End time reached") : ({paused:this.text("暂停", "Paused"), completed:this.text("完成", "Completed"), exhausted:this.text("次数已用完", "Runs exhausted")}[job.status] || job.status);
       const head = el("div", "loop-job-head"), badge = el("span", "loop-job-status", status); badge.dataset.status = waiting ? "attention" : job.status;
       head.append(el("h3", "", job.title || job.goal), badge);
       const info = el("dl", "loop-job-info");
@@ -250,7 +251,8 @@
       if (job.status === "active") button("stop", this.text("停止", "Stop"), () => this.control(job.id, false), this.busy || !this.fresh).title = this.text("先暂停未来运行，再停止当前整个会话", "Pause future runs, then stop the entire current conversation");
       if (job.status === "paused") button("resume", this.text("恢复", "Resume"), () => this.control(job.id, true), this.busy || !this.fresh || !resumable(job) || !this.targetReady(job)).title = !this.targetReady(job) ? this.text("请先在设置中启用计划成员", "Enable the plan's members in Settings first") : running ? this.text("等待当前会话停止后才能恢复", "Wait for the current conversation to stop") : job.mode === "interval" ? this.text("恢复后再等待一个间隔，不立即运行", "Wait one full interval after resuming; no immediate run") : this.text("继续剩余次数", "Continue remaining runs");
       node.replaceChildren(head, info);
-      if (job.last_error) node.appendChild(el("p", "loop-job-error", pauseReason(job.last_error, this.o.language() === "en")));
+      if (resetting) node.appendChild(el("p", "field-hint", window.BotsTeamQuotaReset.label(quota, this.o.language() === "en")));
+      else if (job.last_error && !(quota && running)) node.appendChild(el("p", "loop-job-error", pauseReason(job.last_error, this.o.language() === "en")));
       if (waiting) node.appendChild(el("p", "field-hint", this.text("本次执行正在等待你回答提问或授权；打开专属会话处理，计划不会自动代答。", "This run is waiting for your answer or approval. Open its conversation to respond; nothing is answered for you.")));
       if (job.status === "paused" && running) node.appendChild(el("p", "field-hint", this.text("未来运行已暂停，当前会话正在停止。", "Future runs paused; the current conversation is stopping.")));
       node.append(detail, actions);

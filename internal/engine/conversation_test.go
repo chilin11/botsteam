@@ -48,6 +48,44 @@ func TestRecapCarriesOnlyThisConversationWithinBudget(t *testing.T) {
 	}
 }
 
+func TestRecapSeparatesExecutionErrorsFromDeliveries(t *testing.T) {
+	e, s, _, _ := planFixture(t)
+	ctx := t.Context()
+	conv, err := s.CreateConversation(ctx, "proj_botsteam", "recovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeTask := func(id string) *core.Task {
+		t.Helper()
+		task := &core.Task{ID: id, ProjectID: conv.ProjectID, ConversationID: conv.ID, Mode: core.ModeDirect, AssignedEmployeeID: "bot_frontend", Title: id}
+		if err := s.CreateTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	failed := makeTask("original-goal")
+	const diagnostic = "Execution failed: provider quota"
+	if err := s.FinalizeTask(ctx, failed.ID, "", core.TaskFailed, core.RunFailed, diagnostic, "quota", nil); err != nil {
+		t.Fatal(err)
+	}
+	partial := makeTask("partial")
+	if err := s.FinalizeTaskWithReply(ctx, partial.ID, "", core.TaskFailed, core.RunSettled, "missing check", "", nil, "saved reply"); err != nil {
+		t.Fatal(err)
+	}
+	next := makeTask("continue")
+	brief, err := e.conversationRecap(ctx, next, "")
+	if err != nil || len(brief) != 2 || brief[0].Outcome != "" || brief[0].Status != core.TaskFailed || brief[1].Outcome != "missing check" {
+		t.Fatal(brief, err)
+	}
+	portable, err := e.acpChatRecap(ctx, next)
+	if err != nil || strings.Contains(portable, "quota") || !strings.Contains(portable, `"request":"original-goal"`) || !strings.Contains(portable, `"final_reply":"saved reply"`) {
+		t.Fatal(portable, err)
+	}
+	if original, err := s.GetTask(ctx, failed.ID); err != nil || original.ResultSummary != diagnostic {
+		t.Fatal("execution record changed", err)
+	}
+}
+
 func TestStopConversationLeavesOtherConversationsRunning(t *testing.T) {
 	e, s, _, _ := planFixture(t)
 	ctx := context.Background()

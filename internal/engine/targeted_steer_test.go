@@ -50,6 +50,36 @@ func TestTargetedSteerOnlyOneMemberAndCoordinator(t *testing.T) {
 	if m, err := s.ClaimSteer(ctx, "other", "run_other"); err != nil || m != nil {
 		t.Fatal("broadcast", m, err)
 	}
+	if err := e.observeSteerText("selected", req.TargetRunID, liveSteerWire(m)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"selected", "other"} {
+		task, err := s.GetTask(ctx, id)
+		if err != nil || task == nil {
+			t.Fatal(err)
+		}
+		a := attemptRun{e: e, t: task, j: &job{ctx: ctx, fallback: &modelFallback{FromProvider: core.ACPProviderID, ToProvider: "pi"}}, effective: &piruntime.EffectiveSettings{}, plan: sessionPlan{kind: sessionFresh}}
+		a.prompt.full = "assigned work"
+		a.briefEnd = len(a.prompt.full)
+		if err := a.restoreSwitchedInputs(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(a.prompt.full, req.Message) != (id == "selected") || strings.Contains(a.prompt.full, m.ID) || strings.Contains(a.prompt.full, steerBatchMarker) {
+			t.Fatal("recovery crossed member boundaries or replayed receipt", id, a.prompt.full)
+		}
+	}
+	for _, previous := range []string{"original", "", "other-session"} {
+		plan := sessionPlan{kind: sessionNewTurn, marker: sessionMarker{TaskID: "selected", ACPSessionID: previous}}
+		a := attemptRun{e: e, t: &core.Task{ID: "selected", ParentID: parent.ID}, j: &job{ctx: ctx, acpRotation: &acpRotation{}}, nativeACP: true, effective: &piruntime.EffectiveSettings{SessionID: "original", ACPResumed: true}, plan: plan}
+		a.prompt.full = "assigned work"
+		a.briefEnd = len(a.prompt.full)
+		if err := a.restoreSwitchedInputs(); err != nil || strings.Contains(a.prompt.full, req.Message) != (previous != "original") {
+			t.Errorf("wrong targeted recovery for previous native session %q: %v", previous, err)
+		}
+	}
+	if saved, err := s.GetSteer(ctx, m.ID); err != nil || saved.Status != "delivered" || saved.RunID != req.TargetRunID {
+		t.Fatal("recovery changed original delivery", saved, err)
+	}
 	copy, err := s.ClaimSteer(ctx, parent.ID, "resume")
 	if err != nil || copy == nil || !strings.Contains(copy.Message, "selected") || !strings.Contains(copy.Message, req.Message) {
 		t.Fatal(copy, err)

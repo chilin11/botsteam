@@ -3,6 +3,9 @@
 // grants a request, and an unconfirmed decision is read again, never resent.
 (function () {
   "use strict";
+  // Pause before a single key counts again: a second quick press never decides an unread card.
+  const KEY_PAUSE_MS = 600;
+  const modalOpen = () => !!document.querySelector?.("dialog[open], .grok-modal-overlay.active");
   class Approvals {
     // options: api(url, init), language(), translate(key), project(), tasks(), task(id), inView(task),
     // employees(), employeeName(employee), rail(), questionInbox(), questionDialog(),
@@ -12,6 +15,11 @@
       this.cards = new Map(); this.resolving = new Set(); this.snapshot = []; this.sequence = 0; this.ticker = null;
       this.capabilities = new Map(); // task_id -> label of its pending permission, shown in that member's team-block row
       this.clock = window.BotsTeamPrompts ? new window.BotsTeamPrompts.ClockSkew() : null;
+      this.heldKey = ""; this.pausedAt = -Infinity;
+      // Release tracking only; decisions listen on the cards. macOS drops the keyup of a key
+      // released while ⌘ is down, and a blurred window gets none, so both count as released.
+      document.addEventListener?.("keyup", event => { if (event.key === "Meta" || (event.code || event.key) === this.heldKey) this.heldKey = ""; }, true);
+      window.addEventListener?.("blur", () => { this.heldKey = ""; });
     }
 
     // Project switch: forget the old project's requests and drop any read still in flight.
@@ -47,6 +55,48 @@
       banner.classList.toggle("is-elsewhere-only",!this.cards.size&&others.count>0);
     }
 
+    inScope(req) { return req.project_id===this.o.project()?.id&&this.o.tasks().some(task=>task.id===req.task_id&&this.o.inView(task)); }
+    focused(ref) { return !!ref&&ref.card.contains(document.activeElement); }
+    // Nobody took the focus a removed card left behind.
+    unclaimed() { const active=document.activeElement;return !modalOpen()&&(!active||active===document.body); }
+
+    // Y / N press the card's own enabled button, so every lock, the expiry check and the single
+    // write path still decide. Only the card holding the focus listens; there is no page-level key.
+    key(event, ref) {
+      const action=window.BotsTeamPrompts.approvalKey(event);if(!action)return;
+      if(this.cards.get(ref.request.id)!==ref||!this.inScope(ref.request)||!this.focused(ref)||modalOpen()||document.visibilityState==="hidden"||document.hasFocus?.()===false)return;
+      event.preventDefault();event.stopPropagation(); // Esc must not also close a drawer
+      if(action==="leave"){this.focusComposer();return;}
+      const button=ref.buttons[ref.choices.indexOf(action==="allow")],now=Date.now(),since=now-this.pausedAt,wait=!!this.heldKey||(since>=0&&since<KEY_PAUSE_MS);
+      this.heldKey=event.code||event.key;
+      // Presses on a locked button restart the pause, so mashing never decides at the moment it unlocks.
+      if(!button||button.disabled){this.pausedAt=now;return;}
+      if(wait)return;
+      this.pausedAt=now;button.click();
+    }
+    focusComposer() {
+      const input=document.getElementById("chat-input-text");input?.focus({preventScroll:true});
+      if(document.activeElement!==input)document.getElementById("chat-timeline")?.focus({preventScroll:true});
+    }
+    // The card that held the focus is gone: back to the composer, unless that would pop up a touch keyboard.
+    returnFocus() { if(this.unclaimed()&&!window.matchMedia?.("(hover: none)").matches)this.focusComposer(); }
+    // A decision made on a focused card continues on the next undecided one, after a fresh key press.
+    advance(ids) {
+      const next=ids.map(id=>this.cards.get(id)).find(ref=>ref&&!this.resolving.has(ref.request.id)&&!ref.uncertain);
+      if(!next){this.returnFocus();return;}
+      if(!this.unclaimed())return;
+      this.pausedAt=Date.now();next.card.scrollIntoView?.({block:"nearest"});next.card.focus({preventScroll:true});
+    }
+
+    // Title row: how to reach a card from the keyboard (hidden on touch, and while a card has the focus).
+    renderHint(banner, english) {
+      const row=banner.querySelector(".approval-title-box");if(!row)return;
+      let hint=row.querySelector(".approval-locate-hint");
+      if(!hint){hint=document.createElement("span");hint.className="approval-locate-hint";row.appendChild(hint);}
+      const keys=(window.BotsTeamLocalize?.shortcut||(text=>text))("⌘⇧K"),label=`${keys.startsWith("⌘")?keys:keys.replace("⇧","Shift+")} ${english?"to locate":"定位"}`;
+      if(hint.textContent!==label)hint.textContent=label;
+    }
+
     // Countdown from the server's expires_at. At zero only the allow buttons lock and the
     // list is read again; the server alone expires a request (never approved or faked here).
     tick() {
@@ -54,6 +104,8 @@
       if(!this.cards.size||!P){if(this.ticker){clearInterval(this.ticker);this.ticker=null;}return;}
       for(const [id,ref]of this.cards){
         const {expired}=P.paintCountdown(ref,ref.request,{offset:this.clock?.offset()||0,english}),busy=this.resolving.has(id)||!!ref.uncertain;
+        // Disabling a focused button would drop the focus; its card keeps it.
+        if(ref.choices.some((choice,index)=>ref.buttons[index]===document.activeElement&&(busy||(choice!==false&&expired))))ref.card.focus({preventScroll:true});
         ref.choices.forEach((choice,index)=>{ref.buttons[index].disabled=busy||(choice!==false&&expired);});
         ref.card.setAttribute("aria-busy",String(this.resolving.has(id)));
         if(expired&&!ref.expiryChecked){ref.expiryChecked=true;refresh=true;}
@@ -74,13 +126,14 @@
       this.snapshot = Array.isArray(reqs) ? reqs : [];
       this.o.questionInbox()?.render();
       const banner=document.getElementById("approval-banner"),inbox=document.getElementById("approval-inbox"),hadCards=this.cards.size>0,english=this.o.language()==="en";
-      const pending=this.snapshot.filter(req=>req.status==="pending" && req.project_id===this.o.project()?.id && this.o.tasks().some(task=>task.id===req.task_id && this.o.inView(task))),keep=new Set(pending.map(req=>req.id));
-      for(const [id,ref]of this.cards)if(!keep.has(id)){clearTimeout(ref.locateTimer);ref.card.remove();this.cards.delete(id);}
+      const pending=this.snapshot.filter(req=>req.status==="pending" && this.inScope(req)),keep=new Set(pending.map(req=>req.id));let stranded=false;
+      for(const [id,ref]of this.cards)if(!keep.has(id)){stranded||=this.focused(ref);clearTimeout(ref.locateTimer);ref.card.remove();this.cards.delete(id);}
       const capabilities=new Map(pending.filter(req=>req.task_id).map(req=>[req.task_id,this.capabilityLabel(req.capability)]));
       if([...capabilities].join("\n")!==[...this.capabilities].join("\n")){this.capabilities=capabilities;this.o.scheduleTimeline();}
       // Remote projects execute as the SSH account on that host, not this computer's account.
       const tip=banner.querySelector(".approval-tip");
       if(tip)tip.textContent=window.BotsTeamWorkspace?.isRemote(this.o.project())?(english?"Runs as your SSH account on the remote host, not inside a sandbox.":"操作以远端主机上的 SSH 账号执行，不在沙箱中。"):this.o.translate("approvalTip");
+      this.renderHint(banner,english);
       for(const req of pending){
         let ref=this.cards.get(req.id);
         if(!ref){
@@ -90,6 +143,7 @@
             if(choice==="project"&&!confirm(this.o.language()==="en"?`Allow ${this.capabilityLabel(req.capability)} for this project until revoked? Shell/plugins run as your OS account, not in a sandbox.`:`持续允许此项目${this.capabilityLabel(req.capability)}，直到撤销？终端/插件使用你的系统账号执行，并非沙箱。`))return;
             this.resolve(req.id,choice!==false,typeof choice==="string"?choice:"once",req.project_id);
           });
+          const created=ref;ref.card.addEventListener("keydown",event=>this.key(event,created));
           inbox.appendChild(ref.card);this.cards.set(req.id,ref);
         }
         ref.request=req;
@@ -102,17 +156,21 @@
       this.tick();
       // Questions dock beside approvals (non-modal) so an approval stays one click away.
       if(hadCards!==this.cards.size>0)this.o.questionDialog()?.refresh();
+      // Expired or decided elsewhere: never slide to another card the user did not choose.
+      if(stranded)this.returnFocus();
     }
 
     async resolve(id, allow, scope = "once", projectID = this.o.project()?.id) {
       if(this.resolving.has(id)||projectID!==this.o.project()?.id)return;
       const english=this.o.language()==="en";let reread=false;
-      this.resolving.add(id);const ref=this.cards.get(id);if(ref){ref.error.textContent="";for(const button of ref.buttons)button.disabled=true;ref.card.setAttribute("aria-busy","true");}
+      this.resolving.add(id);const ref=this.cards.get(id);if(ref){ref.error.textContent="";if(this.focused(ref))ref.card.focus({preventScroll:true});for(const button of ref.buttons)button.disabled=true;ref.card.setAttribute("aria-busy","true");}
       try {
         const response=await this.o.api(`/api/permissions/${encodeURIComponent(id)}/resolve`,{method:"POST",body:{allow,scope}});
         if(!response.ok){const data=await response.json().then(value=>value||{},()=>({}));const error=new Error(data.error||`HTTP ${response.status}`);error.status=response.status;throw error;}
         if(projectID!==this.o.project()?.id)return;
+        const follow=this.focused(ref),ids=[...this.cards.keys()],at=ids.indexOf(id); // the user may have moved on while waiting
         this.sequence++;this.snapshot=this.snapshot.filter(req=>req.id!==id);ref?.card.remove();this.cards.delete(id);this.render();
+        if(follow)this.advance([...ids.slice(at+1),...ids.slice(0,at)]);
         if(allow&&scope==="project")await this.o.permissionsManager()?.refreshSaved();
         await this.poll();window.BotsTeamNotifications?.sync()?.poll(); // the handled L1 leaves the inbox now, not on the next 5 s round
       } catch(error){

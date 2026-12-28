@@ -398,3 +398,40 @@ func TestNotificationsPresenceAuthenticationAndExpiry(t *testing.T) {
 		t.Fatalf("active settings screen was mistaken for a conversation: %+v, %d", p, w.Code)
 	}
 }
+
+func TestNotificationsExactReadBatch(t *testing.T) {
+	s, db, _ := newNotificationFixture(t)
+	base := notifyGet(t, s, "")
+	for _, id := range []string{"chat-a-1", "chat-b", "chat-a-2", "later"} {
+		notificationMust(t, notifyResult(db, id))
+	}
+	page := notifyGet(t, s, base.Cursor)
+	post := func(ids []string, status int) {
+		t.Helper()
+		w := notifyPost(s, notificationReceiptPath, map[string]any{"server_id": page.ServerID, "result_ids": ids, "state": "read"})
+		if w.Code != status {
+			t.Fatalf("%d: %s", w.Code, w.Body.String())
+		}
+	}
+	a, b := page.Items[0].ID, page.Items[2].ID
+	post([]string{a, strings.Repeat("0", 32) + ":2"}, 409)
+	post([]string{a, "invalid"}, 400)
+	post([]string{}, 400)
+	if len(notifyGet(t, s, page.Cursor).ReadIDs) != 0 {
+		t.Fatal("invalid batch partially applied")
+	}
+	post([]string{a, b}, 200)
+	post([]string{a, b}, 200)
+	if ids := notifyGet(t, s, page.Cursor).ReadIDs; !slices.Equal(ids, []string{a, b}) {
+		t.Fatal(ids)
+	}
+	for _, extra := range []map[string]any{{"id": a}, {"through_cursor": page.Cursor}, {"state": "ignored"}} {
+		body := map[string]any{"server_id": page.ServerID, "result_ids": []string{a}, "state": "read"}
+		for k, v := range extra {
+			body[k] = v
+		}
+		if w := notifyPost(s, notificationReceiptPath, body); w.Code != 400 {
+			t.Fatal(w.Code)
+		}
+	}
+}

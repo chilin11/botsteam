@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -40,8 +41,8 @@ func (s *Store) NotificationServerID(ctx context.Context) (string, error) {
 // receipts in one SQLite snapshot. active is the full, successful L1 snapshot;
 // callers serialize its acquisition with L1 receipt writes before entering Store.
 func (s *Store) NotificationInbox(ctx context.Context, cursor string, active map[string]bool) (*NotificationResults, map[string]bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// The transaction serializes receipt changes on the single SQLite connection.
+	// Do not hold the global writer lock while scanning the retained journal.
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, err
@@ -120,8 +121,12 @@ func reconcileActionReads(ctx context.Context, tx *sql.Tx, active map[string]boo
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	for _, id := range stale {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_action_reads WHERE id=?`, id); err != nil {
+	if len(stale) > 0 {
+		data, err := json.Marshal(stale)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notification_action_reads WHERE id IN (SELECT value FROM json_each(?))`, string(data)); err != nil {
 			return nil, err
 		}
 	}
@@ -133,6 +138,7 @@ func reconcileActionReads(ctx context.Context, tx *sql.Tx, active map[string]boo
 type NotificationReceipt struct {
 	ServerID      string
 	ResultID      string
+	ResultIDs     []string
 	ThroughCursor string
 	State         string
 	ActionIDs     []string
@@ -152,6 +158,32 @@ func (s *Store) ApplyNotificationReceipt(ctx context.Context, receipt Notificati
 	}
 	if serverID != receipt.ServerID {
 		return ErrNotificationConflict
+	}
+	// A viewed conversation acknowledges only the exact IDs in the rendered
+	// snapshot, never the global cursor or a later result in the same chat.
+	if len(receipt.ResultIDs) > 0 {
+		b, err := journalBounds(ctx, tx)
+		if err != nil {
+			return err
+		}
+		ids := make([]int64, 0, len(receipt.ResultIDs))
+		for _, id := range receipt.ResultIDs {
+			epoch, seq, err := ParseTaskNotificationCursor(id)
+			if err != nil || epoch != b.epoch || seq > b.high {
+				return ErrNotificationConflict
+			}
+			if seq < b.low {
+				return ErrNotificationGone
+			}
+			ids = append(ids, seq)
+		}
+		data, err := json.Marshal(ids)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE task_notifications SET receipt='read' WHERE receipt='unread' AND id IN (SELECT value FROM json_each(?))`, string(data)); err != nil {
+			return err
+		}
 	}
 	if receipt.ResultID != "" || receipt.ThroughCursor != "" {
 		if err := applyResultReceipt(ctx, tx, receipt); err != nil {
@@ -215,53 +247,62 @@ type NotificationTarget struct {
 // NotificationTargets resolves the durable references for live requests and
 // reads standalone blocked iterations. It never calls back into live services.
 func (s *Store) NotificationTargets(ctx context.Context, taskIDs map[string]bool) (map[string]NotificationTarget, []NotificationTarget, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	refs, err := s.notificationReferences(ctx, taskIDs, false)
+	return refs.Targets, refs.Waiting, err
+}
+
+type NotificationReferences struct {
+	Targets map[string]NotificationTarget
+	Waiting []NotificationTarget
+	Drafts  map[string]string
+}
+
+// PendingNotificationReferences resolves live requests, plans and paused loops in one snapshot.
+func (s *Store) PendingNotificationReferences(ctx context.Context, taskIDs map[string]bool) (NotificationReferences, error) {
+	return s.notificationReferences(ctx, taskIDs, true)
+}
+
+func (s *Store) notificationReferences(ctx context.Context, taskIDs map[string]bool, plans bool) (NotificationReferences, error) {
+	refs := NotificationReferences{Targets: make(map[string]NotificationTarget, len(taskIDs)), Drafts: map[string]string{}}
+	data, err := json.Marshal(taskIDs)
 	if err != nil {
-		return nil, nil, err
+		return refs, err
 	}
-	defer tx.Rollback()
-	targets := make(map[string]NotificationTarget, len(taskIDs))
-	// A request may be on a member run. Follow its parent tasks up to the
-	// current Loop iteration (UNION also guards against bad cyclic data).
-	stmt, err := tx.PrepareContext(ctx, `WITH RECURSIVE lineage(id,parent_id) AS (
-			SELECT id,parent_id FROM tasks WHERE id=?1
-			UNION SELECT t.id,t.parent_id FROM tasks t JOIN lineage l ON t.id=l.parent_id
-		)
-		SELECT t.id,t.project_id,t.conversation_id,t.assigned_employee_id,coalesce((
-			SELECT j.id FROM lineage l JOIN loop_job_runs r ON r.task_id=l.id
-			JOIN loop_jobs j ON j.id=r.loop_id
-			WHERE j.current_task_id=l.id OR j.attention_task_id=l.id LIMIT 1
-		),'') FROM tasks t WHERE t.id=?1`)
+	// Keep the source ID in the recursive key: siblings share ancestors, and
+	// UNION terminates even if a corrupt parent chain contains a cycle.
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE drafts AS (
+ SELECT draft_id,root_task_id FROM task_plan_drafts WHERE ?2 AND state='awaiting_confirmation'
+ ), requested(id) AS (SELECT key FROM json_each(?1) UNION SELECT root_task_id FROM drafts),
+ lineage(source,id,parent_id) AS (
+ SELECT t.id,t.id,t.parent_id FROM requested a CROSS JOIN tasks t ON t.id=a.id
+ UNION SELECT l.source,t.id,t.parent_id FROM lineage l JOIN tasks t ON t.id=l.parent_id
+ ), loops AS (
+ SELECT l.source,j.id FROM lineage l CROSS JOIN loop_job_runs r ON r.task_id=l.id
+ JOIN loop_jobs j ON j.id=r.loop_id WHERE j.current_task_id=l.id OR j.attention_task_id=l.id
+ )
+ SELECT 0,t.id,t.project_id,t.conversation_id,t.assigned_employee_id,coalesce(l.id,''),coalesce(d.draft_id,'')
+ FROM requested a CROSS JOIN tasks t ON t.id=a.id LEFT JOIN loops l ON l.source=t.id LEFT JOIN drafts d ON d.root_task_id=t.id
+ UNION ALL SELECT 1,j.attention_task_id,j.project_id,j.conversation_id,t.assigned_employee_id,j.id,''
+ FROM loop_jobs j JOIN tasks t ON t.id=j.attention_task_id WHERE j.status='paused' AND j.attention_task_id!=''`, string(data), plans)
 	if err != nil {
-		return nil, nil, err
-	}
-	defer stmt.Close()
-	for id := range taskIDs {
-		var t NotificationTarget
-		err := stmt.QueryRowContext(ctx, id).Scan(&t.TaskID, &t.ProjectID, &t.ConversationID, &t.EmployeeID, &t.LoopID)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		targets[id] = t
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT j.attention_task_id,j.project_id,j.conversation_id,t.assigned_employee_id,j.id
-		FROM loop_jobs j JOIN tasks t ON t.id=j.attention_task_id WHERE j.status='paused' AND j.attention_task_id!=''`)
-	if err != nil {
-		return nil, nil, err
+		return refs, err
 	}
 	defer rows.Close()
-	var waiting []NotificationTarget
 	for rows.Next() {
 		var t NotificationTarget
-		if err := rows.Scan(&t.TaskID, &t.ProjectID, &t.ConversationID, &t.EmployeeID, &t.LoopID); err != nil {
-			return nil, nil, err
+		var waiting bool
+		var draft string
+		if err := rows.Scan(&waiting, &t.TaskID, &t.ProjectID, &t.ConversationID, &t.EmployeeID, &t.LoopID, &draft); err != nil {
+			return refs, err
 		}
-		waiting = append(waiting, t)
+		if waiting {
+			refs.Waiting = append(refs.Waiting, t)
+		} else {
+			refs.Targets[t.TaskID] = t
+		}
+		if draft != "" {
+			refs.Drafts[draft] = t.TaskID
+		}
 	}
-	return targets, waiting, rows.Err()
+	return refs, rows.Err()
 }

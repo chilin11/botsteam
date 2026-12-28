@@ -16,6 +16,9 @@
     "GET /api/employees",
     "POST /api/employees/{id}",
     "GET /api/events",
+    "GET /api/mobile/events",
+    "GET /api/mobile/sync",
+    "GET /api/mobile/thinking",
     "GET /api/file",
     "GET /api/files",
     "GET /api/files/download",
@@ -74,6 +77,82 @@
     "GET /api/workflows"
   ],
   "fields": {
+    "api.mobileCapabilities": {
+      "features": "array",
+      "history_epoch": "string",
+      "server_instance_id": "string",
+      "versions": "array"
+    },
+    "api.mobileCheckpoint": {
+      "after_id": "number"
+    },
+    "api.mobileEvent": {
+      "created_at": "string",
+      "first_created_at": "string",
+      "first_id": "number",
+      "id": "number",
+      "merged_count": "number",
+      "payload": "string",
+      "run_id": "string",
+      "task_id": "string",
+      "type": "string"
+    },
+    "api.mobileOpen": {
+      "history_epoch": "string",
+      "scope_key": "object",
+      "server_instance_id": "string",
+      "sync_version": "number"
+    },
+    "api.mobileOverlay": {
+      "dirty": "boolean",
+      "epoch": "string",
+      "observed_at": "string",
+      "revision": "number",
+      "tasks": "array"
+    },
+    "api.mobilePin": {
+      "ordinal": "number",
+      "reasons": "array",
+      "root_id": "string",
+      "tasks": "array"
+    },
+    "api.mobileSession": {
+      "csrf": "string",
+      "mobile_sync": "object",
+      "remote": "boolean"
+    },
+    "api.mobileSync": {
+      "history_epoch": "string",
+      "pinned_turns": "array",
+      "reset": "boolean",
+      "runtime_overlay": "object",
+      "scope_key": "object",
+      "server_instance_id": "string",
+      "sync_version": "number",
+      "through_event_id": "number",
+      "turns": "array",
+      "window": "object"
+    },
+    "api.mobileTaskState": {
+      "phase": "string",
+      "plan_state": "string",
+      "run_id": "string",
+      "task_id": "string"
+    },
+    "api.mobileThinkingPage": {
+      "available": "boolean",
+      "events": "array",
+      "has_more": "boolean",
+      "next_after_id": "number",
+      "sync_version": "number"
+    },
+    "api.mobileTurn": {
+      "complete": "boolean",
+      "events": "array",
+      "gaps": "array",
+      "root_id": "string",
+      "through_event_id": "number"
+    },
     "api.notificationAction": {
       "conversation_id": "string",
       "employee_id": "string",
@@ -129,6 +208,7 @@
     "api.sshConnectionView": {
       "authority_id": "string",
       "challenge": "object",
+      "epoch": "number",
       "id": "string",
       "install": "object",
       "platform": "string",
@@ -136,6 +216,12 @@
       "profile_label": "string",
       "reason": "string",
       "stage": "string"
+    },
+    "api.thinkingSummary": {
+      "available": "boolean",
+      "chars_utf16": "number",
+      "first_event_id": "number",
+      "last_event_id": "number"
     },
     "api.turnReview": {
       "baseline": "string",
@@ -170,6 +256,7 @@
       "active_count": "number",
       "archived": "boolean",
       "created_at": "string",
+      "fork_employee_id": "string",
       "id": "string",
       "loop_id": "string",
       "model_overrides": "object",
@@ -256,6 +343,7 @@
       "interval_seconds": "number",
       "last_error": "string",
       "max_runs": "number",
+      "max_tokens": "number",
       "mode": "string",
       "next_run_at": "string",
       "project_id": "string",
@@ -264,6 +352,7 @@
       "runs": "number",
       "status": "string",
       "title": "string",
+      "tokens_used": "number",
       "updated_at": "string",
       "workflow": "object",
       "workflow_id": "string",
@@ -319,6 +408,7 @@
       "control": "object",
       "conversation_id": "string",
       "created_at": "string",
+      "dependency_task_ids": "array",
       "description": "string",
       "handoff": "object",
       "id": "string",
@@ -328,6 +418,7 @@
       "parent_id": "string",
       "persist": "boolean",
       "phase": "string",
+      "plan_first": "boolean",
       "plan_state": "string",
       "project_id": "string",
       "read_only": "boolean",
@@ -339,6 +430,7 @@
       "updated_at": "string"
     },
     "core.TaskControl": {
+      "blocked_by": "string",
       "dispatch_paused": "boolean",
       "reason": "string",
       "replacement_task_id": "string",
@@ -425,6 +517,7 @@
       "capability": "string",
       "created_at": "string",
       "employee_id": "string",
+      "expires_at": "string",
       "id": "string",
       "project_id": "string",
       "reason": "string",
@@ -470,6 +563,7 @@
       "algorithm": "string",
       "attempt_id": "string",
       "challenge_id": "string",
+      "expires_at": "string",
       "fingerprint": "string",
       "known_fingerprints": "array",
       "target": "string"
@@ -479,6 +573,7 @@
       "archived": "boolean",
       "cleanup_count": "number",
       "created_at": "string",
+      "fork_employee_id": "string",
       "id": "string",
       "loop_id": "string",
       "model_overrides": "object",
@@ -524,6 +619,17 @@
       "hits": "array",
       "next_before": "number"
     },
+    "store.MobileGap": {
+      "first_id": "number",
+      "last_id": "number",
+      "reason": "string"
+    },
+    "store.MobileScope": {
+      "channel": "string",
+      "conversation_id": "string",
+      "direct_employee_id": "string",
+      "project_id": "string"
+    },
     "store.NotificationResult": {
       "conversation_id": "string",
       "created_at": "string",
@@ -553,6 +659,23 @@
       "project_name": "string",
       "title": "string"
     },
+    "store.RecentStatus": {
+      "activity_at": "string",
+      "attention_id": "string",
+      "attention_run_id": "string",
+      "attention_task_id": "string",
+      "attention_type": "string",
+      "channel": "string",
+      "conversation_id": "string",
+      "employee_id": "string",
+      "loop_id": "string",
+      "notification_id": "string",
+      "project_id": "string",
+      "project_name": "string",
+      "status": "string",
+      "task_id": "string",
+      "title": "string"
+    },
     "store.TaskNotification": {
       "conversation_id": "string",
       "created_at": "string",
@@ -569,7 +692,13 @@
       "reset": "boolean"
     },
     "store.TaskPageInfo": {
-      "first_ordinal": "number"
+      "anchor_root_id": "string",
+      "first_ordinal": "number",
+      "first_root_id": "string",
+      "has_after": "boolean",
+      "has_before": "boolean",
+      "last_root_id": "string",
+      "root_count": "number"
     },
     "store.TaskScopeSummary": {
       "active_task_ids": "array",

@@ -1,11 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,25 +14,9 @@ import (
 
 	"botsteam/internal/permissions"
 	"botsteam/internal/store"
-	"golang.org/x/net/html"
 )
 
-const (
-	duckSearchURL = "https://html.duckduckgo.com/html/"
-	maxSearchHTML = 512 << 10
-	// DuckDuckGo answers GET requests and non-browser user agents with a 202
-	// anomaly (bot-check) page; the HTML endpoint's own form POST with a
-	// browser-style agent returns ordinary results.
-	duckSearchUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-)
-
-var (
-	defaultWebSearchHTTP = newWebSearchHTTP()
-	errSearchBlocked     = errors.New("DuckDuckGo blocked the search or requires verification; do not retry automatically")
-	errSearchLimited     = errors.New("DuckDuckGo is rate limiting searches; do not retry automatically")
-	errSearchFailed      = errors.New("DuckDuckGo search is temporarily unavailable")
-	errSearchFormat      = errors.New("DuckDuckGo returned an unrecognized search page")
-)
+var defaultWebSearchHTTP = newWebSearchHTTP()
 
 func newWebSearchHTTP() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -71,10 +54,14 @@ func (s *Server) serveWebSearch(ctx context.Context, w http.ResponseWriter, run 
 	}
 	cfg, err := loadWebSearchConfig(s.webSearchConfigPath())
 	if err != nil {
-		writeError(w, 500, "could not read web search settings")
+		if cfg.Provider == searchBrave && cfg.validate() != nil {
+			writeError(w, 500, "Brave Search API key is missing or invalid; configure it in Settings > Providers")
+		} else {
+			writeError(w, 500, "Web search provider is not configured correctly or settings are unreadable; check Settings > Providers")
+		}
 		return
 	}
-	provider, endpoint := "DuckDuckGo", duckSearchURL
+	provider, endpoint := "Keenable", keenableSearchURL
 	if cfg.Provider == searchBrave {
 		provider, endpoint = "Brave Search", braveSearchURL
 	}
@@ -92,91 +79,30 @@ func (s *Server) serveWebSearch(ctx context.Context, w http.ResponseWriter, run 
 	if cfg.Provider == searchBrave {
 		results, err = braveSearch(ctx, client, cfg.APIKey, query, limit)
 	} else {
-		results, err = duckSearch(ctx, client, query, limit)
+		results, err = s.keenableSearch(ctx, client, cfg, query, limit)
 	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"provider": provider, "results": results})
+	response := map[string]any{"provider": provider, "results": results}
+	if len(results) == 0 {
+		response["status"] = "no_results"
+	}
+	writeJSON(w, 200, response)
 }
 
-func duckSearch(ctx context.Context, client *http.Client, query string, limit int) ([]webSearchResult, error) {
-	form := url.Values{"q": {query}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, duckSearchURL, strings.NewReader(form))
-	if err != nil {
-		return nil, errSearchFailed
-	}
-	req.Header.Set("User-Agent", duckSearchUA)
-	req.Header.Set("Accept", "text/html")
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	res, err := client.Do(req)
-	if err != nil {
-		return nil, errSearchFailed // do not echo the query embedded in *url.Error
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusAccepted, http.StatusForbidden:
-		return nil, errSearchBlocked
-	case http.StatusTooManyRequests:
-		return nil, errSearchLimited
-	case http.StatusOK:
+// Transport errors can contain the full request URL, query or proxy credentials.
+func searchTransportError(provider string, err error) error {
+	var timeout net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return errors.New(provider + " request timed out")
+	case errors.Is(err, context.Canceled):
+		return errors.New(provider + " request canceled")
 	default:
-		return nil, errSearchFailed
+		return errors.New(provider + " network transport failed")
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxSearchHTML+1))
-	if err != nil || len(body) > maxSearchHTML {
-		return nil, errSearchFailed
-	}
-	return parseDuckResults(body, limit)
-}
-
-func parseDuckResults(body []byte, limit int) ([]webSearchResult, error) {
-	doc, err := html.Parse(bytes.NewReader(body))
-	if err != nil {
-		return nil, errSearchFormat
-	}
-	out := make([]webSearchResult, 0, limit)
-	seen := make(map[string]bool)
-	var noResults bool
-	for n := range doc.Descendants() {
-		if hasHTMLClass(n, "anomaly-modal") || strings.HasPrefix(htmlAttr(n, "id"), "anomaly-modal") {
-			return nil, errSearchBlocked
-		}
-		noResults = noResults || hasHTMLClass(n, "no-results") || hasHTMLClass(n, "result--no-result")
-		if len(out) == limit || n.Data != "div" || !hasHTMLClass(n, "result") || hasHTMLClass(n, "result--ad") {
-			continue
-		}
-		var result webSearchResult
-		for item := range n.Descendants() {
-			switch {
-			case item.Type == html.ElementNode && item.Data == "a" && hasHTMLClass(item, "result__a"):
-				result.Title = searchText(item, 240)
-				result.URL = duckResultURL(htmlAttr(item, "href"))
-			case hasHTMLClass(item, "result__snippet"):
-				result.Snippet = searchText(item, 360)
-			}
-		}
-		if result.URL != "" && result.Title != "" && !seen[result.URL] {
-			seen[result.URL] = true
-			out = append(out, result)
-		}
-	}
-	if len(out) == 0 && !noResults {
-		return nil, errSearchFormat
-	}
-	return out, nil
-}
-
-func duckResultURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	if u.Path == "/l/" && (u.Host == "" || u.Host == "duckduckgo.com" || u.Host == "html.duckduckgo.com") {
-		u, err = url.Parse(u.Query().Get("uddg"))
-	}
-	return searchResultURL(u, err)
 }
 
 func searchResultURL(u *url.URL, err error) string {
@@ -186,30 +112,31 @@ func searchResultURL(u *url.URL, err error) string {
 	return u.String()
 }
 
-func htmlAttr(n *html.Node, key string) string {
-	for _, a := range n.Attr {
-		if a.Key == key {
-			return a.Val
-		}
-	}
-	return ""
+type searchRow struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	Snippet     string `json:"snippet"`
 }
 
-func hasHTMLClass(n *html.Node, class string) bool {
-	for field := range strings.FieldsSeq(htmlAttr(n, "class")) {
-		if field == class {
-			return true
+func searchResults(rows []searchRow, limit int) []webSearchResult {
+	out := make([]webSearchResult, 0, limit)
+	seen := make(map[string]bool)
+	for _, row := range rows {
+		u, err := url.Parse(row.URL)
+		link := searchResultURL(u, err)
+		title := strings.TrimSpace(row.Title)
+		if link == "" || title == "" || seen[link] {
+			continue
+		}
+		seen[link] = true
+		if row.Snippet == "" {
+			row.Snippet = row.Description
+		}
+		out = append(out, webSearchResult{Title: store.BoundText(title, 240), URL: link, Snippet: store.BoundText(strings.TrimSpace(row.Snippet), 360)})
+		if len(out) == limit {
+			break
 		}
 	}
-	return false
-}
-
-func searchText(n *html.Node, maxBytes int) string {
-	var text strings.Builder
-	for part := range n.Descendants() {
-		if part.Type == html.TextNode {
-			text.WriteString(part.Data)
-		}
-	}
-	return store.BoundText(strings.Join(strings.Fields(text.String()), " "), maxBytes)
+	return out
 }

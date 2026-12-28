@@ -42,8 +42,11 @@ func TestHostShellSessionAndActivity(t *testing.T) {
 		Servers []stdioMCPServer `json:"mcpServers"`
 		Meta    json.RawMessage  `json:"_meta"`
 	}
-	if json.Unmarshal(payload, &req) != nil || len(req.Servers) != 1 || req.Servers[0].Name != sshmcp.HostShellServerName || !strings.Contains(string(req.Meta), "explicit user approval every time") || strings.Contains(string(req.Meta), socket) {
+	if json.Unmarshal(payload, &req) != nil || len(req.Servers) != 1 || req.Servers[0].Name != sshmcp.HostShellServerName || !strings.Contains(string(req.Meta), "follows the normal shell permission policy") || strings.Contains(string(req.Meta), socket) {
 		t.Fatalf("session: %s", payload)
+	}
+	if !strings.Contains(string(req.Meta), `"eagerMcpServers":["botsteam-host-shell"]`) {
+		t.Fatalf("not eager: %s", req.Meta)
 	}
 	tool := acpToolCall{Title: "Run mcp_botsteam-host-shell_HostShell", RawInput: json.RawMessage(`{"command":"pwd","cwd":"src","url":"excluded","timeout_seconds":9}`)}
 	if args := b.toolArgs(tool); toolName(tool) != "host_shell" || len(args) != 2 || args["command"] != "pwd" || args["path"] != "src" {

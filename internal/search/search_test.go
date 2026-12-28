@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,46 @@ func TestInvalidInputIsRejected(t *testing.T) {
 	}
 	if _, err := Find(context.Background(), fixture(), FindRequest{Pattern: "a//b"}, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad glob accepted: %v", err)
+	}
+}
+
+func TestIndexAndFindHaveIndependentLimits(t *testing.T) {
+	files := fstest.MapFS{}
+	for i := range 4100 {
+		files[fmt.Sprintf("%04d.go", i)] = &fstest.MapFile{}
+	}
+	find, err := Find(t.Context(), files, FindRequest{Pattern: "*", Limit: 5000}, nil)
+	if err != nil || len(find.Paths) != MaxPaths || !find.Truncated {
+		t.Fatalf("find: %d %v %v", len(find.Paths), find.Truncated, err)
+	}
+	index, err := IndexPaths(t.Context(), files, nil)
+	if err != nil || len(index.Paths) != 4096 || !index.Truncated {
+		t.Fatalf("index: %d %v %v", len(index.Paths), index.Truncated, err)
+	}
+}
+
+func TestScanPathsEarlyStopJoinsReaders(t *testing.T) {
+	started, done := make(chan struct{}), make(chan struct{})
+	scan := func(ctx context.Context, p string) string {
+		if p == "first" {
+			<-started
+		} else {
+			close(started)
+			<-ctx.Done()
+			close(done)
+		}
+		return p
+	}
+	for p := range ScanPaths(t.Context(), []string{"first", "second"}, scan) {
+		if p != "first" {
+			t.Fatal(p)
+		}
+		break
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("reader outlived scan")
 	}
 }
 

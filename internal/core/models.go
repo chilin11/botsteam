@@ -155,6 +155,8 @@ type Conversation struct {
 	ID             string                    `json:"id"`
 	ProjectID      string                    `json:"project_id"`
 	LoopID         string                    `json:"loop_id,omitempty"`
+	Forked         bool                      `json:"forked,omitempty"`
+	ForkEmployeeID string                    `json:"fork_employee_id,omitempty"`
 	Title          string                    `json:"title"`
 	TitleSource    string                    `json:"title_source"` // "default" (from the first message) or "manual"
 	Archived       bool                      `json:"archived"`

@@ -2,8 +2,8 @@
 // Mechanical project checks (idea from OpenDCAI/gugu scripts/checks):
 // conventions that used to live only in memory notes become failures. File
 // size and tool-catalog size are deliberately not limited, except that the
-// two oversized entry files may not grow further. Ratchets (those line counts and
-// exec.CommandContext uses) may only go down; `--update` rewrites the baseline
+// two oversized entry files may not grow further. Ratchets (those line counts,
+// exec.CommandContext uses and bare CSS colors) may only go down; `--update` rewrites the baseline
 // so any increase is visible in review. Zero dependencies, ~300 ms.
 "use strict";
 const fs = require("node:fs"), path = require("node:path"), { stripTypeScriptTypes } = require("node:module");
@@ -87,7 +87,7 @@ const OVERSIZED_FILES = ["web/app.js", "android/app/src/main/java/com/chi/botste
 // phone's own local record). Java reads keys as string literals, so a renamed Go field
 // compiles on both sides and only shows up as an empty value on the phone. Typed fields
 // and routes are pinned more strictly by internal/api/testdata/phone_contract.json.
-const PHONE_LOCAL_KEYS = new Set(["chat", "connected", "conversation", "deleted", "drafts", "employee", "explicit_targets", "live", "profiles", "saved", "send_receipts", "team"]);
+const PHONE_LOCAL_KEYS = new Set(["chat", "connected", "conversation", "deleted", "drafts", "employee", "explicit_targets", "live", "profiles", "saved", "send_receipts", "target_anchors", "team"]);
 function phoneKeyIssues(javaSources, goSource) {
   const args = String.raw`\((?:[^()"]|\([^()]*\))*`;
   const reads = new RegExp(String.raw`\b(?:s${args},\s*|(?:opt|get)(?:String|Int|Long|Boolean|Double|JSONArray|JSONObject)?${args}|(?:has|isNull|string)${args})"([a-zA-Z_]\w*)"`, "g");
@@ -115,9 +115,83 @@ function streamingStyleIssues(sheets) {
   return issues;
 }
 
+// Components take colors from the theme variables, otherwise one theme silently keeps
+// the other's color. Only the token blocks of the theme file may spell colors out.
+const THEME_TOKEN_FILES = new Set(["web/style.css"]);
+const THEME_ROOTS = new Set([":root", ':root[data-theme="light"]', ':root[data-theme="dark"]', ':root[data-theme="system"]', ':root:not([data-theme="dark"])']);
+const CSS_COLOR_NAMES = `aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood
+  cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey
+  darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey
+  darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite
+  gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon
+  lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue
+  lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid
+  mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin
+  navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff
+  peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver
+  skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow
+  yellowgreen`.split(/\s+/);
+const CSS_COLOR = new RegExp(String.raw`(?<![\w-])(?:#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\w-])|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(|(?:${CSS_COLOR_NAMES.join("|")})(?![\w(-]))`, "gi");
+// These values hold author-chosen names (keyframes, fonts, grid areas), where "tan" is not a color.
+const CSS_NAME_PROPERTIES = /^(?:-webkit-)?(?:animation|container|counter|font|grid|transition|view-transition|will-change)(?:-|$)/i;
+function normalizeColor(value) {
+  let color = value.toLowerCase().replace(/\s+/g, " ").replace(/ ?([(),/]) ?/g, "$1").replace(/^(rgb|hsl)a\(/, "$1(");
+  if (/^#.{3,4}$/.test(color)) color = color.replace(/[\da-f]/g, "$&$&");
+  return color.replace(/^(#.{6})ff$/, "$1");
+}
+function cssColorLiterals(file, source) {
+  // Blank out comments, strings, urls and escapes but keep every offset and newline.
+  const text = source.replace(/\/\*[\s\S]*?(?:\*\/|$)|(?<![\w-])url\(\s*(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|(?:\\[\s\S]|[^)\\"'])*)\s*\)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|\\[\s\S]/gi,
+    match => match.replace(/[^\n]/g, match[0] === "\\" ? "_" : " "));
+  const found = [], blocks = [];
+  const themeTokens = () => THEME_TOKEN_FILES.has(file) && blocks.length > 0 && blocks.every((block, i) => i < blocks.length - 1
+    ? /^@media \(prefers-color-scheme: ?(?:light|dark)\)$/.test(block) : block.split(",").every(selector => THEME_ROOTS.has(selector.trim())));
+  const declaration = (start, end) => {
+    const colon = text.indexOf(":", start), property = text.slice(start, colon).trim();
+    if (colon < 0 || colon >= end || property.startsWith("@") || (property.startsWith("--") && themeTokens())) return;
+    const value = text.slice(colon + 1, end), named = !CSS_NAME_PROPERTIES.test(property);
+    CSS_COLOR.lastIndex = 0;
+    for (let match; (match = CSS_COLOR.exec(value));) {
+      let color = match[0];
+      if (color.endsWith("(")) {
+        // Relative colors derive from their origin, which is scanned like any other argument.
+        if (/^\s*from\s/i.test(value.slice(CSS_COLOR.lastIndex))) continue;
+        let depth = 1, at = CSS_COLOR.lastIndex;
+        for (; at < value.length && depth; at++) depth += value[at] === "(" ? 1 : value[at] === ")" ? -1 : 0;
+        color = value.slice(match.index, CSS_COLOR.lastIndex = at);
+      } else if (color[0] !== "#" && !named) continue;
+      const before = text.slice(0, colon + 1 + match.index).split("\n");
+      found.push({ color: normalizeColor(color), line: before.length, column: before.at(-1).length + 1 });
+    }
+  };
+  let start = 0, depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === "(" || char === "[") depth++;
+    else if (char === ")" || char === "]") depth = Math.max(0, depth - 1);
+    else if (!depth && char === "{") {
+      blocks.push(source.slice(start, i).replace(/\/\*[\s\S]*?\*\//g, " ").replace(/'/g, '"').replace(/\s+/g, " ").trim());
+      start = i + 1;
+    } else if (!depth && (char === ";" || char === "}")) {
+      declaration(start, i);
+      if (char === "}") blocks.pop();
+      start = i + 1;
+    }
+  }
+  declaration(start, text.length);
+  return found;
+}
+// { "file color": ["line:column", …] }: a per-project total would let a new color hide behind a removed one.
+function cssColorUses(sheets) {
+  const uses = {};
+  for (const [file, source] of Object.entries(sheets)) for (const { color, line, column } of cssColorLiterals(file, source)) (uses[`${file} ${color}`] ||= []).push(`${line}:${column}`);
+  return uses;
+}
+const webStyles = () => Object.fromEntries(walk("web", f => f.endsWith(".css")).sort().map(file => [file, read(file)]));
+
 const rules = {
   "streaming-style-cost"() {
-    return { issues: streamingStyleIssues(Object.fromEntries(walk("web", f => f.endsWith(".css")).map(file => [file, read(file)]))) };
+    return { issues: streamingStyleIssues(webStyles()) };
   },
   "tool-description-limit"() {
     const issues = [];
@@ -191,6 +265,12 @@ const rules = {
     }
     return out;
   } },
+  "css-color-literals": { ratchet: true, advice: "use a theme variable", measure() {
+    return Object.fromEntries(Object.entries(cssColorUses(webStyles())).map(([key, at]) => [key, at.length]));
+  }, locate(key) {
+    const [first, ...rest] = cssColorUses(webStyles())[key];
+    return ` (${key.split(" ")[0]}:${first}${rest.length ? `, also ${rest.join(", ")}` : ""})`;
+  } },
 };
 
 function run({ update = false } = {}) {
@@ -198,11 +278,11 @@ function run({ update = false } = {}) {
   const next = {}, failures = [], improvements = [];
   for (const [name, rule] of Object.entries(rules)) {
     if (typeof rule === "function") { for (const issue of rule().issues) failures.push(`[${name}] ${issue}`); continue; }
-    const current = rule.measure(), base = baseline[name] || {};
+    const current = rule.measure(), base = baseline[name] || {}, where = key => rule.locate ? rule.locate(key) : "";
     next[name] = current;
     for (const [key, value] of Object.entries(current)) {
-      if (!(key in base)) { if (!update) failures.push(`[${name}] ${key}: ${value} is new; split it or run \`node scripts/checks.cjs --update\` and justify the baseline change`); }
-      else if (value > base[key]) { if (!update) failures.push(`[${name}] ${key}: ${value} > baseline ${base[key]}`); }
+      if (!(key in base)) { if (!update) failures.push(`[${name}] ${key}: ${value} is new${where(key)}; ${rule.advice || "split it"} or run \`node scripts/checks.cjs --update\` and justify the baseline change`); }
+      else if (value > base[key]) { if (!update) failures.push(`[${name}] ${key}: ${value} > baseline ${base[key]}${where(key)}`); }
       else if (value < base[key]) improvements.push(`[${name}] ${key}: ${base[key]} → ${value}`);
     }
     for (const key of Object.keys(base)) if (!(key in current)) improvements.push(`[${name}] ${key}: gone`);
@@ -211,7 +291,7 @@ function run({ update = false } = {}) {
   return { failures, improvements };
 }
 
-module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues, phoneKeyIssues, streamingStyleIssues };
+module.exports = { run, rules, TOOL_DESCRIPTION_LIMIT, webEntryIssues, iconIssues, phoneKeyIssues, streamingStyleIssues, cssColorLiterals, cssColorUses };
 if (require.main === module) {
   const update = process.argv.includes("--update");
   const { failures, improvements } = run({ update });

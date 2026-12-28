@@ -243,11 +243,11 @@
       }
       this.expected = this.el.scrollTop;
     }
-    reveal(target) {
+    reveal(target, inset = 16) {
       if (!target || !this.el.contains?.(target)) return false;
       this.release(); this.pointer = false; this.gestureUntil = 0;
       const viewport = this.el.getBoundingClientRect(), rect = target.getBoundingClientRect();
-      this.anchor = null; this.write(this.el.scrollTop + rect.top - viewport.top - 16);
+      this.anchor = null; this.write(this.el.scrollTop + rect.top - viewport.top - inset);
       if (!target.hasAttribute?.("tabindex")) target.setAttribute?.("tabindex", "-1");
       target.focus?.({preventScroll:true});
       this.anchor = {node:target, offset:target.getBoundingClientRect().top - viewport.top};

@@ -60,6 +60,9 @@ func indexWitness(ctx context.Context, root string) (string, error) {
 			continue
 		}
 		header, _, ok := bytes.Cut(item, []byte{'\t'})
+		if bytes.Contains(header, []byte(" 160000 ")) {
+			return "", ErrGitlink
+		}
 		if !ok || (!bytes.HasPrefix(header, []byte("H 100644 ")) && !bytes.HasPrefix(header, []byte("H 100755 "))) || !bytes.HasSuffix(header, []byte(" 0")) {
 			return "", ErrState
 		}

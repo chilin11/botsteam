@@ -46,8 +46,12 @@ A settled iteration emits a durable `loop_outcome` enum based on the exact final
 
 - `COMPLETE`: the model reports this iteration finished (or the configured criteria met). A count plan ends early **only when it has nonempty criteria**; without them it continues until its count is consumed. An interval plan always waits for its next fire.
 - `CONTINUE`: the pass ended but more work remains. Count continues within the user's budget; interval waits for the next fire.
-- `BLOCKED`, missing/invalid marker, execution failure or cancellation: pause for inspection. No automatic replay of tools or partially executed releases.
+- `BLOCKED`, missing/invalid marker, execution failure (except the bounded reset below) or cancellation: pause for inspection. No automatic replay of tools or partially executed releases.
 - A workflow step that fails or is stopped: the Leader still finishes that iteration (failed scope via the normal Leader takeover; the scheduled prompt explicitly allows only this exception to "do not do the steps yourself"). The plan then pauses **before the next iteration** with a reason naming the failed step, even if the Leader reported `COMPLETE`. Resume is explicit and starts a new iteration.
+
+**Provider reset exception.** Only a normalized model/agent `quota` or `rate_limit` failure with a positive provider-supplied delay (at most six hours, or a lower configured limit) qualifies. Insufficient AI credits alone do not supply a reset. After Run cleanup, a single-task Loop with budget left emits `loop_reset_wait` (`code`, `reset_seconds`, `resume_at`), enters `waiting_quota_reset` and uses a cancellable timer with up to five seconds of bounded jitter. No quota polling or tool replay. The wait does not survive a backend restart.
+
+Scheduled Loops use the committed `loop_outcome`, not assistant text. They persist `next_run_at`, `last_outcome` and `last_error`; count mode consumes the failed iteration, and interval mode skips forward to the first regular slot at or after reset. A second consecutive interval limit or a failed workflow step does not trigger another automatic wait. Stop, usage, iteration and end-time limits still apply.
 
 Model completion is explicitly **not independent verification**. A local fixture release is not evidence that a real GitHub release succeeded.
 

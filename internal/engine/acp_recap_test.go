@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
+	"botsteam/internal/store"
 )
 
 func TestACPRecoveryKeepsFinalChoicesBeyondStoredSummary(t *testing.T) {
@@ -43,5 +45,60 @@ func TestACPRecoveryKeepsFinalChoicesBeyondStoredSummary(t *testing.T) {
 	current.ParentID = prev.ID
 	if got, err := e.acpChatRecap(ctx, current); err != nil || got != "" {
 		t.Fatalf("child task got main chat context: %d bytes, %v", len(got), err)
+	}
+}
+
+func TestACPRecoveryReadbackPrivacyAndResume(t *testing.T) {
+	e, p, _, prev, next := handoverFixture(t)
+	ctx := context.Background()
+	const current = "preserve current request"
+	for _, tc := range []struct {
+		resumed bool
+		window  int
+		want    bool
+	}{{true, 128000, false}, {false, 8192, false}, {false, 0, true}} {
+		plan := sessionPlan{marker: sessionMarker{ACPSessionID: "native"}}
+		prompt := promptPayload{full: current}
+		effective := &piruntime.EffectiveSettings{ProviderID: core.ACPProviderID, SessionID: "native", ACPResumed: tc.resumed, ContextWindow: tc.window}
+		if err := e.restoreACPRoot(ctx, next, &plan, &prompt, effective, ""); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(prompt.full, current) || strings.Contains(prompt.full, "confirmed choice") != tc.want || strings.Contains(prompt.full, "short summary") {
+			t.Fatal(tc, prompt.full)
+		}
+	}
+	if _, err := e.store.RecordEvent(ctx, prev.ID, "run_before", "task_failed", `{"captured_reply":"not a final"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.RecordEvent(ctx, prev.ID, "run_before", "text_delta", "stream fragment"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.acpChatRecap(ctx, next)
+	if err != nil || !strings.Contains(got, `"summary":"short summary"`) || strings.Contains(got, "final_reply") || strings.Contains(got, "stream fragment") || strings.Contains(got, "not a final") {
+		t.Fatal(got, err)
+	}
+	if _, err = e.store.SetProjectMemoryPolicy(ctx, p.ID, store.MemoryOff, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = e.acpChatRecap(ctx, next); err != nil || got != "" {
+		t.Fatal(got, err)
+	}
+}
+
+func TestHandoffVerifiedGoalOutsideTail(t *testing.T) {
+	e, p, emp, prev, next := handoverFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 16; i++ {
+		if err := e.store.FinalizeTask(ctx, next.ID, "", core.TaskCompleted, core.RunSettled, "settled", "", nil); err != nil {
+			t.Fatal(err)
+		}
+		next = &core.Task{ID: core.NewID("task"), ProjectID: p.ID, ConversationID: prev.ConversationID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Channel: core.ChannelProject, Title: "follow-up"}
+		if err := e.store.CreateTask(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := e.acpChatRecap(ctx, next)
+	if err != nil || !strings.Contains(got, "4 turns omitted") || !strings.Contains(got, prev.Title) || strings.Count(got, `"task_id"`) != 13 {
+		t.Fatal(got, err)
 	}
 }

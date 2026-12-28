@@ -309,8 +309,10 @@ func (e *Engine) activatePlan(ctx context.Context, a *activation, p *core.Projec
 	e.publishPlanEvents(t.ID, a.draft.Revision)
 	barrier := &planBarrier{ready: make(chan struct{})}
 	a.parent.barrier = barrier
+	locations := &dispatchSnapshot{parent: t.ID, project: t.ProjectID}
+	childCtx := context.WithValue(a.parent.ctx, dispatchReadKey{}, locations)
 	for _, task := range tasks {
-		j := e.newJobLocked(acpChildContext(a.parent.ctx, task, grants[task.ID]), task)
+		j := e.newJobLocked(acpChildContext(childCtx, task, grants[task.ID]), task)
 		j.submittedAt = submittedAt
 		j.admitted = members[task.AssignedEmployeeID]
 		j.barrier = barrier
@@ -338,6 +340,10 @@ func (e *Engine) activatePlan(ctx context.Context, a *activation, p *core.Projec
 			stop()
 			if err != nil && !errors.Is(err, gitref.ErrNotGit) {
 				barrier.err = err
+			} else if deliveryCitation.MatchString(a.draft.Plan) {
+				// Publish to all children at the existing barrier, outside Engine.mu.
+				locations.root = actual.Path
+				locations.reads = e.approvedDispatchReads(a.parent.ctx, a.draft)
 			}
 		}
 		close(barrier.ready)

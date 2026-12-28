@@ -51,6 +51,7 @@ type accountPool struct {
 	mu             sync.Mutex
 	handles        map[string]*Manager
 	storageErr     error
+	detachRetries  int  // vaults still closing in the background; the last one clears storageErr
 	cleanupPending int  // unconfirmed process trees retain the account vault and block new admission
 	users          int  // reservations, including process startup and teardown
 	exclusive      bool // account maintenance never overlaps any Run

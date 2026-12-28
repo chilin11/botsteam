@@ -14,6 +14,7 @@ import (
 	"botsteam/internal/process"
 	"botsteam/internal/runlog"
 	"botsteam/internal/store"
+	"botsteam/internal/verification"
 )
 
 const (
@@ -74,18 +75,20 @@ type CommandBash struct {
 }
 
 type managedCommand struct {
-	report     *runlog.Report
-	logRun     *runlog.Run
-	mu         sync.Mutex // serializes cancellation, detach, and finalization
-	id         string
-	unwatch    func() bool
-	supervisor *process.Supervisor
-	background bool
-	terminal   bool
-	stopReason string
-	done       chan struct{}
-	result     store.CommandJob
-	err        error
+	report       *runlog.Report
+	logRun       *runlog.Run
+	mu           sync.Mutex // serializes cancellation, detach, and finalization
+	id           string
+	unwatch      func() bool
+	supervisor   *process.Supervisor
+	background   bool
+	terminal     bool
+	stopReason   string
+	done         chan struct{}
+	result       store.CommandJob
+	err          error
+	verifyBefore verification.Snapshot
+	verifyEv     *verification.Evidence
 }
 
 // CommandJobs owns supervisors independently of their original Run tokens.
@@ -150,8 +153,17 @@ func (m *CommandJobs) RunBash(ctx context.Context, b CommandBash) (CommandJobRes
 	}
 	state := &managedCommand{logRun: b.LogRun, id: core.NewID("cmd"), done: make(chan struct{})}
 	w := &commandOutputWriter{hub: m.hub, taskID: b.TaskID, callID: b.ToolCallID}
-	w.Capture = runlog.NewCapture(w.publish)
+	w.Capture = runlog.NewCommandCapture(b.Command, w.publish)
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = commandLaunchEnv(), nil, w, w
+	if b.Owner.ProjectID != "" && b.TaskID != "" && b.RunID != "" && b.Root != "" && verification.Classify(b.Command) == "" {
+		// Neither launcher pins external dependencies or tracks concurrent mutations.
+		state.verifyBefore = verification.ProcessSnapshot(b.Root, "local:"+b.Owner.ProjectID+":"+b.Root, b.Command)
+		state.verifyEv = &verification.Evidence{
+			ID: core.NewID("ver"), ProjectID: b.Owner.ProjectID, TaskID: b.TaskID,
+			// Provider call IDs can contain separators forbidden in private receipts.
+			RunID: b.RunID, CommandJobID: state.id,
+		}
+	}
 
 	// Register and start under the manager gate so Close cannot miss a child.
 	m.mu.Lock()
@@ -329,6 +341,18 @@ loop:
 	ctx, cancel := context.WithTimeout(context.Background(), commandJobCleanup)
 	defer cancel()
 	s.result, s.err = m.store.FinishCommandJob(ctx, s.id, state, why, code, tail, natural)
+	if s.verifyEv != nil {
+		ev := *s.verifyEv
+		ev.StartedAt = s.supervisor.StartedAt().UTC()
+		ev.FinishedAt = s.supervisor.ExecutionEndedAt().UTC()
+		if ev.FinishedAt.Before(ev.StartedAt) {
+			ev.FinishedAt = time.Now().UTC()
+		}
+		ev.ExitCode = code
+		ev.CleanupConfirmed = s.supervisor.CleanupError() == nil && !errors.Is(wait, exec.ErrWaitDelay) && natural
+		ev = verification.Finalize(ev, s.verifyBefore, verification.Snapshot{})
+		_ = m.store.SaveVerificationEvidence(ctx, ev)
+	}
 	m.hub.finishSupervised(w.taskID, w.callID)
 	close(s.done)
 	s.mu.Unlock()

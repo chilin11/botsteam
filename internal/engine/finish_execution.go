@@ -43,6 +43,17 @@ func (e *Engine) finishExecution(j *job, t *core.Task, cause store.PreRunFailure
 	case errors.Is(result, ErrModelNotConfigured):
 		cause = store.PreRunModelMissing
 		summary = "No model configured: add a model service in Settings → Providers, then send again"
+	case errors.Is(result, errMainHandover):
+		cause = store.PreRunSessionHandover
+		summary = "Task did not start: " + errMainHandover.Error()
+	case errors.Is(result, errPromptPreparation):
+		cause = store.PreRunPromptPrepare
+		summary = "Task did not start: " + errPromptPreparation.Error()
+	case errors.Is(result, ErrContextBusy):
+		cause = store.PreRunSessionBusy
+		summary = "Task did not start: conversation is busy; wait for cleanup and retry"
+	case cause == store.PreRunRuntimeCheck:
+		summary = "Task did not start: runtime checks failed; check the selected Bot and workspace"
 	}
 	h := BuildHandoff(t.ID, t.AssignedEmployeeID, "", summary, "", nil, "", "Inspect workspace; test results not verified", 1)
 	// A Run created by the attempt must not stay "starting" forever when its own

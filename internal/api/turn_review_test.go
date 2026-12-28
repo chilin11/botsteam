@@ -189,6 +189,41 @@ func TestTurnReviewFallback(t *testing.T) {
 	}
 }
 
+func TestTurnEvidenceRechecksOnlyTheReviewedBatch(t *testing.T) {
+	db, get, create := turnFixture(t)
+	ctx := context.Background()
+	create("turn", "", "bot_leader", "")
+	settle := func(id, kind, result string, deps ...string) {
+		t.Helper()
+		row := &core.Task{ID: id, ParentID: "turn", ProjectID: "proj_botsteam", Title: id, Mode: core.ModeDirect, AssignedEmployeeID: "bot_frontend", Kind: kind, DependencyTaskIDs: deps}
+		if err := db.CreateTask(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinalizeTask(ctx, id, "", core.TaskCompleted, core.RunSettled, result, "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"a", "b"} {
+		settle(name, "", "done")
+		settle("reject-"+name, core.TaskKindReview, "CHANGES_REQUESTED", name)
+		settle("fix-"+name, "", "fixed", name, "reject-"+name)
+	}
+	settle("approve-b", core.TaskKindReview, "APPROVE", "fix-b")
+	v := get("fix-a/evidence", 200)
+	pending := map[string]bool{}
+	for _, item := range v["review_gates"].([]any) {
+		g := item.(map[string]any)
+		pending[g["task_id"].(string)] = g["needs_reverify"].(bool)
+	}
+	if v["needs_reverify"] != true || len(pending) != 3 || !pending["reject-a"] || pending["reject-b"] {
+		t.Fatal(v)
+	}
+	settle("approve-a", core.TaskKindReview, "APPROVE", "fix-a")
+	if v = get("turn/evidence", 200); v["needs_reverify"] != false {
+		t.Fatal(v)
+	}
+}
+
 func TestTurnEvidenceSourcesAndRefresh(t *testing.T) {
 	db, get, create := turnFixture(t)
 	ctx := context.Background()

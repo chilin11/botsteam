@@ -129,6 +129,8 @@ func tosData(v any) bool {
 	return false
 }
 
+var creditBanner = regexp.MustCompile(`(?i)^(?:⚠\x{fe0f}?\s*)?` + piruntime.LowAICredits + `(?:[.!](?:\s+.*)?)?$`)
+
 var inlineErrorLine = regexp.MustCompile(`^⚠\x{fe0f}?\s+(?:NOT_FOUND|RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|PERMISSION_DENIED|UNAUTHENTICATED|UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|INVALID_ARGUMENT|FAILED_PRECONDITION|ABORTED)\s+\(code\s+[45]\d\d\):\s+\S[^\n]*$`)
 
 // inlineTurnError recognizes agy's standalone upstream error banner when agy
@@ -140,7 +142,7 @@ func inlineTurnError(text string) string {
 	if trimmed == "" || len(trimmed) > 2048 || strings.ContainsRune(trimmed, '\n') {
 		return ""
 	}
-	if !inlineErrorLine.MatchString(trimmed) {
+	if !creditBanner.MatchString(trimmed) && !inlineErrorLine.MatchString(trimmed) {
 		return ""
 	}
 	return trimmed
@@ -156,10 +158,10 @@ func classify(text string, refusal bool) string {
 	// Keep only the parsed delay, in a fixed phrase piruntime reads back.
 	resets := ""
 	if d := piruntime.ResetDelay(text); d > 0 {
-		resets = " Resets in " + d.Round(time.Second).String() + "."
+		resets = " Resets in " + ((d + time.Second - 1) / time.Second * time.Second).String() + "."
 	}
 	switch {
-	case refusal || strings.Contains(upper, "QUOTA_EXHAUSTED"):
+	case refusal || strings.Contains(upper, "QUOTA_EXHAUSTED") || strings.Contains(strings.ToLower(text), piruntime.LowAICredits):
 		return "429 QUOTA_EXHAUSTED: Antigravity quota for this period is used up." + resets
 	case strings.Contains(upper, "VALIDATION_REQUIRED"):
 		return "403 VALIDATION_REQUIRED: verify the Google account in Antigravity, then retry"

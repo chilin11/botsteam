@@ -12,6 +12,9 @@ import (
 // Role tool groups control native tool availability, not the host OS account.
 // Plugins/MCP retain their independent approvals; shell is not a file sandbox.
 func (r Run) AllowsTool(name string) bool {
+	if r.IsSideChat() {
+		return name == "read" && r.sideChat.read
+	}
 	if r.ReviewOnly && !ReviewTool(name) {
 		return false
 	}
@@ -26,6 +29,11 @@ func (r Run) AllowsTool(name string) bool {
 		}
 		grant, ok := r.Context.Value(repoMapKey{}).(repoMapGrant)
 		return ok && grant.identity != nil && grant.root == r.Root && core.AllowsToolCapability(r.ToolCapabilities, "files")
+	case "read_batch", "code_context", "test_impact", "git_inspect", "apply_patch":
+		if r.WorkspaceMissing != "" {
+			return false
+		}
+		group = "files"
 	case "read", "write", "edit", "grep", "find", "ls", "code_query":
 		group = "files"
 	case "bash", "powershell", "task_wait", "task_stop", "preview_service":
@@ -55,13 +63,16 @@ func readOnlyBlockedTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "write", "edit", "bash", "powershell", "task_stop", "preview_service", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
+	case "write", "edit", "apply_patch", "git_inspect", "bash", "powershell", "task_stop", "preview_service", "computer_action", "plugin_call", "plugin_list", "memory_save", "memory_forget", "skill_save", "tool_search", "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource":
 		return true
 	}
 	return false
 }
 
 func (r Run) AllowsPermission(capability string) bool {
+	if r.IsSideChat() {
+		return capability == "file_read" && r.sideChat.read
+	}
 	if r.ReviewOnly && capability != "file_read" {
 		return false
 	}

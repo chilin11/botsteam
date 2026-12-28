@@ -28,6 +28,7 @@
   },
   "requiredFiles": ["pi.exe", "package.json", "README.md", "CHANGELOG.md", "photon_rs_bg.wasm"],
   "requiredDirectories": ["theme", "assets", "export-html", "docs", "examples", "native/win32/prebuilds/win32-x64"],
+  "excluded": ["examples/extensions/doom-overlay"],
   "provenanceFile": "botsteam-provenance.json",
-  "notes": "Pins match resources/pi-engine/darwin.json and the official release API/SHA256SUMS. Upstream ARM64 availability is not native BotsTeam ARM64 validation. Always unpack and ship the complete x64 archive, not pi.exe alone."
+  "notes": "Pins match resources/pi-engine/darwin.json and the official release API/SHA256SUMS. Upstream ARM64 availability is not native BotsTeam ARM64 validation. Always unpack and ship the complete x64 archive apart from `excluded` (GPL-2.0 doomgeneric binaries), not pi.exe alone."
 }

@@ -37,15 +37,15 @@ func remoteToolNames(t *core.Task, emp *core.Employee, remoteOS string) []string
 		}
 		return allowed
 	}
-	tools := []string{"todo_write", "ask_user", "memory_list", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "GenerateImages", "web_search"}
+	tools := []string{"todo_write", "ask_user", "memory_list", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "GenerateImages", "web_search", "web_fetch"}
 	if !t.ReadOnly {
 		tools = append(tools, "memory_save", "memory_forget", "skill_save")
 	}
 	if core.AllowsToolCapability(caps, "files") {
 		if t.ReadOnly {
-			tools = append(tools, "read", "ls", "grep", "find", "code_query")
+			tools = append(tools, "read", "ls", "grep", "find", "code_query", "read_batch", "code_context", "test_impact")
 		} else {
-			tools = append(tools, "read", "write", "edit", "ls", "grep", "find", "code_query")
+			tools = append(tools, "read", "write", "edit", "ls", "grep", "find", "code_query", "read_batch", "code_context", "test_impact", "git_inspect", "apply_patch")
 		}
 	}
 	// Only the POSIX SSH shell has a remote executor. Never activate native PowerShell.
@@ -110,7 +110,7 @@ func (s *Server) PrepareRemoteRun(ctx context.Context, task *core.Task, project 
 		ownedPaths = s.engine.TaskOwnedPaths(ctx, task)
 		autoApprove = s.engine.AutoApproveTask(ctx, task)
 	}
-	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly, AutoApprove: autoApprove}
+	run := permissions.Run{RunID: runID, TaskID: task.ID, TaskTitle: task.Title, ProjectID: project.ID, EmployeeID: emp.ID, Root: permissions.RemoteRootKey(target.AuthorityID, target.RootIdentity), SSH: permissions.SSHWorkspace{AuthorityID: target.AuthorityID, RootIdentity: target.RootIdentity, CanonicalRoot: target.CanonicalRoot}, ToolCapabilities: emp.ToolCapabilities, OwnedPaths: ownedPaths, ReadOnly: readOnly, ReviewOnly: reviewOnly, AutoApprove: autoApprove}
 	cwdDir := "ssh-agent-cwd"
 	if acp {
 		cwdDir = "ssh-acp-cwd"

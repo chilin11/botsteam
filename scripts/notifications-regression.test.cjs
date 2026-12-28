@@ -245,6 +245,19 @@ test('relaunch: the catch-up round after start is silent, later rounds deliver',
   assert.deepEqual(relaunched.shown.map(n => n.id), [c(4)]);
 });
 
+test('observers hear every round once, and only a fully read state counts as complete', async () => {
+  const h = harness(), heard = [];
+  h.sync.observe(() => { throw new Error('observer'); });
+  const leave = h.sync.observe(complete => heard.push([complete, h.sync.polling]));
+  h.queue(json(200, page({ reset: true, cursor: c(1), more: true })), json(200, page({ cursor: c(2) })));
+  const [first, shared] = [h.sync.poll(), h.sync.poll()];
+  assert.equal(first, shared); assert.equal(await first, true);
+  h.queue(json(503, {})); assert.equal(await h.sync.poll(), false);
+  h.queue(json(200, page({ cursor: c(3), more: true })), json(401, {})); assert.equal(await h.sync.poll(), false, 'a round cut off after its first page is incomplete');
+  assert.deepEqual(heard, [[true, null], [false, null], [false, null]]);
+  leave(); h.queue(json(200, page({ cursor: c(3) }))); await h.sync.poll(); assert.equal(heard.length, 3);
+});
+
 test('two tabs share one cache: a late response cannot move the cursor backwards', async () => {
   const store = new S.MemoryStore();
   const a = harness({ store }), b = harness({ store });
@@ -348,10 +361,13 @@ test('desktop accepts only status enums and opaque references; all visible text 
   assert.equal(N.noticeText(notice({ id: 'p:r', status: 'permission_pending' }), false).title, '需要你授权');
   assert.equal(N.noticeText(notice({ id: 'c:r', status: 'credential_pending', project_id: '', conversation_id: '' }), false).body, '', 'no owner: location omitted');
   assert.match(N.noticeText(notice({ conversation_id: '', employee_id: 'bot_a' }), false).body, /^项目 #[0-9a-f]{4} · 单聊 #[0-9a-f]{4}$/);
-  // Web and desktop share one vocabulary.
-  const window = {}; vm.runInNewContext(read('web/notification-sync.js'), { window });
-  const web = read('web/notifications.js');
-  for (const [key, [zh, en]] of Object.entries(N.WORDS)) assert.ok(web.includes(`${key}: ["${zh}", "${en}"]`) || web.includes(`${key}: ["${zh}", "${en}"],`), key);
+  // The web has no notification list. Keep the OS vocabulary and sync enums aligned.
+  assert.deepEqual(N.WORDS, {
+    permission_pending: ['需要你授权','Needs your approval'], question_pending: ['需要你回答','Needs your answer'],
+    credential_pending: ['需要凭据','Credentials needed'], loop_waiting: ['Loop 等待处理','Loop needs attention'],
+    completed: ['已完成','Completed'], failed: ['失败','Failed'], interrupted: ['已中断','Interrupted']
+  });
+  assert.deepEqual(Object.keys(N.WORDS).sort(), [...S.ACTION_KINDS,'completed','failed','interrupted'].sort());
 });
 
 function desktopFixture({ origin = 'http://127.0.0.1:8099/', supported = true, showError = null } = {}) {
@@ -491,9 +507,14 @@ test('Electron wiring: narrow IPC behind the trusted-sender check; web Notificat
   assert.match(read('desktop/package.cjs'), /'notifications\.cjs'/);
 });
 
-test('web wiring: inbox, settings tab and scripts load before app.js; plain web never asks for permission', () => {
+test('web wiring: chat dots replace the inbox, settings and scripts load before app.js; plain web never asks for permission', () => {
   const html = read('web/index.html'), app = read('web/app.js'), settings = read('web/settings.js');
-  for (const id of ['btn-sidebar-inbox', 'inbox-badge', 'notifications-modal', 'notifications-body', 'btn-notifications-read-all', 'tab-btn-notifications', 'pane-notifications', 'notification-settings']) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ['btn-sidebar-inbox', 'inbox-badge', 'notifications-modal', 'notifications-body', 'btn-notifications-read-all']) assert.ok(!html.includes(`id="${id}"`), id);
+  assert.doesNotMatch(read('web/quick-jump.js'), /btn-sidebar-inbox/);
+  for (const file of ['web/conversations.js','web/sidebar-recent.js','web/project-rail.js']) assert.match(read(file),/hasUnread/);
+  assert.match(app,/BotsTeamProjectRail\.bots\(/); // the Bot list, dots included, is drawn by project-rail.js
+  assert.match(app,/BotsTeamNotifications\?\.viewed/);
+  for (const id of ['tab-btn-notifications', 'pane-notifications', 'notification-settings']) assert.ok(html.includes(`id="${id}"`), id);
   const at = name => html.indexOf(`src="${name}"`);
   assert.ok(at('notification-sync.js') > 0 && at('notification-sync.js') < at('notifications.js') && at('notifications.js') < at('app.js'));
   assert.ok(html.includes('href="notifications.css"'));
@@ -513,4 +534,47 @@ test('handling an L1 here refreshes the inbox at once (approval, answer, credent
   assert.ok(success('web/questions.js', 'data.status!=="answered"').includes(refresh), 'answer');
   assert.ok(success('web/credentials.js', 'this.resolved.add(id);').includes(refresh), 'credential');
   for (const file of ['web/approvals.js', 'web/questions.js', 'web/credentials.js']) assert.equal(read(file).split(refresh).length, 2, `${file}: one refresh call`);
+});
+
+test('opening a foreground chat reads only its own results and pending items, with no double receipt', async () => {
+  const h = harness(), view = {project_id:'p', conversation_id:'c1'};
+  h.queue(json(200,page({reset:true})), json(200,page({cursor:c(4),items:[result(1),result(2),result(3,'completed',view),result(4,'failed',{...view,project_id:'other'})],pending:[action('q:a',view),action('q:b')]})));
+  await h.sync.poll(); await h.sync.poll();
+  h.set({foreground:false,viewing:view}); await h.sync.readViewed();
+  assert.equal(h.calls.length,2); assert.equal(h.sync.view().unread,6);
+  h.set({foreground:true});
+  let finish;
+  h.queue(()=>new Promise(resolve=>{finish=resolve;}));
+  const reading = h.sync.readViewed(); await h.sync.readViewed();
+  assert.equal(h.calls.length,3);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[2].init.body)),{server_id:SERVER,state:'read',result_ids:[c(1),c(3)],action_ids:['q:a']});
+  h.set({viewing:{project_id:'p',conversation_id:'c2'}});
+  h.queue(json(200,page({cursor:c(5),items:[result(5,'completed',view)],pending:[action('q:a',view),action('q:b')]})));
+  await h.sync.poll(); finish(json(200,{})); await reading;
+  assert.equal(h.sync.view().unread,4);assert.equal(h.sync.view().pendingCount,2);
+  assert.deepEqual(Array.from(h.sync.view().results.filter(row=>row.unread),row=>row.id),[c(5),c(4),c(2)]);
+  assert.deepEqual(h.closed.map(x=>x.id),[c(1),c(3),'q:a']);
+});
+
+test('DM receipts match project and Bot; failures do not lose unread state',async()=>{
+  const h=harness(), view={project_id:'direct_A',conversation_id:'',employee_id:'A'};
+  h.queue(json(200,page({reset:true})),json(200,page({cursor:c(3),items:[result(1,'completed',view),result(2,'failed',{...view,employee_id:'B'}),result(3,'failed',{...view,conversation_id:'different'})]})));
+  await h.sync.poll();await h.sync.poll();h.set({viewing:view});
+  h.queue(json(503,{}));await h.sync.readViewed();assert.equal(h.sync.view().unread,3);
+  h.queue(json(200,{}));await h.sync.readViewed();assert.equal(h.sync.view().unread,2);
+  assert.deepEqual(h.closed.map(x=>x.id),[c(1)]);
+});
+
+test('late poll cannot restore a cleared dot or mark a concurrent result read',async()=>{
+  const h=harness(), view={project_id:'p',conversation_id:'c1'};
+  h.queue(json(200,page({reset:true})),json(200,page({cursor:c(1),items:[result(1)],pending:[action('q:a',view)]})));
+  await h.sync.poll();await h.sync.poll();h.set({viewing:view});
+  let complete;
+  h.queue(()=>new Promise(done=>{complete=done;}),json(200,{}));
+  const late=h.sync.poll();await h.sync.readViewed();
+  h.set({viewing:null});
+  complete(json(200,page({cursor:c(2),items:[result(2,'completed',view)],pending:[action('q:a',view)]})));
+  await late;
+  assert.equal(h.sync.view().unread,1);assert.equal(h.sync.view().results[0].unread,true);
+  assert.equal(h.sync.view().pending[0].unread,false);
 });

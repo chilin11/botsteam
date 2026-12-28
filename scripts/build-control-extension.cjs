@@ -11,7 +11,7 @@
 const fs = require("node:fs"), path = require("node:path"), { stripTypeScriptTypes } = require("node:module");
 
 const directory = path.join(__dirname, "../resources/extensions"), output = path.join(directory, "control.cjs");
-const entry = "control.ts", modules = ["control-mcp.ts", "control-command.ts"]; // dependencies first
+const entry = "control.ts", modules = ["control-mcp.ts", "control-command.ts", "control-side-chat.ts"]; // dependencies first
 const binding = name => `__${name.replace(/\.ts$/, "").replaceAll("-", "_")}`;
 
 function strip(source) {
@@ -32,6 +32,10 @@ function convert(name, read) {
     .replace(/^export default async function \(pi\s*\) \{/m, "exports.default = async function (pi, load) {\n  piImport = load;")
     .replace(/^export function (\w+)/gm, (_, fn) => { exported.push(fn); return `function ${fn}`; })
     .replace(/^export \{([^}]*)\};?/gm, (_, names) => { exported.push(...names.split(",").map(n => n.trim()).filter(Boolean)); return ""; })
+    .replace(/await import\("\.\/([\w-]+\.ts)"\)/g, (_, from) => {
+      if (!modules.includes(from)) throw Error(`${name} imports unknown module ${from}`);
+      return binding(from);
+    })
     // Pi's own packages resolve only through the import() that control-entry.ts passes in.
     .replace(/\bawait import\(/g, "await piImport(");
   const left = body.match(/^\s*(?:import|export)\b.*|\bimport\(.*/m);

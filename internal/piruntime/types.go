@@ -115,6 +115,7 @@ type EffectiveSettings struct {
 	Clamped       bool     `json:"clamped"`
 	SessionID     string   `json:"-"`
 	ACPResumed    bool     `json:"-"`
+	ContextWindow int      `json:"-"`
 }
 
 type EventRecord struct {

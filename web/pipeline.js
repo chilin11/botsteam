@@ -43,9 +43,9 @@
     if (status === "completed") {
       if (work.kind === "review" || task.kind === "review") {
         if (text.startsWith("[Review skipped]")) return { state: "skipped", label: pick(english, "无改动 · 已跳过", "No changes · skipped") };
-        const verdict = text.split("\n", 1)[0].toUpperCase();
-        if (verdict.includes("CHANGES_REQUESTED")) return { state: "changes", label: pick(english, "需要修改", "Changes requested") };
-        if (verdict.includes("APPROVE")) return { state: "approved", label: pick(english, "审查通过", "Approved") };
+        const verdict = text.split("\n", 1)[0].trim().toUpperCase();
+        if (verdict === "CHANGES_REQUESTED" || verdict === "**CHANGES_REQUESTED**") return { state: "changes", label: pick(english, "需要修改", "Changes requested") };
+        if (verdict === "APPROVE" || verdict === "**APPROVE**") return { state: "approved", label: pick(english, "审查通过", "Approved") };
       }
       return { state: "done", label: pick(english, "已完成", "Done") };
     }
@@ -54,14 +54,29 @@
     if (terminal(status)) return { state: "stopped", label: pick(english, "已停止", "Stopped") };
     if (task.control?.user_interrupted) return { state: "stopping", label: pick(english, "停止中", "Stopping") };
     if (phase === "waiting_approval") return { state: "approval", label: pick(english, "等待你的授权", "Awaiting approval") };
-    if (phase === "waiting_input") return { state: "approval", label: pick(english, "等待你的选择", "Waiting for your choice") };
+    if (phase === "waiting_input" || phase === "waiting_question") return { state: "approval", label: pick(english, "等待你的选择", "Waiting for your choice") };
     if (status === "running" && phase === "saving_attachments") return { state: "running", label: pick(english, "保存附件中", "Saving attachments") };
     if (status === "running" && phase === "compacting") return { state: "running", label: pick(english, "压缩上下文中", "Compacting context") };
-    if (status === "running") return phase === "starting" ? { state: "running", label: pick(english, "启动中", "Starting") } : { state: "running", label: pick(english, "执行中", "Working") };
-    const waiting = (work.depends_on || []).map(key => plan.tasks.find(item => item.key === key)).filter(dep => dep && tasksByID.get(dep.task_id)?.status !== "completed");
-    if (waiting.length) return { state: "waiting", label: pick(english, "等待 ", "Waiting for ") + waiting.map(dep => nameOf(dep.assigned_employee_id)).join(" · ") };
+    if (phase === "waiting_quota_reset") return {state:"waiting",label:pick(english,"等待额度重置","Waiting for quota reset")};
+    if (phase === "waiting_children") return {state:"waiting",label:pick(english,"等待子任务交付","Waiting for child tasks")};
+    if (phase === "dispatch_paused" || task.control?.dispatch_paused) return {state:"waiting",label:pick(english,"派工已暂停","Dispatch paused")};
+    if (phase === "conversation_queue") return {state:"queued",label:pick(english,"等待上一条回复","Waiting for the previous reply")};
     if (phase === "workspace_queue") return { state: "queued", label: pick(english, "排队 · 工作区被其他对话占用", "Queued · workspace busy") };
     if (phase === "run_slot_queue") return { state: "queued", label: pick(english, "排队 · 等待空闲执行位", "Queued · waiting for a run slot") };
+    if (status === "running" && phase !== "waiting_dependency") return phase === "starting" ? { state: "running", label: pick(english, "启动中", "Starting") } : { state: "running", label: pick(english, "执行中", "Working") };
+    const declared = new Map((work.depends_on || []).map(key => plan.tasks.find(item => item.key === key)).filter(dep => dep?.task_id).map(dep => [dep.task_id, dep.assigned_employee_id]));
+    for (const id of task.dependency_task_ids || []) if (!declared.has(id)) declared.set(id, "");
+    const waitingOn = [], owners = new Set();
+    for (const [id, fallback] of declared) {
+      const dep = tasksByID.get(id);
+      if (!dep || id === task.id || dep.status === "completed" || !["parent_id","project_id","conversation_id","channel"].every(key => (task[key] || "") === (dep[key] || ""))) continue;
+      waitingOn.push(id);
+      const owner = dep.assigned_employee_id, name = owner && nameOf(owner);
+      const display = fallback && (!name || name === owner) ? nameOf(fallback) : name;
+      if (display) owners.add(display);
+    }
+    if (waitingOn.length || phase === "waiting_dependency") return {state:"waiting", waitingOn,
+      label: owners.size ? pick(english,"等待 ","Waiting for ") + [...owners].join(" · ") : pick(english,"等待前置交付","Waiting for dependencies")};
     return { state: "queued", label: pick(english, "排队中", "Queued") };
   }
 

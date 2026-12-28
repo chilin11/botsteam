@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,21 +22,12 @@ type lineChanges struct {
 }
 
 func concurrentEditWarning(broker *permissions.Broker, run permissions.Run, resource string) string {
-	if broker == nil {
+	rel, err := filepath.Rel(run.Root, resource)
+	if err != nil {
 		return ""
 	}
-	owner, ok := broker.FileOwner(run, resource)
-	if !ok {
-		return ""
-	}
-	verb := "actively modifying"
-	if owner.Declared {
-		verb = "assigned to edit"
-	}
-	if owner.TaskTitle != "" {
-		return fmt.Sprintf("Note: parallel teammate %s (%s: %q) is %s this file; contents may still change until that task finishes.", owner.EmployeeID, owner.TaskID, owner.TaskTitle, verb)
-	}
-	return fmt.Sprintf("Note: parallel teammate %s (%s) is %s this file; contents may still change until that task finishes.", owner.EmployeeID, owner.TaskID, verb)
+	rel = filepath.ToSlash(rel)
+	return broker.ReadConflicts(run, []string{rel})[rel]
 }
 
 func observedLineChanges(before, after string) *lineChanges {
@@ -380,6 +370,7 @@ func (s *Server) serveRuntimeFile(ctx context.Context, w http.ResponseWriter, r 
 		return
 	}
 	success = true
+	s.invalidateReadCachePath(run.ProjectID, "local", run.Root, filepath.ToSlash(name))
 	result := map[string]any{"ok": true, "path": args.Path}
 	// Capture while the file lease is held, only after successful publication.
 	// Receipt storage is best-effort; its failure must never replay a real write.

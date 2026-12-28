@@ -148,7 +148,7 @@ test('review allows directory lookup without loading write, shell or external to
 });
 
 test('memory failures expose only fixed codes and reasons, not host text',async()=>{
-  for(const [status,code,reason,want] of [[409,'conflict','employee_core_limit','employee_core_limit'],[400,'invalid_input','summary_sync_required','summary_sync_required'],[400,'invalid_input','possible_credential','possible_credential'],[400,'invalid_input','private reason','unavailable'],[503,'private code','unknown','unavailable']]){
+  for(const [status,code,reason,want] of [[409,'conflict','employee_core_limit','employee_core_limit'],[400,'invalid_input','summary_sync_required','summary_sync_required'],[400,'invalid_input','summary_invalid','without semicolons'],[400,'invalid_input','possible_credential','possible_credential'],[400,'invalid_input','private reason','unavailable'],[503,'private code','unknown','unavailable']]){
     const f=await fixture({dispatch:()=>[status,{code,reason,error:'private SQL text'}]});
     await assert.rejects(f.tools.get('memory_save').execute('save',{title:'a',content:'b'}),err=>err.message.includes(want)&&!err.message.includes('private'));
     await assert.rejects(f.tools.get('memory_search').execute('find',{query:'abc'}),/Memory search unavailable/);
@@ -176,6 +176,55 @@ test('post-edit syntax diagnostics are model text only, never file details',asyn
   }
 });
 
+test('normal writes embed bounded test suggestions once; failures and cancellation never replay writes',async()=>{
+  const nested=[], writes=[];
+  const f=await fixture({env:{BOTSTEAM_DEFER_TOOLS:'1'},dispatch(route,body){
+    if(route==='validate-tool-arguments')return [200,{args:body.args}];
+    assert.equal(route,'file');
+    writes.push(body.args.path);
+    return [200,{ok:true,impact_path:body.args.path,changes:{added:1,removed:0}}];
+  }});
+  const ctx={async executeTool(name,args,options){
+    nested.push([name,args.files[0],args.scope,!!options.signal]);
+    if(args.files[0]==='b.go')throw new Error('offline');
+    if(args.files[0]==='c.go')return {isError:true};
+    const argv=args.files[0]==='d.go'?['x'.repeat(1800)]:['go','test','./pkg'];
+    return {result:{content:[{type:'text',text:JSON.stringify({incomplete:false,suggested_checks:[{cwd:'.',argv}]})}]}};
+  }};
+  const write=f.tools.get('write');
+  for(const [i,path] of ['a.go','a.go','b.go','c.go','skip.md','cancel.go','d.go','e.go'].entries()){
+    const result=await write.execute(String(i),write.prepareArguments({path,content:'ok'}),path==='cancel.go'?AbortSignal.abort():undefined,undefined,ctx);
+    assert.equal(result.content[0].text,'ok');
+    assert.equal(result.content.length,i===0?2:1);
+    if(i===0)assert.match(result.content[1].text,/suggested_not_run/);
+  }
+  assert.equal(writes.length,8);
+  assert.deepEqual(nested,['a.go','b.go','c.go','d.go'].map(p=>['test_impact',p,'direct',true]));
+});
+
+test('pairing is offered once on managed Bash only, never at the cost of the check itself',async()=>{
+  for(const managed of [false,true]) {
+    const f=await fixture({managed,restored:['read','bash','write'],dispatch(route,body){
+      if(route==='validate-tool-arguments')return [200,{args:body.args}];
+      assert.equal(route,'file');
+      return [200,{ok:true,impact_path:body.args.path,changes:{added:1,removed:0}}];
+    }});
+    const ctx={async executeTool(name,{files}){
+      assert.equal(name,'test_impact');
+      const argv=['go','test',files[0]==='wide.go'?'x'.repeat(1340):'./pkg'];
+      return {result:{content:[{type:'text',text:JSON.stringify({incomplete:false,suggested_checks:[{cwd:'.',argv}]})}]}};
+    }};
+    const write=f.tools.get('write');
+    for(const path of ['wide.go','a.go','b.go']) {
+      const r=await write.execute(path,write.prepareArguments({path,content:'ok'}),undefined,undefined,ctx);
+      const hint=JSON.parse(r.content[1].text).test_impact;
+      assert.equal(hint.status,'suggested_not_run');
+      assert.equal(!!hint.same_turn,managed&&path==='a.go');
+      assert.ok(Buffer.byteLength(JSON.stringify(hint))<=1536);
+    }
+  }
+});
+
 test('delegate_tasks declares optional changes or content review scope',async()=>{
   const f=await fixture({env:{BOTSTEAM_TOOLSET:'leader',BOTSTEAM_TOOL_CAPABILITIES:'["planning"]'},dispatch:()=>[200,{}]});
   const schema=f.tools.get('delegate_tasks').parameters;
@@ -184,13 +233,13 @@ test('delegate_tasks declares optional changes or content review scope',async()=
 });
 
 test('SSH discovery, restored tools and codemode stay inside the registered role catalog',async()=>{
-  const catalog=['read','grep','write','edit','bash','code_query','task_history','task_result','skill_list','ask_user','web_search'];
+  const catalog=['read','grep','write','edit','bash','code_query','task_history','task_result','skill_list','ask_user','web_search','web_fetch'];
   const denied=['plugin_list','plugin_call','mcp__a__t','powershell','computer_action','repo_map','context_compact','delegate_tasks','memory_save'];
   const env={BOTSTEAM_SSH_TOOLS:JSON.stringify(catalog),BOTSTEAM_DEFER_TOOLS:'1',BOTSTEAM_CODEMODE:'1',BOTSTEAM_MCP_CONFIG:'/never',BOTSTEAM_REPO_MAP_ENABLED:'1'};
   const f=await fixture({env,restored:[...denied,'task_history'],mcpDefersTools:true,dispatch:()=>[403,{error:'denied'}]});
   for(const hook of f.hooks.session_start)await hook({},{});
   for(const name of ['code_query','task_result','task_history','skill_list'])assert.equal(f.tools.get(name).exposure,'deferred');
-  assert.deepEqual([...f.active()].sort(),['read','grep','write','edit','bash','ask_user','web_search','task_history','tool_search','codemode'].sort());
+  assert.deepEqual([...f.active()].sort(),['read','grep','write','edit','bash','ask_user','web_search','web_fetch','task_history','tool_search','codemode'].sort());
   for(const toolName of denied){
     assert(!f.tools.has(toolName),toolName);
     for(const parentToolCallId of [undefined,'nested'])assert((await f.hooks.tool_call.at(-1)({toolName,parentToolCallId},{}))?.block,toolName);
@@ -258,5 +307,69 @@ test('repo_map requires a frozen Go opt-in, files and ordinary deferred local Pi
     const tool=f.tools.get('repo_map');assert.equal(tool.exposure,'deferred');
     assert.equal((await tool.execute('map',{path:'src'})).content[0].text,'{"entries":["a.go:1"]}');
     assert.equal(f.requests[0].route,'tool');
+  }
+});
+
+test('side chat exposes only proven bridge text reads, never native or deferred tools',async()=>{
+  for(const read of [true,false]){
+    const env={BOTSTEAM_SIDE_CHAT:'run',BOTSTEAM_SIDE_CHAT_CHALLENGE:'once',BOTSTEAM_SIDE_CHAT_READ:read?'1':'0',BOTSTEAM_MCP_CONFIG:'untrusted',BOTSTEAM_CODEMODE:'1',BOTSTEAM_DEFER_TOOLS:'1',BOTSTEAM_TOOLSET:'leader'};
+    const f=await fixture({env,restored:['bash','native','tool_search'],dispatch:route=>route==='side-chat-ready'?[200,{ready:true}]:[200,{text:'bridge only'}]});
+    const expected=read?['read']:[];
+    assert.deepEqual(f.registrations,expected);
+    if(read)await assert.rejects(f.tools.get('read').execute('id',{path:'src/a.go'}),/unavailable/);
+    for(const hook of f.hooks.session_start)await hook({},{});
+    assert.deepEqual([...f.active()],expected);
+    assert.deepEqual(f.requests,[{route:'side-chat-ready',body:{run_id:'run',challenge:'once',tools:expected}}]);
+    for(const name of ['write','bash','tool_search','codemode','delegate_tasks','ask_user','memory_search','web_search','web_fetch','mcp__x','unknown',...(!read?['read']:[])]){
+      assert(f.hooks.tool_call[0]({toolName:name}).block,name);
+    }
+    if(read){
+      const result=await f.tools.get('read').execute('id',{path:'src/a.go'});
+      assert.equal(result.content[0].text,'bridge only');
+      assert.deepEqual(f.requests[1],{route:'side-chat-read',body:{path:'src/a.go'}});
+      f.active().push('bash');
+      await assert.rejects(f.tools.get('read').execute('id',{path:'src/a.go'}),/unavailable/);
+    }
+  }
+});
+
+test('task_result advertises the same compact paging contract to Pi and ACP',async()=>{
+  const f=await fixture({env:{BOTSTEAM_TOOLSET:'leader'}});
+  const pi=f.tools.get('task_result');
+  const acp=JSON.parse(fs.readFileSync(path.join(__dirname,'../internal/sshmcp/coordinator_tools.json'),'utf8')).find(row=>row.tool.name==='task_result');
+  assert.equal(acp.role,'shared');
+  assert.equal(pi.description,acp.tool.description);
+  assert.deepEqual(JSON.parse(JSON.stringify(pi.parameters)),acp.tool.inputSchema);
+  for(const phrase of ['reply_only=true','partial_output','6000','8000','next_reply_offset > 0','completed upstream siblings'])assert(pi.description.includes(phrase),phrase);
+  assert.equal(pi.parameters.properties.reply_limit.maximum,8000);
+  assert.equal(pi.parameters.properties.reply_offset.minimum,0);
+  assert(!('dependency_only' in pi.parameters.properties));
+});
+
+test('Pi explains incompatible file and log filters, preserving raw argument checks',async()=>{
+  const f=await fixture({dispatch:(route)=>route==='run-log' ? [400,{error:'invalid_arguments',code:'filters_only_for_files',fields:['glob','context']}] : [400,{error:'invalid_arguments',code:'offset_only_for_logs',fields:['offset']}]});
+  const grep=f.tools.get('grep');
+  await assert.rejects(grep.execute('file',{path:'src',pattern:'x',offset:2}),/Omit offset for files/);
+  await assert.rejects(grep.execute('log',{path:'btlog://'+'a'.repeat(48),pattern:'x',glob:'*.go'}),/Omit glob and context/);
+});
+
+test('new memories can omit revisions or use zero, mismatches receive fixed non-secret guidance',async()=>{
+  const f=await fixture({dispatch:()=>[400,{code:'invalid_input',reason:'revision_pair_required',error:'PRIVATE'}]});
+  const save=f.tools.get('memory_save');
+  assert.equal(save.parameters.properties.expected_revision.minimum,0);
+  await assert.rejects(save.execute('bad',{title:'x',content:'x',expected_revision:1}),err=>/omit replaces_id and expected_revision/.test(err.message)&&!err.message.includes('PRIVATE'));
+});
+
+
+test('public page fetch stays on the permissioned host bridge for local and SSH Pi',async()=>{
+  for (const env of [{},{BOTSTEAM_SSH_TOOLS:'["web_fetch"]'}]) {
+    const args={url:'https://go.dev/doc/',max_chars:512,max_age_hours:0};
+    const f=await fixture({env,dispatch:()=>[200,{provider:'Keenable',content:'# Documentation',truncated:true,untrusted:true}]});
+    const tool=f.tools.get('web_fetch');
+    assert.equal(tool.parameters.additionalProperties,false);
+    assert.equal(tool.parameters.properties.max_chars.maximum,20000);
+    const result=await tool.execute('fetch1',args);
+    assert.deepEqual(f.requests,[{route:'tool',body:{name:'web_fetch',call_id:'fetch1',args}}]);
+    assert.equal(JSON.parse(result.content[0].text).content,'# Documentation');
   }
 });

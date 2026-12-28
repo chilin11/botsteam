@@ -165,7 +165,7 @@ func (s *Store) AttachDirectorylessChat(ctx context.Context, employeeID, project
 	if _, err = tx.ExecContext(ctx, `UPDATE projects SET settings_json=?,updated_at=? WHERE id=?`, string(raw), now, p.ID); err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitMobileHistory(ctx, tx); err != nil {
 		return nil, err
 	}
 	return &DirectAttachment{ProjectID: projectID, ConversationID: conversationID, EmployeeID: employeeID}, nil

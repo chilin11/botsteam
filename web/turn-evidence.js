@@ -31,18 +31,19 @@
     return { ...data, local_restore_pending: true, needs_reverify: true, review_gates: (data.review_gates || []).map(gate => gate?.verdict === "APPROVE" ? { ...gate, needs_reverify: true } : gate) };
   }
 
-  // "" | approved | historical | reverify | changes | skipped | running | unknown
+  // "" | approved | historical | reverify | changes | skipped | partial | running | unknown
   // "historical": an APPROVE that predates a restore — kept visible, no longer current.
   function gateState(data) {
     const gates = data?.review_gates || [], restored = restoreState(data);
     if (!gates.length) return "";
     if (gates.some(gate => gate.verdict === "CHANGES_REQUESTED" && gate.needs_reverify)) return "reverify";
     if (!restored && (data.needs_reverify || gates.some(gate => gate.needs_reverify))) return "reverify";
-    if (gates.some(gate => gate.verdict === "APPROVE")) return restored ? "historical" : "approved";
-    if (gates.some(gate => gate.verdict === "CHANGES_REQUESTED")) return "changes";
     if (gates.some(gate => !terminal(gate.status))) return "running";
-    if (gates.some(gate => gate.verdict === "skipped")) return "skipped";
-    return "unknown";
+    if (gates.some(gate => gate.status !== "completed" || !["APPROVE", "CHANGES_REQUESTED", "skipped"].includes(gate.verdict))) return "unknown";
+    const approved = gates.some(gate => gate.verdict === "APPROVE");
+    if (gates.some(gate => gate.verdict === "CHANGES_REQUESTED" && (!approved || gate.needs_reverify !== false))) return "changes";
+    if (gates.some(gate => gate.verdict === "skipped")) return approved ? "partial" : "skipped";
+    return restored ? "historical" : "approved";
   }
 
   function counts(data) {
@@ -73,10 +74,11 @@
     }
     if (c.browser) parts.push(t(`浏览器 ${c.browser} 次`, `Browser ${c.browser}×`));
     if (c.self) parts.push(t(`${c.self} 项成员自报`, `${c.self} member-reported`));
-    const gate = { approved: t("审查 通过", "Review approved"), historical: historicalApproval(c.restore, english), reverify: t("审查 需修改 · 待复验", "Review: changes requested · re-check pending"), changes: t("审查 需修改", "Review: changes requested"), skipped: t("审查 已跳过", "Review skipped"), running: t("审查 进行中", "Review in progress"), unknown: t("审查 结论未知", "Review verdict unknown") }[c.gate];
+    const gate = { approved: t("审查 通过", "Review approved"), historical: historicalApproval(c.restore, english), reverify: t("审查 需修改 · 待复验", "Review: changes requested · re-check pending"), changes: t("审查 需修改", "Review: changes requested"),
+      partial: t("部分审查已跳过", "Some reviews skipped"), skipped: t("审查 已跳过", "Review skipped"), running: t("审查 进行中", "Review in progress"), unknown: t("审查 结论未知", "Review verdict unknown") }[c.gate];
     if (gate) parts.push(gate);
     if (restoreLabel) parts.push(restoreLabel);
-    const tone = restoreLabel || c.gate === "reverify" || c.gate === "changes" || c.failed ? "attention" : c.running ? "running" : "neutral";
+    const tone = restoreLabel || ["reverify", "changes", "unknown", "partial"].includes(c.gate) || c.failed ? "attention" : c.running || c.gate === "running" ? "running" : "neutral";
     return { title: t("检查", "Checks"), meta: parts.join(" · "), tone, counts: c };
   }
 
@@ -89,7 +91,7 @@
     if (c.unknown) reasons.push(t(`${c.unknown} 项命令状态未知`, `${c.unknown} command status${c.unknown === 1 ? "" : "es"} unknown`));
     if (c.running) reasons.push(t(`${c.running} 项命令仍在运行`, `${c.running} command${c.running === 1 ? "" : "s"} still running`));
     const gate = { reverify: t("审查要求修改，待复验", "review requested changes; re-check pending"), changes: t("审查要求修改", "review requested changes"), skipped: t("审查已跳过（不是批准）", "review was skipped (not an approval)"),
-      running: t("审查仍在进行", "review still in progress"), unknown: t("审查结论未知", "review verdict unknown"), historical: t("审查批准发生在还原之前，待复验", "the approval predates a restore; re-check pending") }[c.gate];
+      partial: t("部分审查已跳过，不能视为全部批准", "some reviews were skipped; approval is incomplete"), running: t("审查仍在进行", "review still in progress"), unknown: t("审查结论未知", "review verdict unknown"), historical: t("审查批准发生在还原之前，待复验", "the approval predates a restore; re-check pending") }[c.gate];
     if (gate) reasons.push(gate);
     else if (c.restore) reasons.push(t("文件还原后检查待复验", "checks need re-checking after a restore"));
     if (data?.truncated) reasons.push(t("检查记录不完整", "check records are incomplete"));
@@ -111,15 +113,17 @@
   }
   function gateLabel(gate, english, restored = "") {
     const t = (zh, en) => english ? en : zh;
+    if (!terminal(gate.status)) return t("审查进行中", "Review in progress");
+    if (gate.status !== "completed") return t("结论未知", "Verdict unknown");
     if (gate.verdict === "APPROVE" && restored && gate.needs_reverify !== false) {
       if (restored === "pending" || restored === "uncertain") return t("历史结论：批准（还原状态待确认）· 待核验", "Earlier verdict: approve (restore state unconfirmed) · to be verified");
       if (restored === "reconciled") return t("历史结论：批准（对账前）· 待复验", "Earlier verdict: approve (before reconciliation) · re-check pending");
       return t("历史结论：批准（还原前）· 待复验", "Earlier verdict: approve (before the restore) · re-check pending");
     }
     if (gate.verdict === "APPROVE") return t("审查结论：批准", "Verdict: approve");
-    if (gate.verdict === "CHANGES_REQUESTED") return gate.needs_reverify ? t("要求修改 · 待复验", "Changes requested · re-check pending") : t("要求修改 · 已有后续批准", "Changes requested · later approved");
+    if (gate.verdict === "CHANGES_REQUESTED") return gate.needs_reverify !== false ? t("要求修改 · 待复验", "Changes requested · re-check pending") : t("要求修改 · 已有后续批准", "Changes requested · later approved");
     if (gate.verdict === "skipped") return t("已跳过", "Skipped");
-    return terminal(gate.status) ? t("结论未知", "Verdict unknown") : t("审查进行中", "Review in progress");
+    return t("结论未知", "Verdict unknown");
   }
   const clock = (value, english) => { const at = Date.parse(value); return Number.isFinite(at) ? new Date(at).toLocaleString(english ? "en" : "zh", { hour12: false }) : ""; };
   const excerpt = (text, limit) => { const chars = Array.from(String(text || "").trim()); return chars.length > limit ? chars.slice(0, limit).join("") + "…" : chars.join(""); };
@@ -185,10 +189,10 @@
     const historyNote = c.restore === "pending" || c.restore === "uncertain" ? t("还原状态尚未确认，批准保留为历史记录；确认现场并重新审查前不代表当前文件。", "The restore state is unconfirmed; the approval is kept as history and does not vouch for the current files until they are checked and reviewed again.")
       : c.restore === "reconciled" ? t("批准发生在对账之前，保留为历史记录；为保守起见需要重新审查。", "The approval predates the reconciliation and is kept as history; to be safe it needs a new review.")
       : t("批准发生在还原之前，保留为历史记录；还原后的文件需要重新审查。", "The approval predates the restore and is kept as history; the restored files need a new review.");
-    section("review", t(`审查门 · ${c.gates}`, `Review gate · ${c.gates}`), c.gate === "reverify" ? t("有要求修改的结论，需要后续审查批准后才解除待复验。", "Changes were requested; it stays pending until a later review approves.") : c.gate === "historical" ? historyNote : "",
+    section("review", t(`审查门 · ${c.gates}`, `Review gate · ${c.gates}`), c.gate === "reverify" ? t("需针对原问题复验并批准。其他任务通过审查不会解除此提醒。", "The original finding needs a re-check. Approval of an unrelated task does not clear it.") : c.gate === "historical" ? historyNote : "",
       (data?.review_gates || []).map((item, index) => keyed(`gate:${item.task_id || index}`, button => {
         const label = gateLabel(item, english, c.restore);
-        button.dataset.status = item.needs_reverify ? "reverify" : item.verdict === "APPROVE" ? "approved" : "review";
+        button.dataset.status = item.needs_reverify ? "reverify" : item.status === "completed" && item.verdict === "APPROVE" ? "approved" : "review";
         button.replaceChildren(node("span", "turn-evidence-status", label), node("span", "turn-evidence-reason", item.reason || t("未给出理由", "No reason given")), node("span", "turn-evidence-who", [name(item.employee_id), clock(item.at, english)].filter(Boolean).join(" · ")));
         button.setAttribute("aria-label", `${label} · ${name(item.employee_id)} · ${t("查看审查原文", "View review")}`);
         inspect(button, item.task_id);

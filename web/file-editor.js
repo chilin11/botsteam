@@ -26,6 +26,7 @@
     #diffSafety = null;
     #targetLine = 0;
     #diffMetaKey = "";
+    #diffShown = false;
 
     constructor(options) { this.options = options; }
     // Session workspace (phase 2): reads carry the conversation's selector; a
@@ -34,9 +35,31 @@
     workspaceToken() { return this.workspace()?.token() || ""; }
     workspaceQuery() { return this.workspace()?.query() || ""; }
     fileKey(path) { return this.workspace()?.cacheKey(path) || JSON.stringify([this.options.project()?.id || "", "", "", 0, String(path)]); }
-    // The selection changed (switch, new generation, removal): drop the open file
-    // and diff metadata from the old workspace. A historical turn review stays.
+    // Whether the open file still belongs to the conversation's workspace. A status
+    // that cannot be read (stream reconnect) is not a switch: the last confirmed
+    // selection decides until the next successful read.
+    sameWorkspace() {
+      const ws = this.workspace(), view = ws?.viewState();
+      if (view?.blocked === "status_unavailable") {
+        const entry = ws.current(), status = entry?.status, opened = JSON.parse(this.#file.workspace || "null");
+        if (this.#file.projectID !== this.options.project()?.id || !status && !entry?.absent || status?.mode === "closed") return false;
+        if (status?.mode !== "managed_worktree") return !opened;
+        return !!opened && opened.binding_id === String(status.binding?.id) && opened.generation === Number(status.binding?.generation);
+      }
+      return !view?.blocked && this.#file.key === this.fileKey(this.path);
+    }
+    // The view changed. A real change (switch, new generation, removal) drops the
+    // open file and diff metadata from the old workspace; losing and regaining the
+    // connection keeps both. A historical turn review stays.
     workspaceChanged() {
+      if (this.path && this.sameWorkspace()) {
+        const view = this.workspace()?.viewState();
+        if (view && !view.blocked && !view.pending) {
+          this.#file.workspace = JSON.stringify(view.selector || null);
+          if (this.#mode === "diff" && !this.#diffShown) this.loadDiff(this.path); // its read was cut off
+        }
+        return;
+      }
       this.#openSequence++;
       this.#diffSequence++;
       this.#diffSources = null; this.#diffSafety = null; this.#diffCommit = ""; this.#diffMetaKey = "";
@@ -140,6 +163,7 @@
       const viewer = this.el("diff-viewer"), project = this.options.project();
       if (!viewer || !project || !path) return;
       const projectID = project.id, sequence = ++this.#diffSequence, english = this.english(), fileKey = this.#file.key;
+      this.#diffShown = false;
       diffNotice(viewer, english ? "Loading diff…" : "正在读取改动对比…");
       const ws = this.workspace(), view = ws ? await ws.ready() : null;
       if (sequence !== this.#diffSequence) return;
@@ -201,6 +225,7 @@
           }
         });
         draw();
+        this.#diffShown = true;
         this.#targetLine = 0;
         if (metaReq) {
           metaReq.then(([sources, safety]) => {
@@ -344,6 +369,8 @@
 
     async save() {
       if (this.#turnPane || !this.path || !this.#file.projectID || this.#file.missing || this.#saving) return;
+      const ws = this.workspace(), blocked = ws?.viewState().blocked;
+      if (blocked) { this.options.notice(ws.reason(blocked), true); return; }
       const { projectID, path, version, content: base, key } = this.#file, sequence = this.#openSequence, selector = JSON.parse(this.#file.workspace || "null");
       if (key !== this.fileKey(path)) { this.options.notice(this.english() ? "The conversation's workspace changed; reopen the file before saving." : "会话的工作区已变化，请重新打开文件后再保存。", true); return; }
       const editor = this.el("code-content"), content = editor.value;

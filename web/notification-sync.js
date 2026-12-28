@@ -102,6 +102,19 @@
     return { record, observed, retired: [...new Set(retired)] };
   }
 
+  // A poll started before a successful receipt can finish after it. Receipts
+  // only advance, but never carry them across server, epoch or retention changes.
+  function keepReceipts(record, current) {
+    if (!current || record.server_id !== current.server_id || parseCursor(record.cursor).epoch !== parseCursor(current.cursor).epoch) return;
+    const relevant = new Set(record.items.map(item => item.id));
+    const ignored = new Set(record.ignored), read = new Set(record.read);
+    for (const id of current.ignored) if (relevant.has(id)) ignored.add(id);
+    for (const id of current.read) if (relevant.has(id)) read.add(id);
+    record.ignored = [...ignored]; record.read = [...read].filter(id => !ignored.has(id));
+    const actions = new Set(current.pending.filter(item => item.read).map(item => item.id));
+    for (const item of record.pending) if (actions.has(item.id)) item.read = true;
+  }
+
   class MemoryStore {
     constructor() { this.data = new Map(); this.persistent = false; }
     async get(key) { const value = this.data.get(key); return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
@@ -158,7 +171,8 @@
       this.o = options; this.record = null; this.status = "loading"; this.presence = { desktop_active: false, viewing: [] };
       this.clientID = options.clientID || randomHex(options.crypto); this.lastInput = -Infinity; this.failures = 0;
       this.polling = null; this.timer = null; this.presenceChain = Promise.resolve(); this.presenceKey = ""; this.presenceSent = -Infinity; this.presenceForeground = false;
-      this.stopped = false; this.catchUp = false;
+      this.stopped = false; this.catchUp = false; this.observers = new Set();
+      this.viewReceipts = new Set();
     }
     now() { return this.o.now ? this.o.now() : Date.now(); }
     changed() { try { this.o.onChange?.(); } catch { /* UI refresh failures stay local */ } }
@@ -178,9 +192,15 @@
       const idle = this.o.hiddenInterval && !this.o.bridge?.() && this.o.hidden?.() ? this.o.hiddenInterval : 5000;
       this.timer = this.o.setTimeout(() => this.poll(), Math.max(idle, backoff));
     }
-    // One poller per Sync; overlapping calls share the running round.
+    // fn(complete) after every round: true only when the full state was read. Returns a remover.
+    observe(fn) { this.observers.add(fn); return () => { this.observers.delete(fn); }; }
+    // One poller per Sync; overlapping calls share the running round. Resolves to `complete`.
     poll() {
-      if (!this.polling) this.polling = this.round().finally(() => { this.polling = null; this.schedule(); });
+      let complete = false;
+      if (!this.polling) this.polling = this.round().then(done => (complete = done === true)).finally(() => {
+        this.polling = null; this.schedule();
+        for (const fn of this.observers) try { fn(complete); } catch { /* an observer never stops the sync */ }
+      });
       return this.polling;
     }
     async round() {
@@ -213,7 +233,9 @@
           committed = await this.o.store.update(`server:${record.server_id}`, current => {
             // A baseline may only create the record; never overwrite another tab's.
             const expected = prev && prev.server_id === record.server_id ? prev.cursor : null;
-            return (current?.cursor ?? null) === expected ? record : undefined;
+            if ((current?.cursor ?? null) !== expected) return undefined;
+            keepReceipts(record, current);
+            return record;
           });
           if (committed) await this.o.store.update(`alias:${this.o.origin || ""}`, () => record.server_id);
         } catch { committed = false; }
@@ -224,12 +246,13 @@
           this.changed(); continue;
         }
         if (prev && prev.server_id !== record.server_id) this.closeAll(prev);
+        if (prev !== this.record) keepReceipts(record, this.record);
         this.record = record; this.presence = valid.presence; this.failures = 0;
         this.status = record.gap ? "gap" : "ok";
         for (const id of retired) this.close(id);
         for (const entry of observed) if (this.shouldDeliver(entry)) this.deliver(entry);
         this.changed();
-        if (!valid.more) { this.catchUp = false; return; }
+        if (!valid.more) { this.catchUp = false; return true; }
       }
     }
     async switchServer(prev, cached) {
@@ -286,6 +309,38 @@
       try { await this.o.store.update(`server:${server}`, current => current ? mutate(current) : undefined); this.record = await this.o.store.get(`server:${server}`) || this.record; }
       catch { this.record = mutate({ ...this.record }); }
       this.changed();
+    }
+    // A visible chat is an acknowledgement, not a decision on any pending card.
+    async readViewed() {
+      const record = this.record;
+      if (!record || this.stopped || !["ok", "gap"].includes(this.status) || !this.o.foreground()) return;
+      const view = this.o.viewing();
+      if (!view?.project_id || (!view.conversation_id && !view.employee_id)) return;
+      const epoch = parseCursor(record.cursor).epoch;
+      const key = JSON.stringify([record.server_id, epoch, view.project_id, view.conversation_id, view.employee_id]);
+      if (this.viewReceipts.has(key)) return;
+      const seen = new Set([...record.read, ...record.ignored]);
+      const results = record.items.filter(item => !seen.has(item.id) && matchesView(view, item)).map(item => item.id);
+      const actions = record.pending.filter(item => !item.read && matchesView(view, item)).map(item => item.id);
+      if (!results.length && !actions.length) return;
+      this.viewReceipts.add(key);
+      const current = r => r?.server_id === record.server_id && parseCursor(r.cursor)?.epoch === epoch;
+      try {
+        const response = await this.receipt({result_ids: results, action_ids: actions, state: "read"});
+        if (!response.ok || !current(this.record)) return;
+        const apply = r => {
+          if (!current(r)) return;
+          const ids = new Set(results), pending = new Set(actions);
+          return {...r, read: [...new Set([...r.read, ...r.items.filter(item => ids.has(item.id)).map(item => item.id)])],
+            pending: r.pending.map(item => pending.has(item.id) ? {...item, read: true} : item)};
+        };
+        await this.o.store.update(`server:${record.server_id}`, apply).catch(() => {});
+        if (!current(this.record)) return;
+        this.record = apply(this.record);
+        for (const id of [...results, ...actions]) this.close(id, record);
+        this.changed();
+      } catch { /* Keep unread until the next successful sync. */ }
+      finally { this.viewReceipts.delete(key); }
     }
     async markRead(id) {
       const result = await this.receipt({ id, state: "read" });

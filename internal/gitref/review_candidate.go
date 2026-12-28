@@ -34,7 +34,7 @@ func ConfirmNonGit(ctx context.Context, dir string) bool {
 	}
 	_, err = runGit(ctx, root, nil, 256, "rev-parse", "--is-inside-work-tree")
 	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == 128 && strings.Contains(err.Error(), "fatal: not a git repository") && ctx.Err() == nil
+	return errors.As(err, &exit) && exit.ExitCode() == 128 && errors.Is(err, ErrNotGit) && ctx.Err() == nil
 }
 
 // ReviewCandidate constructs an unreferenced tree from raw bytes. Never use

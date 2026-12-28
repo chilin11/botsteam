@@ -198,6 +198,9 @@ func (s *Server) handleTestMCP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, err.Error())
 		return
 	}
+	if req.Scope != "global" && len(result.Servers) == 1 && result.Servers[0].ID == req.ServerID {
+		s.services.MCP.RememberCatalog(req.ProjectID, req.ServerID, snapshot, result.Catalog)
+	}
 	writeJSON(w, 200, result)
 }
 func (s *Server) mcpSignIn(w http.ResponseWriter, r *http.Request, scope, project, id string, revision int, signIn bool) {

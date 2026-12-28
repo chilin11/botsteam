@@ -27,7 +27,7 @@ func (n *nativeSupervisor) start(cmd *exec.Cmd, startedAt *time.Time) error {
 	n.boot, n.creation = processIdentity(n.pid)
 	return nil
 }
-func (n *nativeSupervisor) terminate() error {
+func (n *nativeSupervisor) terminate(nested bool) error {
 	// The unreaped leader pins the PGID, so a reused unrelated group is never
 	// signalled. macOS returns EPERM for a group whose members are all zombies;
 	// that is only accepted when the group is verified to have no live member.
@@ -42,6 +42,9 @@ func (n *nativeSupervisor) terminate() error {
 			}
 		}
 		return err
+	}
+	if nested {
+		return signal(syscall.SIGKILL)
 	}
 	_ = signal(syscall.SIGTERM)
 	deadline := time.Now().Add(termGrace)

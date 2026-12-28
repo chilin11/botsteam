@@ -26,7 +26,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.view.animation.LinearInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -285,15 +284,20 @@ final class NativeUi {
     private int card() { return card; }
     /** Status dot; pulsing when live. Animation is cancelled when detached. */
     View dot(int color, int size, boolean pulse) {
-        View view = new View(context); view.setBackground(shape(color, size)); view.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
-        if (pulse && ValueAnimator.areAnimatorsEnabled()) {
-            ObjectAnimator animation = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, .3f);
-            animation.setDuration(900); animation.setRepeatMode(ValueAnimator.REVERSE); animation.setRepeatCount(ValueAnimator.INFINITE);
-            view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                @Override public void onViewAttachedToWindow(View v) { animation.start(); }
-                @Override public void onViewDetachedFromWindow(View v) { animation.cancel(); v.setAlpha(1f); }
-            });
-        }
+        View view = pulse ? new View(context) {
+            private ObjectAnimator animation;
+            private void sync() {
+                if (!isShown() || !hasWindowFocus() || getWindowVisibility() != VISIBLE || !ValueAnimator.areAnimatorsEnabled()) { stop(); return; }
+                if (animation != null) return;
+                animation = ObjectAnimator.ofFloat(this, View.ALPHA, 1f, .3f);
+                animation.setDuration(900); animation.setRepeatMode(ValueAnimator.REVERSE); animation.setRepeatCount(ValueAnimator.INFINITE); animation.start();
+            }
+            private void stop() { if (animation != null) { animation.cancel(); animation = null; setAlpha(1f); } }
+            @Override public void onVisibilityAggregated(boolean visible) { super.onVisibilityAggregated(visible); if (visible) sync(); else stop(); }
+            @Override public void onWindowFocusChanged(boolean focus) { super.onWindowFocusChanged(focus); sync(); }
+            @Override protected void onDetachedFromWindow() { stop(); super.onDetachedFromWindow(); }
+        } : new View(context);
+        view.setBackground(shape(color, size)); view.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
         return view;
     }
     EditText field(String hint, int maximum) {
@@ -436,7 +440,17 @@ final class NativeUi {
     static final class Ring extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG), track = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF oval = new RectF();
-        private ObjectAnimator spin;
+        private boolean spinning;
+        private final Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (!spinning || !ValueAnimator.areAnimatorsEnabled()) { stop(); return; }
+                float scale = Build.VERSION.SDK_INT >= 33 ? ValueAnimator.getDurationScale() : 1f;
+                if (scale <= 0) { stop(); return; }
+                double period = 1100.0 * scale;
+                setRotation((float) (360 * (android.os.SystemClock.uptimeMillis() % period) / period));
+                postDelayed(this, 50); // A 20dp status glyph does not need to drive a 120Hz window.
+            }
+        };
         Ring(Context context, int color, float stroke) {
             super(context);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeWidth(stroke); paint.setColor(color);
@@ -450,14 +464,17 @@ final class NativeUi {
             canvas.drawArc(oval, -90, 100, false, paint);
         }
         private void sync() {
-            boolean run = isAttachedToWindow() && getVisibility() == VISIBLE && getWindowVisibility() == VISIBLE && ValueAnimator.areAnimatorsEnabled();
-            if (run && spin == null) {
-                spin = ObjectAnimator.ofFloat(this, View.ROTATION, 0f, 360f);
-                spin.setDuration(1100); spin.setRepeatCount(ValueAnimator.INFINITE); spin.setInterpolator(new LinearInterpolator()); spin.start();
-            } else if (!run && spin != null) { spin.cancel(); spin = null; setRotation(0); }
+            boolean run = isShown() && hasWindowFocus() && getWindowVisibility() == VISIBLE && ValueAnimator.areAnimatorsEnabled();
+            if (run && !spinning) { spinning = true; tick.run(); }
+            else if (!run) stop();
+        }
+        private void stop() {
+            if (!spinning) return;
+            spinning = false; removeCallbacks(tick); setRotation(0);
         }
         @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); sync(); }
-        @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); sync(); }
+        @Override protected void onDetachedFromWindow() { stop(); super.onDetachedFromWindow(); }
+        @Override public void onWindowFocusChanged(boolean focus) { super.onWindowFocusChanged(focus); sync(); }
         @Override protected void onVisibilityChanged(View changed, int visibility) { super.onVisibilityChanged(changed, visibility); sync(); }
         @Override protected void onWindowVisibilityChanged(int visibility) { super.onWindowVisibilityChanged(visibility); sync(); }
     }

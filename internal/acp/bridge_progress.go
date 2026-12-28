@@ -8,12 +8,20 @@ import (
 	"botsteam/internal/piruntime"
 )
 
+const defaultProgressTimeout = 5 * time.Minute
+
 var errNoProgress = errors.New(piruntime.ACPNoProgress)
 
 // One clock spans the initial prompt and all its steers. Neither metering
 // nor a local or native delivery receipt is evidence of model progress.
+// Antigravity ACP does not emit incremental tool_call updates while the model
+// streams large tool-call arguments (e.g., multi-file write_file payloads), so
+// the default window must accommodate multi-minute silent generation.
 func (b *bridge) watchProgress(ctx context.Context, cancel context.CancelCauseFunc) {
 	limit := b.m.root().progressTimeout
+	if limit <= 0 {
+		limit = defaultProgressTimeout
+	}
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	for {

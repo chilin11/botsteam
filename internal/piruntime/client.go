@@ -50,6 +50,7 @@ func (b *safeBuffer) String() string {
 
 // Client owns one process group and one RPC stream. It cannot be restarted.
 type Client struct {
+	sideChat          *sideChatProof
 	observer          *RunObserver
 	firstPromptID     atomic.Pointer[string]
 	firstTextObserved bool // owned by the reader
@@ -246,6 +247,13 @@ func (c *Client) Start(ctx context.Context) error {
 	args := []string{"--mode", "rpc"}
 	args = append(args, session...)
 	args = append(args, "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--system-prompt", c.cfg.SystemPrompt, "--append-system-prompt", "")
+	if c.sideChat != nil {
+		if c.sideChat.read {
+			args = append(args, "--tools", "read")
+		} else {
+			args = append(args, "--no-tools")
+		}
+	}
 	args = append(args, extensionArgs(c.cfg)...)
 	for _, pair := range [][2]string{{"--provider", c.cfg.ProviderID}, {"--model", c.cfg.ModelID}, {"--thinking", c.cfg.ThinkingLevel}} {
 		if pair[1] != "" {
@@ -262,8 +270,11 @@ func (c *Client) Start(ctx context.Context) error {
 			env[k] = v
 		}
 	}
+	c.sideChatEnv(env)
 	for k, v := range c.cfg.Env {
-		env[k] = v
+		if !strings.HasPrefix(strings.ToUpper(k), "BOTSTEAM_SIDE_CHAT") {
+			env[k] = v
+		}
 	}
 	// These must win even over inherited/custom values. Other required provider
 	// environment variables are intentionally preserved (and never logged).
@@ -362,6 +373,14 @@ func (c *Client) supervise() {
 	stopCancel()
 	c.stdoutClosing.Store(true)
 	_ = c.stdout.Close()
+	// Stop's deadline only bounds the caller's wait. A local supervisor still
+	// owns its pinned process group. Publish its final receipt, not the timeout.
+	if c.supervisor != nil && errors.Is(cleanupErr, context.DeadlineExceeded) {
+		cleanupErr = c.supervisor.CleanupError()
+		if cleanupErr == nil {
+			waitErr = c.supervisor.Wait()
+		}
+	}
 	if cleanupErr != nil {
 		c.mu.Lock()
 		c.cleanupErr = errors.Join(ErrCleanupUnknown, cleanupErr)
@@ -532,6 +551,9 @@ func (c *Client) handleExtensionUI(rec EventRecord) {
 }
 
 func (c *Client) SendRaw(record any) error {
+	if c.sideChat != nil {
+		return ErrSideChatProof
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.CommandTimeout)
 	defer cancel()
 	return c.send(ctx, record, nil)
@@ -542,6 +564,11 @@ func (c *Client) Call(ctx context.Context, cmdType string, extra map[string]any,
 }
 
 func (c *Client) call(ctx context.Context, cmdType string, extra map[string]any, beforeWrite func() error, timeouts ...time.Duration) (*EventRecord, error) {
+	if c.sideChat != nil {
+		if err := c.sideChat.checkCommand(cmdType, extra); err != nil {
+			return nil, err
+		}
+	}
 	if cmdType == "prompt" || cmdType == "steer" || cmdType == "follow_up" {
 		if err := c.checkPlanningReady(); err != nil {
 			return nil, err
@@ -593,6 +620,15 @@ func (c *Client) GetState(ctx context.Context) (*State, error) {
 	r, err := c.Call(ctx, "get_state", nil)
 	if err != nil {
 		return nil, err
+	}
+	if p := c.sideChat; p != nil {
+		p.mu.Lock()
+		p.consumed = true // session_start must finish before get_state
+		ready := p.ready && p.ctx.Err() == nil
+		p.mu.Unlock()
+		if !ready {
+			return nil, ErrSideChatProof
+		}
 	}
 	var s State
 	if err = json.Unmarshal(r.Data, &s); err != nil {
@@ -674,6 +710,11 @@ func (c *Client) SetAutoCompaction(ctx context.Context, enabled bool) error {
 	return err
 }
 func (c *Client) SetModelAndThinking(ctx context.Context, provider, modelID, thinkingLevel string) (*EffectiveSettings, error) {
+	effective, _, err := c.setModelAndReadState(ctx, provider, modelID, thinkingLevel)
+	return effective, err
+}
+
+func (c *Client) setModelAndReadState(ctx context.Context, provider, modelID, thinkingLevel string) (*EffectiveSettings, *State, error) {
 	if modelID != "" {
 		extra := map[string]any{"modelId": modelID}
 		if provider != "" {
@@ -684,27 +725,27 @@ func (c *Client) SetModelAndThinking(ctx context.Context, provider, modelID, thi
 			timeout = ACPModelTimeout + 5*time.Second // let the bridge report its own deadline
 		}
 		if _, err := c.Call(ctx, "set_model", extra, timeout); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	levels, err := c.GetAvailableThinkingLevels(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	level := c.runtimeThinking(provider, modelID, thinkingLevel, levels)
 	if _, err := c.Call(ctx, "set_thinking_level", map[string]any{"level": level}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	state, err := c.GetState(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if (modelID != "" && state.Model.ID != modelID) || (provider != "" && state.Model.Provider != provider) {
-		return nil, errors.New("Pi model/provider readback mismatch")
+		return nil, nil, errors.New("Pi model/provider readback mismatch")
 	}
 	return &EffectiveSettings{ProviderID: state.Model.Provider, ModelID: state.Model.ID,
 		ThinkingLevel: state.ThinkingLevel, Supported: levels,
-		Clamped: thinkingLevel != "" && state.ThinkingLevel != thinkingLevel}, nil
+		Clamped: thinkingLevel != "" && state.ThinkingLevel != thinkingLevel}, state, nil
 }
 
 // SubscribeEvents registers a lossy notification channel; full channels skip events.

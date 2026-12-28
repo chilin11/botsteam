@@ -2,6 +2,9 @@ package api
 
 import (
 	"botsteam/internal/browserhost"
+	"botsteam/internal/codeindex"
+	"botsteam/internal/codequery"
+	"botsteam/internal/readbatch"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -34,8 +37,44 @@ type Server struct {
 	turnPatchMu           sync.Mutex // bounds and orders private file-operation receipts
 	notificationActionsMu sync.Mutex // order complete L1 snapshots, GC and receipt writes
 	notificationPresence  notificationPresence
+	sideChatReads         sync.Map // RunID -> *sideChatBudget, removed on Run cancellation
+	sideChatLeases        sync.Map // authenticated SideChatTarget -> renewal channel
 	webSearchMu           sync.Mutex
+	keenable              keenableHandshake
 	webSearchHTTP         *http.Client // optional isolated transport for fixtures
+	toolStateMu           sync.Mutex
+	codeIndex             codeindex.Index
+	codeQueryPool         *codequery.Pool
+	readCache             *readbatch.Cache
+}
+
+func (s *Server) ensureCodeQueryPool() *codequery.Pool {
+	s.toolStateMu.Lock()
+	defer s.toolStateMu.Unlock()
+	if s.codeQueryPool == nil {
+		s.codeQueryPool = codequery.NewPool(4, 120*time.Second)
+	}
+	return s.codeQueryPool
+}
+
+func (s *Server) ensureReadCache() *readbatch.Cache {
+	s.toolStateMu.Lock()
+	defer s.toolStateMu.Unlock()
+	if s.readCache == nil {
+		s.readCache = readbatch.NewCache(256)
+	}
+	return s.readCache
+}
+
+// Close releases server-owned background pools (e.g., pooled language servers).
+func (s *Server) Close() {
+	s.toolStateMu.Lock()
+	pool := s.codeQueryPool
+	s.codeQueryPool = nil
+	s.toolStateMu.Unlock()
+	if pool != nil {
+		pool.Close()
+	}
 }
 
 // NewServer configures HTTP routing using standard library http.NewServeMux.
@@ -61,6 +100,9 @@ func NewServer(s *store.Store, eng *engine.Engine, webFS fs.FS, workspaceRoot ..
 	srv.credentialRoutes()
 	srv.questionRoutes()
 	srv.remoteAccessRoutes()
+	srv.mux.HandleFunc("GET /api/storage", srv.storageStatus)
+	srv.mux.HandleFunc("POST /api/storage/prune", srv.storagePrune)
+	srv.mux.HandleFunc("PUT /api/storage/settings", srv.storageSettings)
 	srv.mux.HandleFunc("GET /api/computer-use/permissions", srv.computerPermissions)
 	srv.mux.HandleFunc("POST /api/computer-use/permissions", srv.computerPermissions)
 	srv.imageGenerationRoutes()
@@ -115,6 +157,7 @@ func (s *Server) routes() {
 	// Employees (Bots)
 	s.mux.HandleFunc("GET /api/employees", s.handleListEmployees)
 	s.mux.HandleFunc("POST /api/employees", s.handleUpsertEmployee)
+	s.mux.HandleFunc("POST /api/employees/batch/compaction", s.handleEmployeeCompaction)
 	s.mux.HandleFunc("PUT /api/employees/{id}", s.handleUpsertEmployee)
 	s.mux.HandleFunc("POST /api/employees/{id}", s.handleUpsertEmployee)
 	s.mux.HandleFunc("DELETE /api/employees/{id}", s.handleDeleteEmployee)
@@ -130,6 +173,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/providers", s.guardSubscriptionProviderID(s.handleSaveProvider))
 	s.mux.HandleFunc("DELETE /api/providers/{id}", s.handleDeleteProvider)
 	s.mux.HandleFunc("POST /api/providers/test", s.handleTestProvider)
+	s.mux.HandleFunc("POST /api/providers/test-inference", s.handleTestInference)
 	// Tasks
 	s.routeWorkflows()
 	s.routeLoopJobs()
@@ -169,6 +213,12 @@ func (s *Server) routes() {
 	s.memoryProjectRoutes()
 	s.memoryManagementRoutes()
 	s.mux.HandleFunc("GET /api/events", s.handleSSEEvents)
+	s.mux.HandleFunc("GET /api/mobile/sync", s.handleMobileSync)
+	s.mux.HandleFunc("GET /api/mobile/events", s.handleMobileEvents)
+	s.mux.HandleFunc("GET /api/mobile/thinking", s.handleMobileThinking)
+	s.mux.HandleFunc("GET /api/side-chat/status", s.sideChatStatus)
+	s.mux.HandleFunc("POST /api/side-chat", s.sideChat)
+	s.mux.HandleFunc("POST /api/side-chat/cancel", s.cancelSideChat)
 
 	// Workspace File Operations
 	s.mux.HandleFunc("GET /api/files", s.handleListFiles)

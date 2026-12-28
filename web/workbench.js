@@ -316,6 +316,7 @@
     }
     if (code) codeDownloads(container, code.textContent, options);
   }
+  const TABS = ["preview", "files", "member"];
   class Workbench {
     constructor(options) { this.options = options; this.sequence = 0; this.projectID = ""; this.files = new Set(); this.filesLoaded = false; this.previewPath = ""; this.tab = "preview"; this.inspectedTaskID = null; this.activity = options.activity ? null : (window.BotsTeamActivity ? new window.BotsTeamActivity.Projection() : null); }
     el(id) { return document.getElementById(id); }
@@ -331,7 +332,7 @@
           pickContext: this.options.pickContext || null, onElementPicked: this.options.elementPicked || null });
         this.nativeBrowser.init();
       }
-      for (const tab of ["preview", "files", "member"]) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
+      for (const tab of TABS) this.el(`workbench-tab-${tab}`)?.addEventListener("click", () => this.select(tab));
       this.el("btn-refresh-files")?.addEventListener("click", this.options.refreshFiles);
       this.el("btn-preview-reload")?.addEventListener("click", () => this.reload());
       this.el("btn-browser-reload")?.addEventListener("click", () => this.reload());
@@ -375,7 +376,7 @@
       this.el("btn-preview-source").disabled = !this.previewPath || isWebUrl(this.previewPath);
     }
     localize() {
-      for (const [tab, zh, en] of [["preview", "浏览器", "Browser"], ["files", "文件", "Files"], ["member", "成员详情", "Member"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
+      for (const [tab, zh, en] of [["preview", "浏览器", "Browser"], ["files", "文件", "Files"], ["member", "成员详情", "Member"], ["side", "旁问", "Side chat"]]) { const b = this.el(`workbench-tab-${tab}`); if (b) b.textContent = this.text(zh, en); }
       const urlInput = this.el("browser-url-input"); if (urlInput) urlInput.placeholder = this.text("输入 http://localhost:3000 或文件路径", "Enter http://localhost:3000 or file path");
       const btnBack = this.el("btn-browser-back"); if (btnBack) btnBack.title = this.text("后退", "Back");
       const btnFwd = this.el("btn-browser-forward"); if (btnFwd) btnFwd.title = this.text("前进", "Forward");
@@ -406,12 +407,36 @@
       if (!same) this.options.notice(this.text("页面已变化，无法定位；发送内容按采样时为准。", "The page has changed and the element can't be located; the message uses the sampled data."));
       return same;
     }
+    // The side-chat tab exists only while this chat has one and is never saved in the layout.
+    // content: its element, or null to remove the tab. Removing returns whether the reader had
+    // it selected; pass that back as `selected` when the chat is shown again.
+    setSidePane(content, selected = false) {
+      if (!content) {
+        const side = this.side; if (!side) return false;
+        this.side = null; if (this.tab === "side") this.select(this.beforeSide, false);
+        side.button.remove(); side.pane.remove(); return side.selected;
+      }
+      if (!this.side) {
+        const button = node("button"), pane = node("section", "workbench-pane"); button.type = "button";
+        button.id = "workbench-tab-side"; pane.id = "workbench-pane-side"; pane.hidden = true;
+        for (const [key, value] of [["role", "tab"], ["aria-selected", "false"], ["aria-controls", pane.id]]) button.setAttribute(key, value);
+        pane.setAttribute("role", "tabpanel"); pane.setAttribute("aria-labelledby", button.id);
+        button.addEventListener("click", () => this.select("side"));
+        this.el("workbench-tab-member").after(button); this.el("workbench-pane-member").after(pane);
+        this.side = {button, pane, selected: false}; this.localize();
+      }
+      if (this.side.pane.children[0] !== content) this.side.pane.replaceChildren(content);
+      if (selected) this.select("side");
+      return true;
+    }
     select(tab, persist = true) {
-      if (!["preview", "files", "member"].includes(tab)) tab = "preview";
+      if (![...TABS, this.side && "side"].includes(tab)) tab = "preview";
       if (tab !== "preview") this.nativeBrowser?.cancelPick();
+      if (tab === "side" && this.tab !== "side") this.beforeSide = this.tab;
+      if (this.side && persist) this.side.selected = tab === "side";
       this.tab = tab; this.options.syncMemberStream?.();
-      if (persist) this.options.layout?.selectTab(tab);
-      for (const key of ["preview", "files", "member"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
+      if (persist && tab !== "side") this.options.layout?.selectTab(tab);
+      for (const key of [...TABS, "side"]) { const b = this.el(`workbench-tab-${key}`); if (b) b.setAttribute("aria-selected", String(key === tab)); const p = this.el(`workbench-pane-${key}`); if (p) p.hidden = key !== tab; }
       const latest = this.el("member-latest-anchor"); if (latest) latest.hidden = tab !== "member";
       if (tab === "member" && this.inspectedTaskID) this.renderMember(this.inspectedTaskID);
     }
@@ -649,6 +674,7 @@
     statusText(status, english, phase = "") {
       if (phase === "cleanup_unknown") return english ? "Interrupted · cleanup unconfirmed" : "已中断 · 清理待核验";
       if (phase === "waiting_cleanup") return english ? "Waiting for remote cleanup" : "等待远端清理";
+      if (status === "running" && phase === "waiting_quota_reset") return english ? "Waiting for quota reset" : "等待额度重置";
       const zhMap = { running: "执行中", completed: "已完成", failed: "失败", cancelled: "已停止", interrupted: "已中断", pending: "排队中" };
       const enMap = { running: "Working", completed: "Done", failed: "Failed", cancelled: "Stopped", interrupted: "Interrupted", pending: "Queued" };
       return (english ? enMap[status] : zhMap[status]) || status;
@@ -682,8 +708,13 @@
       const activity=this.options.activity?.()||this.activity,options=this.messageOptions();options.focus=this.memberPin;options.history=window.BotsTeamMemberHistory?.forTrace(view.trace,activity,this.mainScope(task)?this.mainTasks(task):[task],options);
       if(this.mainScope(task))activity?.renderConversation(view.trace,this.mainTasks(task),options);
       else activity?.renderTask(view.trace,task.id,{...options,status:["cleanup_unknown","waiting_cleanup"].includes(task.phase)?"interrupted":task.status,phase:task.phase});
+      const english=this.options.language()==="en";
+      window.BotsTeamMemberHistory?.updateFailures(view,this.memberScroll,english);
+      if(view.traceTitle) {
+        const runs=activity?.tasks?.get(task.id)?.runs, steps=runs?[...runs.values()].reduce((sum,run)=>sum+run.calls.size,0):0;
+        view.traceTitle.textContent=window.BotsTeamMemberDetail.traceLabel(steps,english);
+      }
       this.memberScroll?.end(true);if(view.fresh&&this.memberPin)window.BotsTeamMemberHistory?.reveal(this.memberScroll,view.trace,this.memberPin);
-      if(view.traceTitle){const runs=activity?.tasks?.get(task.id)?.runs,steps=runs?[...runs.values()].reduce((sum,run)=>sum+run.entries.filter(entry=>entry.kind==="tool").length,0):0;view.traceTitle.textContent=window.BotsTeamMemberDetail.traceLabel(steps,this.options.language()==="en");}
       view.fresh=false;
     }
     async renderMember(taskID) {
@@ -734,6 +765,7 @@
       const cleanup=["cleanup_unknown","waiting_cleanup"].includes(task.phase);
       const statusBadge = node("span", `card-status-badge badge-${cleanup?"interrupted":task.status}`, this.statusText(task.status, english, task.phase));
       nameRow.appendChild(statusBadge);
+      const failureSlot = node("span", "member-failure-slot"); failureSlot.hidden = true; nameRow.appendChild(failureSlot);
       const took = ["running","pending"].includes(task.status) ? "" : window.BotsTeamTeamBlock?.duration((Date.parse(task.updated_at)||0)-(Date.parse(task.created_at)||NaN), english);
       if (took) nameRow.appendChild(node("span", "member-inspector-duration", took));
       const title = node("h3", "member-inspector-title", task.title || (mainScope ? this.text("主会话", "Main chat") : this.text("任务", "Task")));title.title=title.textContent;
@@ -824,9 +856,9 @@
         if (actions.children.length) root.insertBefore(actions, detail ? root.children[1] || null : null);
       }
       const refs = new Map();
-      const liveRoot = previous ? window.BotsTeamChatScroll.updateReadingNode(previous.root, root, refs, new Set(["member-transcript", "member-handoff", "member-inspector-delivery"])) : root;
+      const liveRoot = previous ? window.BotsTeamChatScroll.updateReadingNode(previous.root, root, refs, new Set(["member-transcript", "member-handoff", "member-inspector-delivery", "member-failure-slot"])) : root;
       if (!previous) container.replaceChildren(liveRoot);
-      this.memberView={stamp,taskID,scope,root:liveRoot,trace:refs.get(trace)||trace,open,traceTitle:refs.get(detailRefs?.traceTitle)||detailRefs?.traceTitle,fresh:!previous};
+      this.memberView={stamp,taskID,scope,root:liveRoot,trace:refs.get(trace)||trace,failureSlot:refs.get(failureSlot)||failureSlot,open,traceTitle:refs.get(detailRefs?.traceTitle)||detailRefs?.traceTitle,fresh:!previous};
       for (const [box, ...args] of deliveries) deliveryUI.show(refs.get(box)||box, ...args);
       this.renderTrace(task);
     }

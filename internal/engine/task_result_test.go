@@ -29,7 +29,7 @@ func TestTaskResultFullReplyForLeaderAndTeamMember(t *testing.T) {
 	for _, tc := range []struct {
 		caller    string
 		replyOnly bool
-	}{{parent.ID, false}, {downstream.ID, false}, {downstream.ID, true}} {
+	}{{parent.ID, false}, {parent.ID, true}, {downstream.ID, false}, {downstream.ID, true}} {
 		caller := tc.caller
 		name := caller
 		if tc.replyOnly {
@@ -53,12 +53,19 @@ func TestTaskResultFullReplyForLeaderAndTeamMember(t *testing.T) {
 					t.Fatalf("invalid reply page metadata: %v", result["reply_source"])
 				}
 				if tc.replyOnly {
-					raw, _ := json.Marshal(text)
-					if result["result_summary"] != nil || result["handoff"] != nil || len(raw) > 6<<10 {
+					raw, _ := json.Marshal(result)
+					if result["result_summary"] != nil || result["handoff"] != nil || result["command_evidence"] != nil || result["description"] != nil || len(raw) > 6<<10 {
 						t.Fatal("reply-only page repeated metadata or exceeded transport budget")
 					}
 				} else if result["result_summary"] != summary || result["result_summary_truncated"] != true {
 					t.Fatal("summary compatibility or truncation flag lost")
+				}
+				if offset > 0 {
+					for _, k := range []string{"description", "handoff", "control", "command_evidence", "input_handoff", "user_decisions"} {
+						if _, ok := result[k]; ok {
+							t.Fatal("repeated metadata", k)
+						}
+					}
 				}
 				all.WriteString(text)
 				pages++
@@ -135,7 +142,28 @@ func TestTaskResultFullReplyScopeAndOffsets(t *testing.T) {
 	if err := s.FinalizeTaskWithReply(ctx, child.ID, "", core.TaskCompleted, core.RunSettled, "summary", "", nil, "private full reply🙂"); err != nil {
 		t.Fatal(err)
 	}
-	for _, caller := range []string{parent.ID, outsider.ID, undeclared.ID} {
+	compactArgs := json.RawMessage(`{"task_id":"scoped-reply","reply_only":true}`)
+	for name, mutate := range map[string]func(*core.Task){
+		"cross project": func(c *core.Task) { c.ProjectID = "other-project" },
+		"cross chat":    func(c *core.Task) { c.ConversationID = otherChat.ID },
+		"wrong leader":  func(c *core.Task) { c.AssignedEmployeeID = "bot_architect" },
+		"direct root":   func(c *core.Task) { c.Mode = core.ModeDirect },
+		"read only":     func(c *core.Task) { c.ReadOnly = true },
+		"other parent":  func(c *core.Task) { c.ParentID = "another-root"; c.DependencyTaskIDs = []string{child.ID} },
+	} {
+		caller := *parent
+		mutate(&caller)
+		if _, err := e.taskResult(ctx, &caller, compactArgs); err == nil {
+			t.Fatal("compact reply crossed fence", name)
+		}
+	}
+	if _, err := call(parent.ID, map[string]any{"task_id": child.ID, "reply_only": true, "dependency_only": true}); err == nil {
+		t.Fatal("ACP member catalog inherited root access")
+	}
+	if _, err := call(undeclared.ID, map[string]any{"task_id": child.ID, "reply_only": false}); err == nil {
+		t.Fatal("undeclared sibling bypassed delivery fence")
+	}
+	for _, caller := range []string{outsider.ID, undeclared.ID} {
 		if _, err := call(caller, map[string]any{"task_id": child.ID, "reply_only": true}); err == nil {
 			t.Fatalf("narrow dependency reader did not deny %s", caller)
 		}
@@ -152,11 +180,25 @@ func TestTaskResultFullReplyScopeAndOffsets(t *testing.T) {
 			t.Fatal("cross-chat private result field", key)
 		}
 	}
-	for _, params := range []map[string]any{{"reply_offset": -1}, {"reply_offset": 99999}, {"reply_limit": -1}, {"reply_limit": 8001}} {
+	for _, params := range []map[string]any{{"question_after_event_id": -1}, {"reply_offset": 99999, "reply_only": true}, {"reply_offset": -1}, {"reply_offset": 99999}, {"reply_limit": -1}, {"reply_limit": 8001}} {
 		params["task_id"] = child.ID
 		if _, err := call(parent.ID, params); err == nil {
 			t.Fatal("invalid paging accepted", params)
 		}
+	}
+	runtimeCtx := WithRuntimeRun(ctx, "active-run")
+	for _, id := range []string{undeclared.ID, outsider.ID} {
+		if _, err := e.RuntimeTool(runtimeCtx, id, "task_result", json.RawMessage(`{"task_id":"scoped-reply","reply_only":false}`)); err == nil {
+			t.Fatal("runtime member received coordinator view", id)
+		}
+	}
+	continuation, err := e.RuntimeTool(runtimeCtx, parent.ID, "task_result", json.RawMessage(`{"task_id":"scoped-reply","reply_only":false,"reply_offset":18}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := continuation.(map[string]any)
+	if page["result_summary"] != nil || page["reply"] != "🙂" || page["next_reply_offset"] != 0 {
+		t.Fatal("runtime continuation is not compact", page)
 	}
 	last, err := call(parent.ID, map[string]any{"task_id": child.ID, "reply_offset": 18, "reply_limit": 1})
 	if err != nil || last["reply"] != "🙂" || last["reply_complete"] != true {
@@ -206,29 +248,37 @@ func TestTaskResultExposesFailedRunStreamedText(t *testing.T) {
 	if err := s.FinalizeStartupFailure(ctx, child.ID, "", "Execution failed before a final result", nil, store.PreRunUnknown); err != nil {
 		t.Fatal(err)
 	}
-	var all strings.Builder
-	for offset, pages := 0, 0; ; pages++ {
-		args, _ := json.Marshal(map[string]any{"task_id": child.ID, "reply_offset": offset})
-		value, err := e.RuntimeTool(ctx, parent.ID, "task_result", args)
-		if err != nil {
-			t.Fatal(err)
+	for _, compact := range []bool{false, true} {
+		var all strings.Builder
+		for offset, pages := 0, 0; ; pages++ {
+			args, _ := json.Marshal(map[string]any{"task_id": child.ID, "reply_offset": offset, "reply_only": compact})
+			value, err := e.RuntimeTool(ctx, parent.ID, "task_result", args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := value.(map[string]any)
+			if result["reply_available"] != false || result["reply_complete"] != false || result["partial_output_available"] != true || result["partial_output_run_id"] != "run_new" {
+				t.Fatalf("streamed text must be offered separately from a final reply: %v", result)
+			}
+			if compact {
+				raw, _ := json.Marshal(result)
+				if len(raw) > 6<<10 || result["description"] != nil || result["result_summary"] != nil || result["command_evidence"] != nil {
+					t.Fatal("oversized partial output")
+				}
+			}
+			all.WriteString(result["partial_output"].(string))
+			if result["partial_output_complete"] == true {
+				break
+			}
+			next := result["next_reply_offset"].(int)
+			if next <= offset || pages > 20 {
+				t.Fatal("partial output paging did not advance")
+			}
+			offset = next
 		}
-		result := value.(map[string]any)
-		if result["reply_available"] != false || result["reply_complete"] != false || result["partial_output_available"] != true || result["partial_output_run_id"] != "run_new" {
-			t.Fatalf("streamed text must be offered separately from a final reply: %v", result)
+		if all.String() != report {
+			t.Fatal("partial output lost text or mixed in an earlier Run")
 		}
-		all.WriteString(result["partial_output"].(string))
-		if result["partial_output_complete"] == true {
-			break
-		}
-		next := result["next_reply_offset"].(int)
-		if next <= offset || pages > 20 {
-			t.Fatal("partial output paging did not advance")
-		}
-		offset = next
-	}
-	if all.String() != report {
-		t.Fatal("partial output lost text or mixed in an earlier Run")
 	}
 	rows := []core.Task{{ID: child.ID, ParentID: parent.ID, AssignedEmployeeID: child.AssignedEmployeeID, Status: core.TaskFailed, Title: child.Title}}
 	work, _, err := e.takeoverPacket(ctx, rows, &core.TaskControl{})
@@ -237,5 +287,63 @@ func TestTaskResultExposesFailedRunStreamedText(t *testing.T) {
 	}
 	if len(work) != 1 || work[0].PartialOutputChars != utf8.RuneCountInString(report) {
 		t.Fatalf("takeover does not point at the streamed answer: %+v", work)
+	}
+}
+
+func TestTaskResultCoordinatorEarlierTurnAndCapturedReply(t *testing.T) {
+	e, s, parent, _ := planFixture(t)
+	ctx := t.Context()
+	chat, err := s.CreateConversation(ctx, parent.ProjectID, "same conversation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &core.Task{ID: "prior-root", Mode: core.ModeLeader, ProjectID: parent.ProjectID, AssignedEmployeeID: parent.AssignedEmployeeID, ConversationID: chat.ID, Title: "Earlier turn"}
+	current := *old
+	current.ID = "current-root"
+	child := &core.Task{ID: "prior-child", ParentID: old.ID, Mode: core.ModeDirect, ProjectID: old.ProjectID, ConversationID: chat.ID, AssignedEmployeeID: "bot_architect", Title: "Analysis"}
+	for _, task := range []*core.Task{old, &current, child} {
+		if err := s.CreateTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := &core.Run{ID: "prior-run", TaskID: child.ID, EmployeeID: child.AssignedEmployeeID, Status: core.RunRunning}
+	if err := s.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	answer := strings.Repeat("🙂\x00<>&\"\n\\中", 2300)
+	if err := s.FinalizeTaskWithUnconfirmedReply(ctx, child.ID, run.ID, "summary", "lost receipt", nil, answer, &core.PiFailure{Source: core.PiFailureSourceTransport, Code: core.PiFailureCodeRecordTooLarge, Detail: core.PiFailureDetailSettleMissing, Status: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var all strings.Builder
+	for offset := 0; ; {
+		args, _ := json.Marshal(map[string]any{"task_id": child.ID, "reply_only": true, "reply_limit": 8000, "reply_offset": offset})
+		value, err := e.RuntimeTool(ctx, current.ID, "task_result", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := value.(map[string]any)
+		raw, _ := json.Marshal(result)
+		if len(raw) > 6<<10 || result["reply_available"] != false || result["partial_output_source"] != "captured_message_end_unconfirmed" || result["partial_output_offset"] != offset || result["partial_output_total_chars"] != utf8.RuneCountInString(answer) {
+			t.Fatal("wrong unconfirmed reply page", len(raw), result["reply_unavailable_reason"])
+		}
+		all.WriteString(result["partial_output"].(string))
+		next := result["next_reply_offset"].(int)
+		if next == 0 {
+			break
+		}
+		if next <= offset || next != utf8.RuneCountInString(all.String()) {
+			t.Fatal("invalid cursor", next)
+		}
+		offset = next
+	}
+	if all.String() != answer {
+		t.Fatal("lost escaped or multibyte text")
+	}
+	member := *child
+	member.ID = "member"
+	member.DependencyTaskIDs = []string{child.ID}
+	args := json.RawMessage(`{"task_id":"prior-child","reply_only":true}`)
+	if _, err := e.taskResult(ctx, &member, args); err == nil {
+		t.Fatal("member could read interrupted delivery")
 	}
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"botsteam/internal/core"
 	"botsteam/internal/piruntime"
+	"errors"
 	"time"
 )
 
@@ -29,6 +30,7 @@ type attemptRun struct {
 	nextMarker  sessionMarker // committed only after a settled turn and confirmed cleanup
 	run         *core.Run
 	workflowRan int
+	briefEnd    int // before loop constraints and newly queued user updates
 
 	setup     RunSetup
 	proof     *planningProof
@@ -46,6 +48,11 @@ type attemptRun struct {
 	detector                *StuckDetector
 	stuck                   <-chan struct{}
 
+	releaseLane                            func()
+	compactBase                            *compactBaseline
+	executionStarted                       bool // written by the reliable event pump, read after drain
+	discardClient                          bool
+	rejectedHistory                        string
 	acceptedPi                             piAcceptedInput
 	confirmedPi                            bool
 	remoteReserved, remoteStarted          bool
@@ -55,7 +62,9 @@ type attemptRun struct {
 	finalText, loopFailure                 string
 }
 
-func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employee, root string, coldPi bool, clock *attemptClock) (result error) {
+var errPromptPreparation = errors.New("could not prepare the task prompt; check conversation inputs and retry")
+
+func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employee, root string, coldPi bool, clock *attemptClock, releaseLane func()) (result error) {
 	e.mu.Lock()
 	compacting := e.chatCompactingLocked(t)
 	firstAttempt := j.runID == ""
@@ -76,7 +85,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	runID := core.NewID("run")
 	// Root chat work continues one persisted Pi session; later turns send only what is new.
 	remote := remoteProject(p)
-	a := &attemptRun{e: e, j: j, t: t, p: p, emp: emp, root: root, clock: clock, runID: runID, started: attemptStarted, waitBeforeSnap: waitBeforeSnap, stopBeforeSnap: stopBeforeSnap, remote: remote}
+	a := &attemptRun{releaseLane: releaseLane, e: e, j: j, t: t, p: p, emp: emp, root: root, clock: clock, runID: runID, started: attemptStarted, waitBeforeSnap: waitBeforeSnap, stopBeforeSnap: stopBeforeSnap, remote: remote}
 	if remote {
 		a.plan = e.planLocalSSHSession(j.ctx, t, emp)
 	} else {
@@ -88,10 +97,10 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	}
 	var err error
 	if a.plan, err = e.prepareMainHandover(j.ctx, t, p, emp, a.plan, namespace); err != nil {
-		return err
+		return errors.Join(errMainHandover, err)
 	}
 	if err = e.validateForkPlan(j.ctx, t, emp, a.plan); err != nil {
-		return err
+		return errors.Join(errMainHandover, err)
 	}
 	if emp.IsACPEmployee() && a.plan.dir == "" && a.plan.id == "" {
 		// Correlate this isolated run with the account it opened on. An empty
@@ -108,7 +117,11 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	// Registered before the teardown defer below: rebinds history after Pi closes.
 	missing := &missingSession{root: j.missingRoot, cwd: j.missingRoot}
 	a.missing = missing
-	defer missing.restore(&a.plan, t.ID)
+	defer func() {
+		if !a.retainSession {
+			missing.restore(&a.plan, t.ID)
+		}
+	}()
 	leaderTurn := emp.Role == "leader" && t.Mode == core.ModeLeader
 	if a.plan.kind == sessionDelegated && !leaderTurn {
 		a.plan.kind = sessionNewTurn // only a Leader resumes after delegation
@@ -120,24 +133,25 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 		if coldPi {
 			a.plan.coldPiSession()
 		} else if err = e.preparePiLeaderResume(j.ctx, &a.plan, t.ID, firstAttempt); err != nil {
-			return err
+			return errors.Join(errMainHandover, err)
 		}
 	}
 	a.attemptPromptPlan, err = e.prepareAttemptPrompt(j.ctx, j.missingRoot, t, p, emp, root, a.plan, leaderTurn, coordinatingACP, remote)
 	if err != nil {
-		return err
+		return errors.Join(errPromptPreparation, err)
 	}
 	// A continued session's first call tests whether the provider cache stayed warm.
-	if a.plan.kind != sessionFresh && a.plan.marker.ConfigKey == runCacheKey(emp, a.prompt.system, t, remote) {
+	configKey := runCacheKey(emp, a.prompt.system, t, remote)
+	if a.plan.kind != sessionFresh && a.plan.marker.ConfigKey == configKey {
 		if at, ok := a.plan.lastUsed(); ok {
 			e.cacheWindows.expect(runID, cacheModelKey(emp), at)
 			defer e.cacheWindows.forget(runID)
 		}
 	}
 	if err = a.composePrompt(); err != nil {
-		return err
+		return errors.Join(errPromptPreparation, err)
 	}
-	a.nextMarker = nextSessionMarker(t, a.plan, a.teamSHA, a.rulesSHA, runCacheKey(emp, a.prompt.system, t, remote), a.prompt.workflows != nil)
+	a.nextMarker = nextSessionMarker(t, a.plan, a.teamSHA, a.rulesSHA, configKey, a.prompt.workflows != nil)
 	a.nextMarker.WorkspaceMissing, a.nextMarker.SkillsSHA = a.prompt.workspaceMissing != "", a.prompt.skills.sha
 	if a.plan.kind == sessionDelegated { // a resume prompt carries no workspace status or skills catalog
 		a.nextMarker.WorkspaceMissing, a.nextMarker.SkillsSHA = a.plan.marker.WorkspaceMissing, a.plan.marker.SkillsSHA
@@ -162,11 +176,19 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 	if err != nil {
 		return err
 	}
-	e.runFences.Store(runID, &runEventFence{clock: clock})
-	defer e.runFences.Delete(runID)
-	defer e.cancelRunQuestions(t.ID, runID)
 	observed := attemptObserved(j, root)
 	observed.unsupported = observed.unsupported || nativeACP || remote || missing.root != "" || core.IsDirectorylessProject(p)
+	// Fallback attempts inherit edits, never navigation hints from a failed Run.
+	observed.reads, observed.dispatch = nil, nil
+	if !observed.unsupported && leaderTurn && j.planning == 0 && observed.root == root && leaderReadRoot(t, p, emp, root) != "" {
+		observed.dispatch = &dispatchReads{root: root}
+	}
+	e.runFences.Store(runID, &runEventFence{clock: clock, dispatch: observed.dispatch})
+	defer e.runFences.Delete(runID)
+	defer e.cancelRunQuestions(t.ID, runID)
+	if !observed.unsupported && t.ParentID != "" && t.Kind != core.TaskKindReview && observed.root == root {
+		observed.reads = &deliveryReads{}
+	}
 	a.observed = observed
 	if a.plan.kind == sessionNewTurn || a.plan.kind == sessionDelegated {
 		e.usageUncertain.Store(runID, true) // cleared only after a confirmed baseline
@@ -183,7 +205,7 @@ func (e *Engine) attempt(j *job, t *core.Task, p *core.Project, emp *core.Employ
 
 // composePrompt turns the prepared context into what this session still needs to be told.
 func (a *attemptRun) composePrompt() (err error) {
-	e, j, t, root, runID, remote, nativeACP, coordinatingACP, leaderTurn := a.e, a.j, a.t, a.root, a.runID, a.remote, a.nativeACP, a.coordinatingACP, a.leaderTurn
+	e, j, t, root, runID, remote, nativeACP, coordinatingACP := a.e, a.j, a.t, a.root, a.runID, a.remote, a.nativeACP, a.coordinatingACP
 	switch {
 	case coordinatingACP && a.plan.kind == sessionDelegated:
 		// Full reconstruction is deferred to lazyRebuild until agy proves it
@@ -195,11 +217,15 @@ func (a *attemptRun) composePrompt() (err error) {
 		}
 		a.prompt.full += acpSkillsBrief(a.prompt.skills, a.plan, coordinatingACP)
 	case a.plan.kind == sessionDelegated:
-		resume := e.resumePromptSince
+		resume := e.resumeWithReads
 		if t.PlanFirst {
 			resume = e.structuredResume
 		}
-		if a.prompt.full, a.prompt.deliveryCursor, err = resume(j.ctx, t, a.plan.marker.Deliveries); err != nil {
+		readRoot := ""
+		if !remote && j.missingRoot == "" && j.planning == 0 {
+			readRoot = leaderReadRoot(t, a.p, a.emp, root)
+		}
+		if a.prompt.full, a.prompt.deliveryCursor, err = resume(j.ctx, t, a.plan.marker.Deliveries, readRoot); err != nil {
 			return err
 		}
 	case a.plan.kind == sessionNewTurn:
@@ -216,13 +242,16 @@ func (a *attemptRun) composePrompt() (err error) {
 		}
 		a.prompt.full, a.prompt.deliveryCursor = newTurnPrompt(t, a.prompt, a.team, a.reviewGate, control, a.plan.marker)+notice, nil
 	}
-	a.prompt.full = acpRotationPrompt(j, e.fallbackTurnPrompt(j, t, a.plan, leaderTurn, a.prompt.full))
+	a.briefEnd = len(a.prompt.full)
 	loopSuffix, workflowRan, err := e.loopTurn(j.ctx, t)
 	if err != nil {
 		return err
 	}
 	a.workflowRan = workflowRan
 	a.prompt.full += loopSuffix
+	if j.loopReset != nil {
+		a.prompt.full += "\nResume after the previous round hit a provider limit. Inspect existing changes and receipts before continuing; do not repeat side effects."
+	}
 	if j.planning > 0 {
 		a.prompt.full += "\n\nPLAN FIRST: This is a read-only proposal, not execution. Inspect only with read/ls/find/grep, team_list and read-only history, skill or memory tools. Call delegate_tasks once to submit a complete DAG for user confirmation. Do not execute work, use workflow_run or delegate_task, or finish with plain text. Previous drafts have no authority.\n" + j.revisionInput
 	}

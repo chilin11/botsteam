@@ -141,6 +141,10 @@ func TestRuntimeToolAliasesRejectConflictsBeforeSideEffects(t *testing.T) {
 		{"validate-tool-arguments", `{"name":"edit","args":{"path":"new.txt","edits":[{"oldText":"one","newText":"two"}],"oldText":"one","newText":"three"}}`, "alias_conflict"},
 		{"authorize", `{"tool":"bash","call_id":"bad","input":{"command":"","cmd":"not-an-empty-command"}}`, "alias_conflict"},
 		{"authorize", `{"tool":"edit","call_id":"bad","input":{"path":"new.txt","edits":[{"oldText":"","old_text":"not-empty","newText":"replacement"}]}}`, "alias_conflict"},
+		{"tool", `{"name":"grep","call_id":"bad","args":{"pattern":"x","offset":2}}`, "offset_only_for_logs"},
+		{"ssh-tool", `{"name":"grep","call_id":"bad","args":{"pattern":"x","offset":2}}`, "offset_only_for_logs"},
+		{"tool", `{"name":"grep","call_id":"bad","args":{"pattern":"x","offset":"1"}}`, "invalid_type"},
+		{"tool", `{"name":"grep","call_id":"bad","args":{"pattern":"x","offset":1,"unknown":true}}`, "unknown_field"},
 		{"tool", `{"name":"grep","call_id":"bad","args":{"pattern":"x","ignore_case":false,"ignoreCase":true}}`, "alias_conflict"},
 		{"ssh-tool", `{"name":"bash","call_id":"bad","args":{"command":"echo fixture","timeout":0,"timeout_seconds":1}}`, "alias_conflict"},
 		{"file", `{"name":"write","call_id":"bad","args":{"path":"new.txt","pa\u0074h":"new.txt","content":"must-not-write"}}`, "duplicate_key"},
@@ -165,5 +169,8 @@ func TestRuntimeToolAliasesRejectConflictsBeforeSideEffects(t *testing.T) {
 	}
 	if w := post("file", `{"name":"write","call_id":"alias-only","args":{"file_path":"alias.txt","content":"accepted"}}`); w.Code != 200 {
 		t.Fatalf("alias-only write rejected: %d %s", w.Code, w.Body.String())
+	}
+	if w := post("tool", `{"name":"grep","call_id":"start","args":{"path":".","pattern":"accepted","offset":1,"glob":"*.txt","context":0,"literal":true,"ignore_case":false,"limit":10}}`); w.Code != 200 || !strings.Contains(w.Body.String(), "same.txt") {
+		t.Fatalf("default offset rejected: %d %s", w.Code, w.Body.String())
 	}
 }

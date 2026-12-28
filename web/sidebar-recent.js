@@ -65,13 +65,16 @@
       byId("sidebar-project-list").hidden = this.active; this.list.hidden = !this.active;
       if (this.bar) this.bar.hidden = !this.active;
       writePref("botsteam_sidebar_chat_tab", this.active ? "recent" : "projects");
-      if (this.active) { this.render(); this.refresh(true); }
+      if (this.active) { this.render(); return this.refresh(true); }
     }
     setFilter(on, running = false) {
+      const global = this.globalView;
+      this.globalView = null;
       this.runningOnly = running;
       this.needsMe = !!on; this.limit = page;
       writePref(FILTER_KEY, this.needsMe ? "1" : "0");
       this.render();
+      if (global) this.recent();
     }
     async read(url) {
       const res = await this.o.api(url); if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -80,6 +83,15 @@
     // Only visible consumers read: the Recent column, the project rail of the current
     // project, or (when the app asks for it) the approval banner's other-chat count.
     refresh(force = false) {
+      if (this.active && this.globalView) {
+        const view = this.globalView;
+        return this[view.kind](force ? 0 : REFRESH_MS).then(result => {
+          if (this.globalView !== view) return;
+          view.result = result;
+          this.render();
+          return result;
+        });
+      }
       if (this.active) return this.recent(force ? 0 : REFRESH_MS);
       if (this.projectsVisible()) return this.recent(force ? 0 : PROJECT_REFRESH_MS);
       if (this.o.background?.()) return this.recent(force ? 0 : REFRESH_MS);
@@ -90,7 +102,7 @@
       return !!this.o.sidebarProject?.() && !!list && !list.hidden && toggle?.getAttribute("aria-expanded") !== "false";
     }
     // A live project update (SSE) or an approval change: the next poll reads again.
-    invalidate() { this.fetched = 0; this.actionableRows = null; }
+    invalidate() { this.fetched = 0; this.actionableRows = this.runningRows = null; }
     scope() { return (this.o.sidebarProject?.() || "").trim(); }
     url(scope) { return scope ? `${RECENT_URL}&sidebar_project_id=${encodeURIComponent(scope)}` : RECENT_URL; }
     // Shared recent read, independent of the tab: one read at a time per project scope,
@@ -129,6 +141,18 @@
       // Fewer rows than one page means every chat with a turn was listed: it is idle.
       return this.rows.length < RECENT_LIMIT ? null : unknown;
     }
+    // Tray and its overflow list share a global read, never the truncated Recent cache.
+    running(maxAge = REFRESH_MS) {
+      if (this.runningFlight) return this.runningFlight;
+      if (this.runningRows && Date.now() - this.runningRows.at < maxAge) return Promise.resolve(this.runningRows);
+      const at = Date.now();
+      this.runningFlight = this.read(`${RECENT_URL}&running=1`).then(rows => {
+        if (!Array.isArray(rows) || !rows.every(r => validRow(r) && r.status === "running")) throw new Error("Invalid running list");
+        return {rows:rows.map(withStatus), known:true, at};
+      }).catch(() => ({rows:[], known:false, at:0})).then(result => (this.runningRows = result))
+        .finally(() => { this.runningFlight = null; });
+      return this.runningFlight;
+    }
     // Chats waiting for the user, not cut by the 50-row recent list.
     // Older servers ignore actionable=1 (all recent rows come back) or reject it (the
     // shared recent read is used); either way the filter here is the same.
@@ -144,11 +168,12 @@
       try {
         const rows = await this.read(ACTIONABLE_URL);
         if (!Array.isArray(rows)) throw new Error("Invalid actionable list");
-        return {rows: pick(rows), known: true, at};
+        const selected = pick(rows);
+        return {rows: selected, known: true, at, partial: selected.length !== rows.length};
       } catch {
         const recent = await this.recent(REFRESH_MS);
         // Unknown status is never cached, so the next press reads again.
-        return recent.known && !recent.failed ? {rows: pick(recent.rows || []), known: true, at} : {rows: [], known: false, at: 0};
+        return recent.known && !recent.failed ? {rows: pick(recent.rows || []), known: true, at, partial:true} : {rows: [], known: false, at: 0};
       }
     }
     async load(scope = "", seq = this.loadSeq) {
@@ -179,26 +204,34 @@
       const o = this.o, en = o.language() === "en", query = o.query();
       if (this.query !== query) { this.query = query; this.limit = page; }
       // Rows after the first page are the project rail's scope, not recent chats.
-      const all = (this.rows || []).slice(0, RECENT_LIMIT).map(r => ({r, ...this.describe(r), selected:o.selected(r)}))
+      const global = this.globalView, result = global?.result;
+      const known = global ? result?.known && !result.partial : this.statusKnown;
+      const failed = global ? !!result && !known : this.failed;
+      const source = global ? (known ? result.rows : null) : this.rows?.slice(0, RECENT_LIMIT);
+      const all = (source || []).map(r => ({r, ...this.describe(r), selected:o.selected(r), unread:window.BotsTeamNotifications?.hasUnread?.(r.project_id, r.conversation_id, r.employee_id)}))
         .filter(x => !query || `${x.title} ${x.scope}`.toLowerCase().includes(query));
       // The filter needs a readable status; without one every chat stays listed.
-      const filtering = (this.needsMe || this.runningOnly) && !!this.statusKnown;
+      const filtering = (this.needsMe || this.runningOnly) && !!known;
       const running = all.filter(x => x.r.statusKnown && x.r.status === "running");
       const rows = !filtering ? all : this.runningOnly ? running : all.filter(x => x.r.statusKnown && NEEDS_ME.has(x.r.status));
-      const waiting = this.statusKnown ? all.filter(x => x.r.statusKnown && NEEDS_ME.has(x.r.status)).length : 0;
+      const waiting = known ? all.filter(x => x.r.statusKnown && NEEDS_ME.has(x.r.status)).length : 0;
       const visible = rows.slice(0, this.limit), more = Math.min(page, rows.length-visible.length);
-      this.renderFilter(en, waiting, running.length);
-      const stamp = JSON.stringify([en, query, !!this.rows, this.failed, this.statusKnown, this.needsMe, this.runningOnly, more, visible]);
+      this.renderFilter(en, waiting, running.length, !!known);
+      const stamp = JSON.stringify([en, global?.kind, query, !!source, failed, known, this.needsMe, this.runningOnly, more, visible]);
       if (this.stamp === stamp) return; this.stamp = stamp;
       const list = this.list, focus = list.contains(document.activeElement) && document.activeElement.dataset.recentKey;
       list.replaceChildren();
-      if (this.failed) {
+      if (failed) {
         const retry = node("button", "sidebar-recent-more", en ? "Couldn’t refresh · status unknown · Retry" : "未能刷新 · 状态未知 · 重试"); retry.type = "button";
         retry.onclick = () => this.refresh(true); list.appendChild(retry);
-      } else if (this.rows && !this.statusKnown && (this.needsMe || this.runningOnly)) list.appendChild(node("p", "sidebar-recent-unknown", en ? "Status unknown; cannot filter, showing every chat." : "状态未知，无法筛选，已显示全部会话。"));
-      if (!visible.length && !this.failed) list.appendChild(node("p", "sidebar-empty", !this.rows ? (en ? "Loading chats…" : "正在读取会话…") : filtering && this.runningOnly && !query ? (en ? "No recent chats running" : "最近会话中暂无运行任务") : filtering && !query ? (en ? "Nothing needs you right now" : "目前没有需要你处理的会话") : query ? (en ? "No matches" : "没有匹配项") : (en ? "No recent chats" : "暂无最近会话")));
-      for (const {r, title, scope, selected, state} of visible) {
+      } else if (source && !known && (this.needsMe || this.runningOnly)) list.appendChild(node("p", "sidebar-recent-unknown", en ? "Status unknown; cannot filter, showing every chat." : "状态未知，无法筛选，已显示全部会话。"));
+      if (!visible.length && !failed) list.appendChild(node("p", "sidebar-empty", !source ? (en ? "Loading chats…" : "正在读取会话…") : filtering && this.runningOnly && !query ? (en ? "No recent chats running" : "最近会话中暂无运行任务") : filtering && !query ? (en ? "Nothing needs you right now" : "目前没有需要你处理的会话") : query ? (en ? "No matches" : "没有匹配项") : (en ? "No recent chats" : "暂无最近会话")));
+      for (const {r, title, scope, selected, state, unread} of visible) {
         const row = node("button", "sidebar-item sidebar-recent-row", ""); row.type = "button"; row.title = `${title} · ${scope} · ${state}`;
+        if (unread) {
+          row.className += " has-unread";
+          row.setAttribute("aria-description", en ? "Unread" : "未读");
+        }
         row.dataset.recentKey = rowKey(r);
         row.dataset.status = r.statusKnown ? r.status : "unknown";
         if (selected) row.setAttribute("aria-current", "page");
@@ -234,19 +267,32 @@
       this.filter?.focus();
       return true;
     }
-    renderFilter(en, waiting, count) {
+    async openFilter(kind) {
+      if (kind !== "running" && kind !== "actionable") return false;
+      const toggle = byId("btn-sidebar-toggle"), search = byId("sidebar-search-input");
+      if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+      if (search?.value) { search.value = ""; search.dispatchEvent(new Event("input", {bubbles:true})); }
+      const view = this.globalView = {kind};
+      this.runningOnly = kind === "running"; this.needsMe = !this.runningOnly; this.limit = page;
+      if (this.active) this.render();
+      const read = this.active ? this.refresh(true) : this.select(1);
+      (this.runningOnly ? this.runningFilter : this.filter)?.focus();
+      const result = await read;
+      if (!this.active || view !== this.globalView) return false;
+      return !!result?.known && !result.partial;
+    }
+    renderFilter(en, waiting, count, known) {
       if (!this.filter) return;
-      const known = !!this.statusKnown;
       this.filter.textContent = known && waiting ? (en ? `Only what needs me · ${waiting}` : `只看需要我 · ${waiting}`) : (en ? "Only what needs me" : "只看需要我");
       this.filter.setAttribute("aria-pressed", String(this.needsMe));
-      this.filter.disabled = !this.rows;
-      this.filter.title = known ? (en ? "Show chats waiting for your approval or answer, or failed ones" : "只显示等你授权或回答和失败的会话") : (en ? "Status unknown; the filter cannot apply right now" : "状态未知，暂时无法筛选");
+      this.filter.disabled = !this.rows && !this.globalView;
+      this.filter.title = this.globalView?.kind === "actionable" ? (en ? "All chats waiting for you" : "所有等你处理的会话") : known ? (en ? "Show chats waiting for your approval or answer, or failed ones" : "只显示等你授权或回答和失败的会话") : (en ? "Status unknown; the filter cannot apply right now" : "状态未知，暂时无法筛选");
       this.filter.dataset.unknown = String(!known);
-      this.runningFilter.textContent = (en ? "Running" : "运行中") + (known ? ` · ${count}` : "");
+      this.runningFilter.textContent = (en ? "Running" : "运行中") + (known && this.globalView?.kind !== "actionable" ? ` · ${count}` : "");
       this.runningFilter.setAttribute("aria-pressed", String(!!this.runningOnly));
       this.runningFilter.disabled = !known && !this.runningOnly;
       this.runningFilter.dataset.unknown = String(!known);
-      this.runningFilter.title = en ? "Only running chats in Recent" : "只看最近会话里正在运行的任务";
+      this.runningFilter.title = this.globalView?.kind === "running" ? (en ? "All running chats" : "所有运行中的会话") : en ? "Only running chats in Recent" : "只看最近会话里正在运行的任务";
     }
     // Restore links here ("查看运行中会话"): show Recent with every chat and focus a running one.
     reveal(status = "running") {
@@ -282,7 +328,7 @@
         const pid = encodeURIComponent(r.project_id), direct = r.channel === "direct";
         const [project, chat] = await Promise.all([this.read(`/api/history/projects/${pid}`), direct ? null : this.read(`/api/conversations/${encodeURIComponent(r.conversation_id)}?project_id=${pid}`)]);
         if (!current() || o.busy()) return false;
-        if (project?.id !== r.project_id || (direct ? r.project_id.startsWith("direct_") && project.default_employee_id !== r.employee_id : !chat || chat.project_id !== project.id || chat.id !== r.conversation_id || chat.archived || chat.loop_id)) throw new Error(en ? "Chat no longer available" : "会话已变更或不再可用");
+        if (project?.id !== r.project_id || (direct ? r.project_id.startsWith("direct_") && project.default_employee_id !== r.employee_id : !chat || chat.project_id !== project.id || chat.id !== r.conversation_id || chat.archived || (chat.loop_id || "") !== (r.loop_id || ""))) throw new Error(en ? "Chat no longer available" : "会话已变更或不再可用");
         // activateProject guards cross-project edits; guard same-project changes too.
         if (o.project()?.id === project.id && !o.canLeave()) return false;
         if (!o.activateProject(project, direct ? {type:"bot",id:r.employee_id} : {type:"project",id:project.id})) return false;
@@ -294,7 +340,7 @@
     }
     // Statuses just changed (or were wrong): the next read goes to the server.
     handled() {
-      this.actionableRows = null;
+      this.actionableRows = this.runningRows = null;
       if (this.active) this.refresh(true); else this.fetched = 0;
     }
     // ⌘⇧K: open the next chat waiting for the user (approval, answer, credentials, Loop).

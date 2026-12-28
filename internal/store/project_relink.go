@@ -375,7 +375,7 @@ func (s *Store) RelinkProject(ctx context.Context, req ProjectRelinkRequest) (*P
  ON CONFLICT(project_id) DO UPDATE SET binding_revision=excluded.binding_revision,absorbed_project_id=excluded.absorbed_project_id`, p.ID, rev, absorbed); err != nil {
 		return nil, err
 	}
-	if err = tx.Commit(); err != nil {
+	if err = s.commitMobileHistory(ctx, tx); err != nil {
 		return nil, err
 	}
 	return &ProjectRelinkResult{Project: p, BindingRevision: rev, AbsorbedProjectID: absorbed}, nil

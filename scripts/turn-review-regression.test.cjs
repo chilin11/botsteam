@@ -291,6 +291,33 @@ test('evidence summary separates tool records, browser, review and self-reports;
   assert.equal(failed.meta, '2 from tool records (1 non-zero exit, 1 unknown)'); assert.equal(failed.tone, 'attention');
 });
 
+test('one approval cannot mask a pending, failed, ambiguous or skipped review', () => {
+  const E = context().window.BotsTeamTurnEvidence;
+  const approved = { task_id: 'a', status: 'completed', verdict: 'APPROVE', needs_reverify: false };
+  const second = { task_id: 'b', status: 'completed', verdict: 'unknown' };
+  for (const [change, expected] of [
+    [{ status: 'running' }, 'running'], [{ status: 'failed', verdict: 'APPROVE' }, 'unknown'],
+    [{}, 'unknown'], [{ verdict: 'skipped' }, 'partial'], [{ verdict: 'CHANGES_REQUESTED' }, 'changes'],
+    [{ verdict: 'CHANGES_REQUESTED', needs_reverify: true }, 'reverify']
+  ]) {
+    for (const english of [false, true]) {
+      const data = evidence({ review_gates: [approved, { ...second, ...change }] });
+      const view = E.summarize(data, english);
+      assert.equal(view.counts.gate, expected);
+      assert.doesNotMatch(view.meta, /审查 通过|Review approved/);
+      assert.equal(view.tone, expected === 'running' ? 'running' : 'attention');
+      assert.ok(E.attention(data, english).length);
+      const list = new El(); E.renderList(list, data, english);
+      const rows = byClass(list, 'turn-evidence-item');
+      assert.equal(rows.length, 2); assert.equal(rows[0].dataset.status, 'approved');
+      assert.notEqual(rows[1].dataset.status, 'approved');
+    }
+  }
+  const settled = evidence({ review_gates: [{ ...second, verdict: 'CHANGES_REQUESTED', needs_reverify: false }, approved] });
+  assert.equal(E.gateState(settled), 'approved');
+  assert.equal(E.attention(settled, true).length, 0);
+});
+
 test('evidence list names each source, tells exit status apart from test verdicts and traces every row', () => {
   const ctx = context(), E = ctx.window.BotsTeamTurnEvidence, list = new El(), inspected = [];
   const data = evidence({ observed_commands: [{ task_id: 'm1', employee_id: 'fe', job_id: 'job1', source: 'command_job', command: 'npm test', status: 'running', exit_code: null, background: true }, { task_id: 'm1', employee_id: 'fe', run_id: 'r', start_event_id: 3, source: 'runtime_tool_events', command: 'go vet', status: 'unknown', exit_code: null }],

@@ -114,6 +114,28 @@ func TestContextPiHelper(t *testing.T) {
 			data = map[string]any{"sessionId": id, "model": model, "thinkingLevel": thinking, "autoCompactionEnabled": auto}
 		case "prompt":
 			message, _ := req["message"].(string)
+			if mode := os.Getenv("BOTSTEAM_CONTEXT_REJECTION"); mode != "" {
+				if mode == "agent_settled" {
+					send(map[string]any{"type": mode, "aborted": false})
+				}
+				if mode == "thinking_delta" {
+					send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]string{"type": mode, "delta": "test"}})
+				}
+				if mode == "auto_retry_start" || mode == "auto_retry_end" {
+					send(map[string]any{"type": mode, "attempt": 1, "maxAttempts": 2, "success": false})
+				}
+				if mode == "side-effect" {
+					send(map[string]any{"type": "tool_execution_start", "toolCallId": "call-preflight", "toolName": "read", "args": map[string]any{}})
+				}
+				if mode == "written" {
+					appendEntry("message", message)
+				}
+				if mode == "lost" {
+					os.Exit(1)
+				}
+				send(map[string]any{"id": req["id"], "type": "response", "command": "prompt", "success": false, "error": "preflight failed"})
+				continue
+			}
 			appendEntry("message", message)
 			data = map[string]any{"disposition": "accepted"}
 		case "compact":
@@ -124,6 +146,25 @@ func TestContextPiHelper(t *testing.T) {
 				trace(map[string]any{"compact_during_turn": true})
 			}
 			turnMu.Unlock()
+			if mutation := os.Getenv("BOTSTEAM_COMPACT_MUTATION"); mutation != "" {
+				raw, err := os.ReadFile(file)
+				if err != nil {
+					os.Exit(3)
+				}
+				switch mutation {
+				case "partial":
+					raw = append(raw, `{"type":"compaction"`...)
+				case "header":
+					raw = raw[:bytes.IndexByte(raw, '\n')+1]
+				case "truncated":
+					raw = raw[:bytes.LastIndexByte(raw[:len(raw)-1], '\n')+1]
+				case "complete":
+					raw = append(raw, `{"type":"compaction","id":"c","parentId":"b","firstKeptEntryId":"a","timestamp":"2026-12-26T00:00:00Z","summary":"retained","tokensBefore":90000}`+"\n"...)
+				}
+				if err = os.WriteFile(file, raw, 0600); err != nil {
+					os.Exit(4)
+				}
+			}
 			waitBarrier("BOTSTEAM_CONTEXT_BARRIER")
 			mode := os.Getenv("BOTSTEAM_CONTEXT_COMPACT_FRAMES")
 			if mode == "failed" || mode == "aborted" {
@@ -708,6 +749,9 @@ func TestThresholdCompactionRunsBetweenTurnsNotMidTurn(t *testing.T) {
 			prompted = true
 		case "compact":
 			compacts++
+			if row["customInstructions"] != defaultCompactionFocus {
+				t.Fatal("threshold compaction lost restart guidance")
+			}
 			if launches != 2 || prompted {
 				t.Fatalf("threshold compaction must precede the resumed turn's prompt (launch=%d prompted=%v)", launches, prompted)
 			}

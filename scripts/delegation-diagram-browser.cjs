@@ -35,7 +35,7 @@ window.plan={tasks:tasks.slice(1).map(task=>({key:task.id,task_id:task.id,assign
 const ago=ms=>new Date(Date.now()-ms).toISOString();
 window.runs={design:{text:'线路层级已经确定，正在检查深浅色、键盘焦点与窄屏滚动。',tools:new Map(),lastStream:'text',time:ago(134000),lastAt:ago(2000),toolCalls:new Set(['a','b','c','d','e','f','g']),usage:{input:5200,output:3100,cacheRead:41000,cacheWrite:1800,final:false},speed:{output:3100,duration:62000,calls:6,partial:false}},
  api:{text:'',tools:new Map(),time:ago(260000),endedAt:ago(71000),lastAt:ago(71000),terminal:true,toolCalls:new Set(['a','b','c','d','e','f','g','h','i','j','k']),usage:{input:9100,output:7400,cacheRead:126000,cacheWrite:4100,final:true},speed:{output:7400,duration:88000,calls:14,partial:false}}};
-window.todos={design:[{content:'a',status:'completed'},{content:'b',status:'completed'},{content:'c',status:'in_progress'},{content:'d',status:'pending'},{content:'e',status:'pending'}]};
+window.todos={design:[{content:'整理交互',status:'completed'},{content:'标注依赖',status:'completed'},{content:'核对明暗主题下的键盘焦点',status:'in_progress'},{content:'检查窄屏下的任务连线',status:'pending'},{content:'验证缩放',status:'pending'}]};
 window.roles={leader:'leader',designer:'frontend',backend:'backend_senior',reviewer:'reviewer'};
 window.block=new BotsTeamTeamBlock.UI({employee:id=>({id,role:roles[id]}),name:emp=>names[emp.id]||emp.id,avatar:(el,emp,size)=>{el.replaceChildren();BotsTeamAppearance.mountAvatar(el,roles[emp.id]||'architect',size)},runs:id=>runs[id]?[runs[id]]:[],todos:id=>todos[id],focus:id=>calls.focus.push(id),interrupt:(root,emp)=>calls.stop.push([root,emp]),interrupting:()=>false});
 window.root=block.create();document.getElementById('mount').append(root);
@@ -74,6 +74,11 @@ app.whenReady().then(async()=>{
     assert.ok(results.initial.bodyWidth<=results.initial.viewport);
     results.darkVisual=await visual();assert.ok(results.darkVisual.minTextContrast>=4.5);assert.deepEqual(results.darkVisual.overflows,[]);
     assert.equal(results.darkVisual.dashed,'none');assert.equal(results.darkVisual.solid,'none');await screenshot('dark-desktop');
+    await js(`window.workRow=root._refs.links.get('design');workRow.focus();window.located=[];block.o.locate=id=>located.push(id);tasks[3].phase='waiting_input';draw();`);
+    assert.deepEqual(await js(`[document.activeElement===workRow,workRow.what.textContent,workRow.next.textContent,workRow.impact.hidden,root._refs.attention.firstElementChild===root._refs.links.get('review')]`),[true,'核对明暗主题下的键盘焦点','待办 2 项 · 检查窄屏下的任务连线',true,true]);
+    await key('Enter');assert.deepEqual(await js('located'),['design']);assert.deepEqual(await js('calls.stop'),[]);
+    await js(`document.activeElement.blur();tasks[3].phase='waiting_dependency';draw();`);
+    assert.equal(await js(`workRow.impact.textContent`),'1 项在等');
     results.darkRoutes=await routes();assert.equal(route(results.darkRoutes,'root','design').state,'active');assert.equal(route(results.darkRoutes,'root','api').state,'idle');assert.notEqual(route(results.darkRoutes,'root','design').color,route(results.darkRoutes,'root','api').color);
     assert.equal(route(results.darkRoutes,'design','review').state,'active');assert.match(route(results.darkRoutes,'design','review').reason,/下游尚未启动/);
     // Only live routes move; the working node is the one wearing the travelling border.
@@ -113,6 +118,8 @@ app.whenReady().then(async()=>{
     window.setContentSize(390,844);await delay(150);await js('graph.reflow()');
     results.narrow=await js(`({bodyWidth:document.body.scrollWidth,viewport:innerWidth,scrollWidth:graph.scroll.scrollWidth,clientWidth:graph.scroll.clientWidth,rows:['root','design','api','review'].map(id=>graph.items.get(id).button.getBoundingClientRect().top),reviewPath:[...graph.paths.values()].find(item=>item.edge.from==='design'&&item.edge.to==='review').path.getAttribute('d'),stopVisible:[...root.querySelectorAll('.team-chat-stop')].filter(n=>!n.hidden).every(n=>{const r=n.getBoundingClientRect();return r.width>=60&&r.height>=32&&r.right<=innerWidth&&n.textContent==='■ 停止'})})`);
     assert.ok(results.narrow.bodyWidth<=results.narrow.viewport);assert.ok(results.narrow.scrollWidth<=results.narrow.clientWidth);{const [hub,design,api,review]=results.narrow.rows;assert.equal(design,api,'siblings share a row');assert.ok(hub<design&&design<review,'lanes flow top to bottom');assert.match(results.narrow.reviewPath,/^M[\d.]+,[\d.]+ C/,'adjacent lanes curve straight down');}assert.equal(results.narrow.stopVisible,true);assert.equal(await js('graph.el.dataset.axis'),'vertical');
+    await js(`scrollTo(0,0)`);
+    assert.ok(await js(`[...root.querySelectorAll('.team-attention-link')].every(row=>row.scrollWidth<=row.clientWidth+1&&row.getBoundingClientRect().right<=innerWidth)`));
     await screenshot('light-narrow');
     await js(`graph.toggle.focus()`);await key('Tab');await key('Tab');await key('Tab');
     results.narrowKeyboard=await js(`({focus:document.activeElement.dataset.taskId,scrollLeft:graph.scroll.scrollLeft,outline:getComputedStyle(document.activeElement).outlineStyle})`);
@@ -131,6 +138,9 @@ app.whenReady().then(async()=>{
     results.arrival=await js(`({nodes:graph.items.size,count:graph.count.textContent,identity:arrivalButton===graph.items.get('design').button,bodyWidth:document.body.scrollWidth,viewport:innerWidth,verticalOverflow:graph.scroll.scrollHeight>graph.scroll.clientHeight})`);
     assert.equal(results.arrival.nodes,10);assert.equal(results.arrival.count,'9 tasks');assert.equal(results.arrival.identity,true);assert.ok(results.arrival.bodyWidth<=results.arrival.viewport);assert.equal(results.arrival.verticalOverflow,false);
     await screenshot('light-narrow-english-many-tasks');
+    await js(`root._refs.moreWork.focus()`);await key('Enter');
+    assert.equal(await js(`root.querySelectorAll('.team-attention-link:not([hidden])').length`),8);
+    await key('Enter');assert.equal(await js(`root.querySelectorAll('.team-attention-link:not([hidden])').length`),4);
     await js(`window.msg=new BotsTeamMessageProjection();window.trace=new BotsTeamActivity.Projection();window.side=document.createElement('aside');side.className='member-transcript';document.body.append(side);
       window.report='报告已生成。所有路径已核对。\\n\\n[测试包](./out/check.zip)';window.fileCalls=[];
       block.o.markdownOptions=()=>({root:'/fixture',download:path=>fileCalls.push(path)});

@@ -15,6 +15,32 @@
       .replace(/((?:--api-key|--token|--password|--secret)\s+)(?:"[^"]*"|'[^']*'|[^\s;&]+)/gi, "$1[redacted]")
       .replace(/\bsk-[a-z\d_-]{12,}/gi, "[redacted]");
   }
+  const failureLabels = new Map([
+    ["command_exit", ["命令返回非零状态", "Non-zero command exit"]],
+    ["invalid_arguments", ["参数不符合工具要求", "Invalid tool arguments"]],
+    ["search_options", ["文件搜索不分页，日志搜索不支持 glob 和上下文", "File searches do not page; log searches do not accept glob or context"]],
+    ["invalid_offset", ["请使用上一页返回的偏移量", "Use the offset returned by the preceding page"]],
+    ["revision_pair_required", ["新增记忆时省略替换信息，更新时需同时提供 ID 与版本", "Omit replacement fields on create; supply both ID and revision on edit"]],
+    ["invalid_dependency", ["检查批次步骤和已完成的依赖任务", "Check batch steps and completed dependencies"]],
+    ["task_scope", ["该任务不在当前会话或已完成的依赖范围内", "Task outside this chat or its completed dependencies"]],
+    ["task_not_found", ["找不到任务，请核对任务 ID", "Task not found; check the task ID"]],
+    ["file_unavailable", ["文件不可用，请检查路径、类型和访问范围", "File unavailable; check path, type and access scope"]],
+    ["edit_mismatch", ["原文未唯一匹配，请重新读取文件", "Edit target not unique or missing; read the file again"]],
+    ["log_unavailable", ["当前运行无法读取此日志", "Log unavailable in this run"]],
+    ["conflict", ["内容或版本已变化，请重新读取", "Content or revision changed; read again"]],
+    ["preview_unconfirmed", ["浏览器未确认预览，请先检查页面状态", "Preview unconfirmed; inspect the current page first"]],
+    ["browser_offline", ["浏览器主机离线", "Browser host offline"]],
+    ["permission_denied", ["权限不足或操作被拒绝", "Permission denied"]],
+    ["rate_limited", ["搜索服务限流，请检查额度", "Search rate limited; check quota"]],
+    ["network", ["网络连接失败", "Network connection failed"]],
+    ["search_provider", ["搜索服务不可用或响应异常", "Search service unavailable or invalid response"]],
+    ["search_config", ["请检查搜索服务密钥与订阅", "Check the search key and subscription"]],
+    ["timeout", ["请求超时，结果未确认", "Request timed out; outcome unconfirmed"]],
+    ["cancelled", ["调用已取消", "Call cancelled"]],
+    ["script_error", ["脚本语法、变量或返回值类型错误", "Check script syntax, names and result types"]],
+    ["script_restricted", ["脚本调用了不可用的工具", "Tool unavailable inside this script"]],
+    ["script_failed", ["脚本未完成，请检查脚本及其子调用", "Script failed; check the script and its nested calls"]]
+  ]);
   const memoryErrors = new Map([
     ["invalid_arguments", ["参数无效；请输入查询，或使用带版本号的记忆引用。", "Invalid arguments. Enter a query, or use a memory reference with its revision."]],
     ["invalid_cursor", ["分页游标无效；从该引用的第一页重新读取。", "Invalid page cursor. Restart at the first page of this reference."]],
@@ -23,6 +49,16 @@
     ["page_budget", ["记忆元数据超过单页大小限制。", "The memory metadata exceeds the page size limit."]],
     ["unclassified", ["未识别的记忆检索错误。", "Unclassified memory search error."]]
   ]);
+  const itemLabels = new Map([
+    ["requested",["请求","Requested"]], ["ok",["已读取","Read"]], ["partial",["已截断","Truncated"]],
+    ["error",["读取失败","Failed"]], ["match",["匹配","Match"]], ["test",["相关测试","Related test"]], ["changed",["已修改","Changed"]]
+  ]);
+  function activityItems(data, previous) {
+    if (!Array.isArray(data.toolItems)) return previous?.items || [];
+    return data.toolItems.slice(0,32).filter(item => itemLabels.has(item?.status) && typeof item.path === "string" && item.path.length <= 512 && item.path === redact(item.path)
+      && !/(^\/|(?:^|\/)\.\.(?:\/|$)|[:\\\x00-\x1f])/.test(item.path)).map(item => ({path:item.path, status:item.status,
+        lines:typeof item.lines === "string" && /^[0-9, -]{1,256}$/.test(item.lines) ? item.lines : ""}));
+  }
   function merge(previous, event) {
     const data = parse(event.payload);
     const ended = event.type === "tool_execution_end";
@@ -35,10 +71,17 @@
     const summary=clip(redact(raw));
     return {kind:"tool", id:previous?.id || `${event.run_id || event.task_id}:${data.toolCallId || event.id}`, taskID:event.task_id, runID:event.run_id,
       name:clip(data.toolName || previous?.name, 128), args:memory?{}:{...(previous?.args || {}), ...(data.args || {})}, ended, error, exitCode,
+      items:memory ? [] : activityItems(data, previous), itemsClipped:!!data.itemsClipped,
+      batchItems:integer(data.batchItems) && data.batchItems<=20 ? data.batchItems : null,
+      batchComplete:integer(data.batchComplete) && data.batchComplete<=data.batchItems ? data.batchComplete : null,
+      incomplete:ended && data.resultIncomplete===true,
+      readConflict:ended && !error && ["read","read_batch"].includes(data.toolName || previous?.name) && data.readConflict===true,
       unconfirmed:ended && data.outcomeUnconfirmed === true && !error && exitCode === null,
+      errorCode:ended && error && failureLabels.has(data.errorCode) ? data.errorCode : null,
       memoryErrorCode:ended && error && data.toolName === "memory_search" && memoryErrors.has(data.memoryErrorCode) ? data.memoryErrorCode : null,
       changes:ended && !error ? changes(data.changes || data.result?.details?.changes) : null,
-      changedPaths:ended && !error && !data.outcomeUnconfirmed && Array.isArray(data.changedPaths) ? data.changedPaths.slice(0,8).filter(path=>typeof path==="string" && path.length<=512 && path===redact(path)) : [],
+      patchStatus:ended && (data.toolName === "apply_patch" || previous?.name === "apply_patch") && ["complete","partial","rejected","unknown"].includes(data.patchStatus) ? data.patchStatus : null,
+      changedPaths:ended && ((!error && !data.outcomeUnconfirmed) || ((data.toolName === "apply_patch" || previous?.name === "apply_patch") && !data.outcomeUnconfirmed)) && Array.isArray(data.changedPaths) ? data.changedPaths.slice(0,8).filter(path=>typeof path==="string" && path.length<=512 && path===redact(path)) : [],
       commandTruncated:!!(data.commandTruncated || previous?.commandTruncated), outputTruncated:!!(data.outputTruncated || metadata?.truncated || data.result?.details?.truncation?.truncated || raw.length>2048 || raw.includes("[bounded]")),
       summary, version:(previous?.version || 0)+1};
   }
@@ -72,7 +115,8 @@
   // The turn report owns speed. Do not retain either of its optional fields
   // or allow them to suppress the existing per-call cache diagnostics.
   function observation({response_duration_ms, run_speed, ...data}) {
-    const required=["call","protocol","system_sha256","tools_sha256","system_bytes","tools_bytes","gap_ms","requested_cache_policy","breakpoint_count","tokens","settled","stop_reason"],allowed=[...required,"first_stream_event_ms","cache_key_present"];
+    const required=["call","protocol","system_sha256","tools_sha256","system_bytes","tools_bytes","gap_ms","requested_cache_policy","breakpoint_count","tokens","settled","stop_reason"],allowed=[...required,"first_stream_event_ms","cache_key_present","delivery_saved_bytes"];
+    if(own(data,"delivery_saved_bytes") && (data.call!==1 || data.protocol==="unknown" || !integer(data.delivery_saved_bytes) || data.delivery_saved_bytes<1 || data.delivery_saved_bytes>33554432))return null;
     if(!required.every(key=>own(data,key))||Object.keys(data).some(key=>!allowed.includes(key))||!integer(data.call)||data.call<1||data.call>128||!PROTOCOLS.includes(data.protocol)||typeof data.requested_cache_policy!=="string"||!own(CACHE_POLICIES,data.requested_cache_policy)||typeof data.settled!=="boolean"||!["stop","length","toolUse","error","aborted","unknown"].includes(data.stop_reason)||data.settled!==["stop","length","toolUse"].includes(data.stop_reason))return null;
     if(!bounded(data.gap_ms,604800000)||data.call===1&&data.gap_ms!==null||!bounded(data.breakpoint_count,1024)||own(data,"first_stream_event_ms")&&!bounded(data.first_stream_event_ms,604800000)||own(data,"cache_key_present")&&typeof data.cache_key_present!=="boolean")return null;
     for(const prefix of ["system","tools"]){const hash=data[prefix+"_sha256"],bytes=data[prefix+"_bytes"];if(typeof hash!=="string"||hash!==""&&!/^[a-f0-9]{64}$/.test(hash)||!bounded(bytes,33554432)||(hash==="")!==(bytes===null))return null;}
@@ -90,6 +134,8 @@
     if(entry.session){const s=entry.session;lines.push(text("会话：","Session: ")+SESSION_MODES[s.mode][en]+" · "+SESSION_REASONS[s.reason][en]+" · "+text("基线：","Baseline: ")+({known:["已知","Known"],unknown:["未知","Unknown"],not_needed:["不需要","Not needed"]}[s.baseline])[en]+(s.remote?text(" · 远端"," · Remote"):text(" · 本地"," · Local")));}
     const number=value=>integer(value)?String(value):"—";
     lines.push(text("已观测请求：","Observed requests: ")+calls.length+text("（最多 128）"," (up to 128)"));
+    const first=entry.observations.get(1);
+    if(first?.settled && first.delivery_saved_bytes)lines.push(text("首请求去重的交付正文：","First request: duplicate delivery text removed: ")+first.delivery_saved_bytes+" B");
     if(latest){
       lines.push(text("最近请求 #","Latest request #")+latest.call+" · "+latest.protocol+text(" · gap："," · gap: ")+(integer(latest.gap_ms)?latest.gap_ms+" ms":"—"));
       lines.push(text("请求缓存策略：","Requested cache policy: ")+CACHE_POLICIES[latest.requested_cache_policy][en]+text(" · 断点："," · Breakpoints: ")+number(latest.breakpoint_count));
@@ -121,6 +167,7 @@
     todo_write:["更新清单","Update checklist"], computer_screenshot:["截取屏幕","Take screenshot"], computer_action:["操作桌面","Desktop action"], skill_search:["检索技能","Search skills"], skill_read:["读取技能","Read skill"], skill_save:["保存技能","Save skill"], plugin_execute:["执行插件","Run plugin"]
   };
   labels.ask_user=["询问用户","Ask user"]; labels.web_search=["网页搜索","Web search"]; labels.web_fetch=["读取网页","Read web page"]; labels.headless_browser=["无界面浏览器","Headless browser"];
+  labels.read_batch=["批量读取","Batch read"]; labels.code_context=["代码上下文","Code context"]; labels.git_inspect=["Git 状态","Git inspect"]; labels.apply_patch=["多文件补丁","Apply patch"]; labels.test_impact=["测试影响","Test impact"]; labels.code_query=["代码查询","Code query"]; labels.repo_map=["仓库地图","Repo map"];
   // Pi codemode: one script; its nested tool calls appear as their own rows.
   labels.codemode=["脚本批量调用","Scripted tool batch"];
   // The built-in Browser drives this chat's right-panel Chromium page.
@@ -129,14 +176,21 @@
   // Origin + path only: query strings and fragments may carry tokens.
   const pageAddress=value=>{try{const u=new URL(value);return /^https?:$/.test(u.protocol)?u.origin+u.pathname:u.protocol;}catch{return "";}};
   function describe(call, english = false, status = "running") {
-    const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name), isShell=shell(call.name), changed=["write","edit"].includes(call.name);
+    const text = (zh, en) => english ? en : zh, args = call.args || {}, file = ["read","write","edit"].includes(call.name), isShell=shell(call.name), changed=["write","edit","apply_patch"].includes(call.name);
     const first=(...values)=>values.find(value=>typeof value==="string"&&value.trim())||"";
     const title = labels[call.name]?.[english?1:0] || clip(redact(call.name),128) || text("调用工具","Tool");
     const path=clip(redact(first(args.path,args.file_path,args.filePath)),1024), command=clip(redact(first(args.command,args.cmd)),1024);
     const search=["grep","find"].includes(call.name), query=clip(redact(first(args.query,args.pattern,args.glob)),1024);
-    const isPath=file||["ls","preview_file","BrowserPreview"].includes(call.name)||search&&!query&&!!path;
-    let detail=clip(redact(first(path,command,args.title,query,args.plugin_id,args.tool,args.task_id,[args.action,args.keys||args.app].filter(value=>typeof value==="string").join(" · "))),1024);
+    const isPath=file||["ls","preview_file","BrowserPreview","code_context"].includes(call.name)||search&&!query&&!!path;
+    let detail=clip(redact(first(path,command,args.operation,args.title,query,args.plugin_id,args.tool,args.task_id,[args.action,args.keys||args.app].filter(value=>typeof value==="string").join(" · "))),1024);
     if(search)detail=[query,path,args.glob!==query?clip(redact(args.glob),256):""].filter(Boolean).join(" · ");
+    if(call.name==="git_inspect")detail=clip(redact(args.include),128);
+    const items=call.items || [];
+    if(items.length) {
+      const count=call.batchItems || items.length;
+      const prefix=call.name==="read_batch" ? text(`${count} 项`,`${count} ${count===1?"item":"items"}`) : detail;
+      detail=[prefix,items[0].path+(items[0].lines ? `:${items[0].lines}` : "")].filter(Boolean).join(" · ");
+    } else if(call.name==="read_batch") detail=call.batchItems ? text(`${call.batchItems} 项`,`${call.batchItems} items`) : text("未记录文件明细","File details not recorded");
     if(call.name==="Browser"&&typeof args.url==="string")detail=[detail,clip(redact(pageAddress(args.url)),512)].filter(Boolean).join(" · ");
     if (call.name === "read" && args.offset !== undefined && /^(0|[1-9]\d*)$/.test(String(args.offset))) detail += text(` · 从第 ${args.offset} 行`, ` · from line ${args.offset}`);
     if (call.name === "read" && args.limit !== undefined && /^(0|[1-9]\d*)$/.test(String(args.limit))) detail += text(` · 最多 ${args.limit} 行`, ` · up to ${args.limit} lines`);
@@ -145,22 +199,33 @@
     const exitCode=Number.isInteger(call.exitCode)?call.exitCode:null;
     if(isShell && call.ended)outcome=(call.error?text("失败","Failed"):text("成功","Succeeded")) + (exitCode===null?"":` · exit ${exitCode}`);
     if(call.unconfirmed)outcome=text("结果未确认","Outcome unconfirmed");
+    if(call.incomplete && !call.error && !call.unconfirmed)outcome=text("结果不完整","Incomplete");
+    if(call.ended && !call.error && !call.unconfirmed && call.batchItems && integer(call.batchComplete))outcome=text(`${call.batchComplete}/${call.batchItems} 完整`,`${call.batchComplete}/${call.batchItems} complete`);
+    if(call.readConflict&&!call.incomplete&&!call.unconfirmed)outcome=text("队友负责中","Teammate's file");
+    if(call.name==="apply_patch" && call.ended && call.patchStatus){
+      const patchLabels={complete:["已完成","Completed"],partial:["部分应用","Partially applied"],rejected:["已拒绝","Rejected"],unknown:["结果未知","Status unknown"]};
+      if(patchLabels[call.patchStatus])outcome=patchLabels[call.patchStatus][english?1:0];
+    }
     let output = "";
     // Never reproduce file bodies or diffs, even when replaying older raw events.
-    if (!file && call.summary) {
+    if (!file && !["read_batch","apply_patch","git_inspect","code_context","code_query","test_impact"].includes(call.name) && call.summary) {
       const raw = clip(redact(call.summary)).trim();
       if (!isShell && /^[\[{]/.test(raw)) {
         const result = parse(raw); output = redact(result.message || result.error || "");
       } else output = redact(raw);
     }
     if (call.name === "memory_search" && call.error && memoryErrors.has(call.memoryErrorCode)) output = memoryErrors.get(call.memoryErrorCode)[english ? 1 : 0];
-    if (file && call.error) outcome = text("失败 · 请检查路径、权限或运行状态","Failed · check path, permissions or run status");
+    if (call.error && failureLabels.has(call.errorCode)) {
+      const reason = failureLabels.get(call.errorCode)[english ? 1 : 0];
+      outcome = reason + (isShell && exitCode !== null ? ` · exit ${exitCode}` : "");
+      if (!isShell && !output) output = reason;
+    } else if (file && call.error) outcome = text("失败 · 请检查路径、权限或运行状态","Failed · check path, permissions or run status");
     const commandTruncated=isShell && !!(call.commandTruncated || command.includes("[bounded]"));
     const outputTruncated=!!(call.outputTruncated || call.summary?.length>2048 || call.summary?.includes("[bounded]"));
     const subject=file?(path||text("文件未知","Unknown file")):isShell?(command||text("命令未知","Unknown command")):search?(query||path||text("目标未知","Unknown target")):detail;
     const counts=changed && call.ended && !call.error ? changes(call.changes) : null;
     const missing=commandTruncated&&outputTruncated?text("命令和输出","command and output"):commandTruncated?text("命令","command"):text("输出","output");
-    return {title, subject:isShell?previewText(subject):subject, detail:isShell?previewText(detail):detail, outcome, output:isShell?previewText(output):output, counts, changed, isShell, isPath, quietOutcome:!call.unconfirmed&&!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated, outputTruncated,
+    return {title, subject:isShell?previewText(subject):subject, detail:isShell?previewText(detail):detail, outcome, output:isShell?previewText(output):output, counts, changed, isShell, isPath, quietOutcome:!call.incomplete&&!call.readConflict&&!call.unconfirmed&&!isShell&&!call.handedOff&&!call.error&&(call.ended||["running","pending"].includes(status)), commandTruncated, outputTruncated,
       outputLabel:isShell?text("输出","Output"):text("结果","Result"),
       previewNote:isShell&&(commandTruncated||outputTruncated)?text(`此记录仅保留了部分${missing}。`,`Only part of the ${missing} is available in this record.`):"",
       path, error:call.error, active:!call.ended && ["running","pending"].includes(status)};
@@ -175,7 +240,7 @@
   }
   // Open changed files in the usual editor. Recorded turn diffs are available
   // from the turn and delivery summaries, not as a second action for this path.
-  const changedFilePaths = (call, view, options) => view.changed && call.ended && !view.error && !call.unconfirmed && !call.handedOff && options.openWrittenFile && window.BotsTeamTurnChanges?.receiptPath
+  const changedFilePaths = (call, view, options) => view.changed && call.ended && (!view.error || call.name==="apply_patch") && !call.unconfirmed && !call.handedOff && options.openWrittenFile && window.BotsTeamTurnChanges?.receiptPath
     ? [...new Set((call.changedPaths?.length ? call.changedPaths : [view.path]).map(raw=>window.BotsTeamTurnChanges.receiptPath(raw,options.root)).filter(Boolean))] : [];
   // Shortcuts only offer a click; nothing navigates automatically.
   function toolActions(call,view,options,files){
@@ -209,7 +274,7 @@
     container.classList.add("activity-tool");
     const next=node("div",container.className),view=describe(call, options.english, options.status), open=!!container._open, expandable=!!(view.detail||view.output||view.isShell);
     window.BotsTeamCommandJobs?.adjust(view,call,options.english); // a background job receipt is never shown as success
-    const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.unconfirmed?"–":call.ended?(view.error?"✕":"✓"):"–");
+    const header=node(expandable?"button":"div","activity-heading"), mark=node("span","activity-mark",call.handedOff?"↳":view.active?"◌":call.unconfirmed?"–":call.ended?(view.error?"✕":call.incomplete?"!":"✓"):"–");
     mark.title=view.outcome;mark.setAttribute("aria-label",view.outcome);
     const title=node("strong","",view.title);title.title=view.title;header.append(mark,title);
     if(view.subject){
@@ -252,7 +317,15 @@
       field("搜索条件","Pattern",clip(redact(args.query||args.pattern||args.glob||""),1024));
       field("目录","Folder",view.path);
       if(args.glob&&args.glob!==(args.query||args.pattern))field("文件匹配","Glob",clip(redact(args.glob),256));
+    }else if(call.items?.length){
+      if(args.operation)field("操作","Operation",clip(redact(args.operation),64));
+      for(const item of call.items){
+        const labels=itemLabels.get(item.status);
+        field(labels[0],labels[1],item.path+(item.lines?` · L${item.lines}`:""),item.status==="error"||item.status==="requested"?"":item.path);
+      }
     }else field(view.isShell?"命令":view.path?"路径":"参数",view.isShell?"Command":view.path?"Path":"Parameters",view.path||view.detail,view.path);
+    if(call.readConflict)field("协作提示","Teamwork",en?"When this was read, another Bot was editing or assigned to at least one of these files. The Bot was told not to edit it.":"读取时，其中至少一个文件正由其他 Bot 修改或负责，已提醒当前 Bot 不要改动。");
+    if(call.itemsClipped)field("提示","Note",en?"Only some items were recorded.":"仅保留了部分明细。");
     if(call.name==="read"){
       const range=["offset","limit"].filter(key=>args[key]!==undefined&&/^(0|[1-9]\d*)$/.test(String(args[key]))).map(key=>`${key} ${args[key]}`).join(" · ");
       field("请求范围","Requested range",range);
@@ -392,7 +465,7 @@
   }
   // Live state shown after the newest Run's entries so a quiet model never looks stuck.
   const WAITING={queued:["排队等待中","Queued"],conversation_queue:["等待前一条回复","Waiting for the previous response"],workspace_queue:["等待工作区","Waiting for workspace"],run_slot_queue:["等待空闲执行位","Waiting for a run slot"],waiting_dependency:["等待前置交付","Waiting for dependency"],waiting_approval:["等待你的授权","Waiting for your approval"]};
-  WAITING.waiting_input=["等待你的选择","Waiting for your choice"];WAITING.saving_attachments=["正在把附件保存到工程","Saving attachments to the project"];WAITING.compacting=["正在压缩上下文，完成后自动继续","Compacting context; continues automatically"];
+  WAITING.waiting_quota_reset=["等待额度重置后继续","Waiting for quota reset"];WAITING.waiting_input=["等待你的选择","Waiting for your choice"];WAITING.saving_attachments=["正在把附件保存到工程","Saving attachments to the project"];WAITING.compacting=["正在压缩上下文，完成后自动继续","Compacting context; continues automatically"];
   function liveState(run,options,status){
     if(!options.live||!["running","pending"].includes(status)||run?.status)return null;
     const phase=options.phase||"";
@@ -493,6 +566,7 @@
       const stamp=`${this.epoch}:${taskID}:${runID}:${run?.version||0}:${empty}:${status}:${options.phase}:${options.english}:${options.version}:${options.continued}:${!!options.showDiagnostics}:${live}:${memoryEpoch}`;
       if(container._activityStamp===stamp)return;container._activityStamp=stamp;
       const rows=container._activityRows ||= new Map(), desired=[];
+      container._failedCalls=[];
       const indicator=()=>{let row=rows.get("live");if(!row){row=node("div","activity-live");row.setAttribute("role","status");const dots=node("span","response-dots");dots.setAttribute("aria-hidden","true");for(let i=0;i<3;i++)dots.appendChild(node("i",""));row._label=node("span","activity-live-label");row.append(dots,row._label);rows.set("live",row);}row._label.textContent=`${live}…`;return row;};
       if(empty){releaseRows(rows);rows.clear();container.replaceChildren(live?indicator():node("p","activity-empty",options.english?"No execution activity observed yet.":"尚未观察到执行活动。"));return;}
       for(const [index,entry] of run.entries.entries()){
@@ -512,21 +586,23 @@
           }
         }
         else if(entry.kind==="notice")row.textContent=options.english?"Session checkpoint could not be saved. History reuse is not reliable for this turn.":"会话 checkpoint 未能保存，本轮历史续用不保证可靠。";
-        else if(row._version!==rowVersion){
+        else if(row._version!==rowVersion || entry.kind==="tool" && row._call!==entry){
           const stateKey=entry.kind==="question"?JSON.stringify([taskID,runID||"legacy","question",entry.id]):JSON.stringify([taskID,runID||"legacy",entry.id]);row._open=this.expanded.get(stateKey)||false;
           const render=entry.kind==="memory"?renderMemory:entry.kind==="diagnostic"?renderDiagnostic:entry.kind==="question"?renderQuestion:renderTool;render(row,entry,{...options,status,taskID,onToggle:open=>this.expanded.set(stateKey,open)});row._version=rowVersion;
         }
+        if(entry.kind==="tool" && entry.ended && entry.error)container._failedCalls.push(row);
         desired.push(row);
       }
       if(live)desired.push(indicator());
+      const keep=new Set(desired);
       const context={taskID,runID:runID||"legacy",english:options.english,status,phase:options.phase,rows};
       if(options.history?.reconcile)options.history.reconcile(container,desired,context);
       else if(window.BotsTeamMemberHistory)window.BotsTeamMemberHistory.reconcileExploration(container,desired,context);
       else {
         for(let i=0;i<desired.length;i++)if(container.children[i]!==desired[i])container.insertBefore(desired[i],container.children[i]||null);
-        for(const child of Array.from(container.children))if(!desired.includes(child))child.remove();
+        for(const child of Array.from(container.children))if(!keep.has(child))child.remove();
       }
-      for(const [key,row]of rows)if(!desired.includes(row)){rows.delete(key);window.BotsTeamMemoryBar?.unmount?.(row);}
+      for(const [key,row]of rows)if(!keep.has(row)){rows.delete(key);window.BotsTeamMemoryBar?.unmount?.(row);}
     }
     renderTask(container,taskID,options={}){
       const runs=this.tasks.get(taskID)?.runs;

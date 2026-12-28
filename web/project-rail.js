@@ -45,5 +45,52 @@
       }
     }
   }
+  // Status polls should not rebuild the same rows or check unread state for hidden Bots.
+  ProjectRail.bots = function (o) {
+    const list = document.getElementById("sidebar-bot-list");
+    if (!list) return;
+    const {en, query, fast} = o, shown = [];
+    let unknown = !o.reachable;
+    for (const emp of o.employees) {
+      const activity = o.reachable ? window.BotsTeamProjectLive?.employee?.(emp.id) : {state:"unknown", text:en ? "Status unknown" : "状态未知"};
+      const isRunning = activity?.state === "running";
+      if (!activity || activity.state === "unknown") unknown = true;
+      if (!query && !isRunning) continue;
+      const label = o.name(emp);
+      if (query && !`${label} ${emp.name || ""} ${emp.model_id || ""}`.toLowerCase().includes(query) && !(emp.role || "").toLowerCase().includes(query)) continue;
+      const isSelected = o.selected === emp.id;
+      const time = activity?.text || (isRunning ? (en ? "Active" : "运行中") : window.BotsTeamTargets.available(emp) ? (en ? "Ready" : "就绪") : (en ? "Disabled" : "已停用"));
+      shown.push({emp, label, activity, isRunning, isSelected, time, unread:window.BotsTeamNotifications?.hasUnread?.("", "", emp.id)});
+    }
+    const signature = JSON.stringify([en, !!query, !shown.length && !query && unknown, !!fast,
+      shown.map(({emp, label, activity, isRunning, isSelected, time, unread}) => [emp.id, unread, o.role(emp), label, emp.role || "", emp.model_id || "", emp.provider_id || "",
+        !!emp.fast_mode, emp.fast_mode_supported ?? null, activity?.state || "", time, isRunning, isSelected])]);
+    if (list.dataset.signature === signature) { fast?.refresh(); return; }
+    list.dataset.signature = signature;
+    list.replaceChildren();
+    const make = window.BotsTeamDom.node;
+    if (!shown.length) list.appendChild(make("p", "sidebar-empty", query ? o.noMatches : unknown ? (en ? "Status unknown" : "状态未知") : (en ? "No Bots running · search to start a chat" : "暂无运行中的 Bot，可搜索成员开聊")));
+
+    shown.forEach(({emp, label, isRunning, isSelected, time, unread}) => {
+      const item = make("button", "sidebar-item sidebar-bot-item" + (isSelected ? " is-active" : "") + (isRunning ? " is-running" : ""));
+      item.type = "button"; item.dataset.botId = emp.id;
+      if (isSelected) item.setAttribute("aria-current", "page");
+
+      const avatar = make("span", "sidebar-item-avatar"); o.avatar(avatar, emp, 28);
+      const name = make("span", "sidebar-item-name sidebar-bot-name", label);
+      name.title = name.textContent;
+      const topRow = make("div", "sidebar-bot-top-row");
+      if (unread) window.BotsTeamNotifications.appendDot(item, topRow);
+      topRow.append(name, make("span", "sidebar-bot-time", time));
+      const sub = make("div", "sidebar-bot-sub", emp.model_id || (en ? "Model not configured" : "未配置模型"));
+      sub.title = [emp.provider_id, emp.model_id].filter(Boolean).join(" / ");
+      const info = make("div", "sidebar-bot-info");
+      info.append(topRow, sub); item.append(avatar, info);
+
+      item.addEventListener("click", () => o.open(emp.id));
+      list.appendChild(fast?.wrap(item, emp) || item);
+    });
+    fast?.refresh();
+  };
   window.BotsTeamProjectRail = ProjectRail;
 })();

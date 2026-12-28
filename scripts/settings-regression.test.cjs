@@ -12,11 +12,12 @@ class Element {
   set textContent(value) { this._text = value; this.children = []; }
   get textContent() { return (this._text || '') + this.children.map(child => child.textContent).join(''); }
   setAttribute(key, value) { this.attrs[key] = value; }
+  removeAttribute(key) { delete this.attrs[key]; }
   focus() { this.focused = true; }
   addEventListener(key, callback) { const previous = this.listeners[key]; this.listeners[key] = previous ? (...args) => { previous(...args); return callback(...args); } : callback; }
   querySelectorAll() { return []; }
 }
-function fixture() {
+function fixture(efficiency = false) {
   const elements = new Map(), requests = [], storage = new Map(), timers = new Map(); let timerID = 0;
   const document = { documentElement: new Element(), createElement: tag => new Element(tag), getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); } };
   let handler = async (url) => ({ ok: true, json: async () => url === '/api/providers' ? [] : { ok: true, models: [] } });
@@ -26,13 +27,32 @@ function fixture() {
   vm.runInContext(fs.readFileSync(path.join(root, 'web/provider-presets.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/skills.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(root, 'web/provider-wizard.js'), 'utf8'), context);
+  if (efficiency) context.AbortController = AbortController;
+  if (efficiency) for (const file of ['dom.js','turn-usage.js','cache-warming.js','efficiency.js']) {
+    vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'), context);
+  }
   vm.runInContext(fs.readFileSync(path.join(root, 'web/settings.js'), 'utf8'), context);
   const controller = new context.window.BotsTeamSettings({ api: (url, options) => { requests.push({ url, options }); return handler(url, options); }, language: () => 'en', onProviders() {}, onLanguage() {}, openKnowledge() {}, openPlugins() {} });
   controller.init();
   const flushTimers = async () => { const due = [...timers.values()]; timers.clear(); for (const fn of due) await fn(); };
-  return { controller, document, requests, storage, elements, timers, flushTimers, wizard: context.window.BotsTeamProviderWizard, capabilities:context.window.BotsTeamModelCapabilities, setHandler: value => { handler = value; } };
+  return { controller, document, requests, storage, elements, timers, flushTimers, wizard: context.window.BotsTeamProviderWizard, capabilities:context.window.BotsTeamModelCapabilities, setHandler: value => { handler = value; }, setConfirm:value=>{context.confirm=value;} };
 }
 const provider = { id: 'gateway', api: 'openai-responses', baseUrl: 'https://gateway.example/v1', apiKey: '••••••••', models: [{ id: 'model-a', name: 'Model A', contextWindow: 200000, reasoning: true, compat: { streamUsage: true } }] };
+test('background provider initialization cannot scroll a selected Bot setting out of view', async () => {
+  const {controller,document}=fixture();
+  let resets=0;
+  document.getElementById('pane-providers').parentElement={scrollTo(){resets++;}};
+  controller.selectTab('bots');
+  const before=resets;
+  await controller.load();
+  assert.equal(controller.loaded,true);
+  assert.equal(resets,before);
+  controller.selectTab('providers');
+  const active=resets;
+  controller.setProviderView('editor');
+  assert.equal(resets,active+1);
+});
+
 test('editing a saved provider never puts its masked key into the input or storage', () => {
   const f = fixture(); f.controller.providers = [provider]; f.controller.edit(provider);
   assert.equal(f.document.getElementById('prov-key-input').value, '');
@@ -58,7 +78,13 @@ test('manual model addition de-duplicates and existing model metadata survives d
   const f = fixture(); f.controller.providers = [provider]; f.controller.loaded = true; f.controller.edit(provider);
   f.document.getElementById('prov-model-add-input').value = 'model-a'; f.controller.addModel();
   assert.equal(f.controller.models.length, 1);
-  f.setHandler(async (url, options) => ({ ok: true, json: async () => url === '/api/providers/test' ? { ok: true, models: [{ id: 'model-a' }, { id: 'model-b' }] } : url === '/api/providers' && !options ? [provider] : { ok: true } }));
+  let persisted=provider;
+  f.setHandler(async (url, options) => {
+    if(url==='/api/providers/test')return response({ok:true, models:[{id:'model-a'},{id:'model-b'}]});
+    if(url!=='/api/providers')return response({});
+    if(!options)return response([persisted]);
+    persisted={...provider,models:options.body.models};return response({ok:true,id:provider.id});
+  });
   await f.controller.discover();
   assert.equal(f.controller.models.length, 1, 'newly discovered models must stay unselected');
   assert.equal(f.controller.catalog.length, 2);
@@ -70,6 +96,8 @@ test('manual model addition de-duplicates and existing model metadata survives d
   assert.equal(saved.options.body.apiKey, '');
   assert.equal(saved.options.body.models[0].compat.streamUsage, true);
   assert.equal(f.controller.dirty, false);
+  assert.equal(f.controller.unverifiedSave,false);
+  assert.deepEqual(Array.from(f.controller.providers[0].models,m=>m.id),['model-a','model-b']);
 });
 test('discovery HTTP errors remain errors, no invented models or success status', async () => {
   const f = fixture(); f.controller.edit(provider);
@@ -80,6 +108,47 @@ test('discovery HTTP errors remain errors, no invented models or success status'
   assert.equal(f.controller.models.length, 1);
   assert.equal(f.controller.busy, false);
 });
+test('an entered key cannot follow endpoint edits to a different origin or path during automatic discovery',async()=>{
+  const f=fixture(),s=f.controller,el=id=>f.document.getElementById(id);
+  s.applyPreset('openai');const url=el('prov-url-input'),key=el('prov-key-input');
+  key.value='private-first';key.listeners.input();
+  url.value='https://api.openai.com/v1/';url.listeners.input();assert.equal(key.value,'private-first');
+  url.value='https://elsewhere.example/v1';url.listeners.input();url.listeners.change();await f.flushTimers();
+  assert.equal(key.value,'');assert.equal(key.type,'password');assert.equal(f.requests.filter(r=>r.url==='/api/providers/test').length,0);
+  assert.match(el('provider-next').textContent,/re-enter/i);
+  key.value='private-second';key.listeners.input();await f.flushTimers();
+  assert.equal(f.requests.filter(r=>r.url==='/api/providers/test').length,1);
+  assert.equal(f.requests.find(r=>r.url==='/api/providers/test').options.body.apiKey,'private-second');
+  url.value='https://elsewhere.example/other';url.listeners.input();assert.equal(key.value,'');
+});
+
+test('save never claims an effective configuration when its acknowledgement or readback is inconsistent',async()=>{
+  for(const mode of ['missing','failed','wrong models','wrong endpoint','wrong id','missing id','verified']){
+    const f=fixture(),s=f.controller,el=id=>f.document.getElementById(id);
+    s.loaded=true;s.providers=[provider];s.edit(provider);s.dirty=true;
+    f.setHandler(async(url,opts)=>{
+      if(url!=='/api/providers')return response({});
+      if(opts)return response({ok:true,id:mode==='missing id'?undefined:mode==='wrong id'?'other':provider.id});
+      if(mode==='failed')throw Error('unavailable');
+      return response(mode==='missing'?[]:[{...provider,...(mode==='wrong models'?{models:[]}:mode==='wrong endpoint'?{baseUrl:'https://other.example'}:{})}]);
+    });
+    await s.save();const feedback=el('prov-test-feedback');
+    assert.equal(f.requests.filter(r=>r.url==='/api/providers'&&r.options).length,1);
+    if(mode==='verified'){assert.match(feedback.textContent,/Saved/);assert.equal(s.dirty,false);}
+    else {assert.match(feedback.className,/is-error/,mode);assert.doesNotMatch(el('provider-next').textContent,/Saved\./);assert.doesNotMatch(feedback.textContent,/Changes apply/);}
+  }
+});
+
+test('a directory refresh alone is not a provider edit and old unselected models do not accumulate',async()=>{
+  const f=fixture(),s=f.controller;s.edit(provider);let id='old';
+  f.setHandler(async url=>response(url.endsWith('/test')?{models:[{id},{id:'model-a',name:'Not saved',thinkingLevelMap:{high:null}}]}:{}));
+  await s.discover();assert.equal(s.dirty,false);id='new';await s.discover();
+  assert.deepEqual(Array.from(s.catalog,m=>m.id),['model-a','new']);assert.equal(s.dirty,false);
+  assert.equal(s.models[0].name,provider.models[0].name);assert.equal(s.models[0].thinkingLevelMap,undefined);
+  const url=f.document.getElementById('prov-url-input');url.value='https://changed.example/v1';url.listeners.input();
+  assert.deepEqual(Array.from(s.catalog,m=>m.id),['model-a']);
+});
+
 test('changing a saved endpoint requires a fresh key before network access', async () => {
   const f = fixture(); f.controller.providers = [provider]; f.controller.edit(provider);
   f.document.getElementById('prov-url-input').value = 'https://other.example/v1';
@@ -146,7 +215,97 @@ test('a new provider pre-selects the newest tool-calling chat model of up to thr
   await f.controller.discover();
   assert.equal(f.controller.draft().models.map(m => m.id).join(), 'gpt-new,claude-z,mini-x');
   assert.equal(f.controller.catalog.length, 10, 'everything else stays available to select by hand');
-  assert.match(f.document.getElementById('prov-test-feedback').textContent, /Connected · 10 models found; 3 recommended/);
+  assert.match(f.document.getElementById('prov-test-feedback').textContent, /List available · 10 models found; 3 recommended/);
+  assert.match(f.document.getElementById('provider-next').textContent,/10 listed models · 3 selected.*does not test inference/);
+});
+
+test('provider list checks flag missing IDs, show reference prices without persisting them and reset on endpoint change', async () => {
+  const f=fixture(), s=f.controller, get=id=>f.document.getElementById(id);
+  s.edit(provider);
+  f.setHandler(async url=>response(url.endsWith('/metadata')?{hints:{'model-b':{toolCall:true,price:{input:0,output:2.5}}}}:{models:[{id:'model-b'}]}));
+  await s.discover();
+  assert.match(get('provider-next').textContent,/1 selected models are not listed/);
+  assert.match(get('prov-models-chips').textContent,/model-a.*Not returned in this list.*model-b.*Tools.*\$0 in.*\$2.5 out/);
+  s.selectModel('model-b',true);
+  assert.doesNotMatch(JSON.stringify(s.draft()),/price|toolCall/);
+  get('prov-url-input').value='https://other.example/v1';get('prov-url-input').listeners.input();
+  assert.doesNotMatch(get('prov-models-chips').textContent,/Not returned|\$2.5/);
+  assert.match(get('provider-next').textContent,/not checked/);
+});
+
+test('efficiency uses settled conversation totals on demand; stale data and unknown usage cannot become zero', async () => {
+  const f=fixture(true), s=f.controller, get=id=>f.document.getElementById(id);
+  let scope='chat-a', finish;
+  Object.assign(s.options,{employees:()=>[],roleDirty:()=>false,scheduler:()=>({limit:4,active:2,queued:1,interactive_reserve:1}),usageRoot:()=>scope,usageScope:()=>scope});
+  const usage={complete:false,rounds:3,counted_rounds:2,tokens:{input:10,cache_read:70,cache_write:20,output:40,total:140}};
+  f.setHandler(async url=>url.endsWith('cache-warming')?response({cache_warming:'off',revision:'one'}):url.includes('chat-a')?new Promise(r=>{finish=r;}):response(usage));
+  s.selectTab('bots');assert.equal(f.requests.length,0);
+  s.selectTab('efficiency');assert.equal(f.requests.length,2);
+  assert.match(get('efficiency-slots').textContent,/2 \/ 4.*1 queued/);
+  scope='chat-b';s.efficiency.checkScope();await new Promise(setImmediate);
+  const old=f.requests.find(r=>r.url==='/api/tasks/chat-a/conversation-usage?summary=1');
+  assert.equal(old.options.signal.aborted,true);
+  finish(response({...usage,tokens:{...usage.tokens,output:900,total:1000}}));await new Promise(setImmediate);
+  assert.match(get('efficiency-usage').textContent,/2 of 3 turns counted.*140 Tokens.*70%.*Partial/);
+  f.setHandler(async()=>response({tokens:null}));await s.efficiency.usage();
+  assert.match(get('efficiency-usage').textContent,/No settled/);
+  s.selectTab('bots');assert.equal(get('efficiency-usage').textContent,'');
+});
+
+test('batch auto-compaction keeps drafts, excludes identical roles, and verifies both receipt and roster', async () => {
+  const f=fixture(true), s=f.controller, get=id=>f.document.getElementById(id);
+  let dirty=true, reloads=0, revision='a', current=90;
+  Object.assign(s.options,{employees:()=>[75,current].map((compact_threshold,i)=>({id:`role${i}`,updated_at:revision,auto_compact:true,compact_threshold})),employeeName:e=>e.id,
+    roleDirty:()=>dirty,usageScope:()=>'',usageRoot:()=>'',scheduler:()=>null,reloadEmployees:async()=>{reloads++;return true;}});
+  f.setHandler(async()=>response({cache_warming:'off',revision:'one'}));
+  s.selectTab('efficiency');assert(get('team-select').disabled);assert.match(get('team-feedback').textContent,/Save your draft/);
+  dirty=false;s.efficiency.resetTeam();
+  const select=()=>get('team-select').listeners.click();select();
+  assert.equal(s.efficiency.selected.size,1);
+  f.setHandler(async()=>({ok:false,status:409,json:async()=>({})}));await s.efficiency.save();
+  assert.match(get('team-feedback').textContent,/Nothing saved/);assert(get('team-apply').disabled);
+  await s.efficiency.reload();select();
+  f.setHandler(async(_,init)=>response({...init.body,updated_at:'b'}));await s.efficiency.save();
+  assert.match(get('team-feedback').textContent,/unconfirmed/);
+  await s.efficiency.reload();select();
+  f.setHandler(async(_,init)=>{revision='b';current=75;return response({...init.body,updated_at:'b'});});await s.efficiency.save();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.requests.at(-1).options.body)),{members:[{id:'role1',updated_at:'a'}],target:75});
+  assert.match(get('team-feedback').textContent,/Verified 1/);assert.equal(reloads,4);
+});
+
+test('inference checks require explicit confirmation, send one selected model and never display upstream bodies',async()=>{
+  const f=fixture(true),s=f.controller,el=id=>f.document.getElementById(id),result=el('prov-inference-result');
+  s.providers=[provider];s.edit(provider);let answer=false,count=0;
+  f.setConfirm(text=>{count++;assert.match(text,/charges.*Reply with OK\./);assert.match(text,/gateway.example.*Responses\nmodel-a/);assert.doesNotMatch(text,/private-key/);return answer;});
+  const calls=()=>f.requests.filter(r=>r.url==='/api/providers/test-inference');
+  el('prov-key-input').value='private-key';await s.checkInference('other');await s.checkInference('model-a');assert.equal(count,1);assert.equal(calls().length,0);
+  answer=true;let finish;
+  f.setHandler(()=>new Promise(r=>finish=r));
+  const check=s.checkInference('model-a');await s.checkInference('model-a');assert.equal(calls().length,1);assert.equal(count,2);
+  const body=calls()[0].options.body;assert.equal(body.model,'model-a');assert.equal(body.confirmed,true);assert.ok(!body.models&&!body.prompt);
+  finish(response({ok:true,code:'confirmed',output:'PRIVATE'}));await check;
+  assert.match(result.textContent,/model-a.*Received OK/);assert.doesNotMatch(result.textContent,/PRIVATE/);assert.equal(s.dirty,false);
+  f.setHandler(async()=>response({ok:false,code:'http',httpStatus:429,error:'PRIVATE'}));await s.checkInference('model-a');
+  assert.match(result.textContent,/429.*quota/);assert.doesNotMatch(result.textContent,/PRIVATE|Received OK/);
+  f.setHandler(()=>new Promise(r=>finish=r));const stale=s.checkInference('model-a');el('prov-url-input').value='https://changed.example/v1';el('prov-url-input').listeners.input();
+  assert.equal(calls().at(-1).options.signal.aborted,true);finish(response({ok:true,code:'confirmed'}));await stale;assert.equal(result.hidden,true);assert.equal(result.textContent,'');assert.equal(calls().length,3);
+});
+
+test('selected-only review combines multiple search terms, scopes bulk changes and keeps advanced fields folded',async()=>{
+  const f=fixture(),s=f.controller,el=id=>f.document.getElementById(id);
+  s.edit({...provider,models:[{id:'alpha',name:'Blue Code'},{id:'beta',name:'Blue Chat'}]});
+  s.catalog.push({id:'alpha2',name:'Blue Code'});el('prov-model-selection-count').listeners.click();
+  el('prov-model-search').listeners.input({target:{value:'code  ALPHA'}});
+  assert.equal(el('prov-models-chips').children.length,1);assert.match(el('prov-models-chips').textContent,/Default 128,000 ctx/);
+  assert.equal(el('model-editor').hidden,true);s.selectModels('none');assert.deepEqual(Array.from(s.models,m=>m.id),['beta']);
+  el('prov-model-selection-count').listeners.click();assert.equal(el('prov-models-chips').children.length,2);
+  assert.equal(f.requests.filter(r=>r.url.includes('inference')).length,0);
+});
+
+test('a second empty discovery cannot preselect absent models from an earlier endpoint',async()=>{
+  const f=fixture(),s=f.controller;s.applyPreset('openai');f.setHandler(async url=>response(hintedCatalog(url)));await s.discover();s.selectModels('none');
+  f.setHandler(async url=>response(url.endsWith('metadata')?hintedCatalog(url):{models:[]}));await s.discover();
+  assert.equal(s.models.length,0);assert.match(f.document.getElementById('provider-next').textContent,/Empty list/);
 });
 
 test('an existing provider never gets new models selected automatically', async () => {
@@ -741,7 +900,7 @@ function roleLocaleFixture(fields = {}) {
   let language = 'en', roster = [{id:'bot_backend_senior', name:'高级后端工程师', role:'backend', task_level:'senior', model_id:'m', provider_id:'p', instructions:'raw', tool_capabilities:['files'], ...fields}];
   const t = key => BotsTeamI18n[language][key], employeeName = e => BotsTeamLocalize.presetName(e, language) || e.name;
   const roles = new BotsTeamRoles({language:()=>language, translate:t, employees:()=>roster, setEmployees:v=>{roster=v;},
-    reloadEmployees:async()=>{}, providers:()=>[{id:'p'}], models:()=>[], resolveModel:()=>null, leader:()=>null, avatar(){},
+    reloadEmployees:async()=>{}, providers:()=>[{id:'p'}], models:()=>[], resolveModel:()=>null, formatTokens:String, leader:()=>null, avatar(){},
     employeeName, roleName:r=>({backend:t('roleBackend'),leader:t('roleLeader')}[r] || r),
     api:async(url, init)=>{posts.push({url, init});
       const preset = fields.preset_copy && url.endsWith('/bot_backend_senior') && (init.body?.instructions ?? roster.find(e => e.id === 'bot_backend_senior')?.instructions) === fields.instructions;
@@ -749,6 +908,50 @@ function roleLocaleFixture(fields = {}) {
   roles.init(); roles.renderList();
   return {get, roles, posts, prompts, BotFast:context.window.BotsTeamBotFast, BotsTeamLocalize, BotsTeamTemplates, lang:value=>{language=value; roles.localize();}};
 }
+
+test('settings search is local, observes tab guards, ignores IME Enter and resets without closing the modal', () => {
+  const {controller,document,requests}=fixture(), get=id=>document.getElementById(id);
+  const input=get('settings-search'), menu=get('settings-matches'), target=get('cfg-auto-compact');
+  target.tabIndex=0; target.closest=()=>null; target.getClientRects=()=>[{}]; target.scrollIntoView=()=>{target.reached=true;};
+  const key=(key,more={})=>input.listeners.keydown({key,preventDefault(){},stopPropagation(){},...more});
+  get('prov-key-input').value='PRIVATE_FIXTURE';
+  input.value='PRIVATE_FIXTURE'; input.listeners.input();
+  assert.equal(menu.children[0].attrs['aria-disabled'],'true');
+  input.value='压缩'; input.listeners.input();
+  assert.equal(input.attrs['aria-expanded'],'true'); assert.equal(menu.children.length,2);
+  assert.match(menu.children[1].textContent,/Batch auto-compaction/);
+  assert.match(menu.textContent,/Auto-compact/);
+  key('Enter',{isComposing:true});assert.equal(controller.tab,'providers');
+  controller.options.roleBusy=()=>true; key('Enter');assert.equal(controller.tab,'providers');
+  controller.options.roleBusy=()=>false; key('Enter');assert.equal(controller.tab,'bots');
+  assert(target.reached && target.focused && menu.hidden); assert.equal(input.value,'');
+  input.value='font'; input.listeners.input();key('ArrowDown');
+  assert.equal(input.attrs['aria-activedescendant'],'settings-match-1');
+  let stopped=false;key('Escape',{stopPropagation(){stopped=true;}});
+  assert(stopped && menu.hidden);assert.equal(input.attrs['aria-expanded'],'false');
+  assert.equal(input.value,'');assert.equal(requests.length,0);
+});
+
+test('role context presets preview current capacity, preserve exact thresholds, and save only changed fields', async () => {
+  const {roles,get,posts,lang}=roleLocaleFixture({auto_compact:true,compact_threshold:81,enabled:true});
+  const [employee]=roles.o.employees();
+  roles.o.resolveModel=(_,id)=>id==='m'?{id,contextWindow:200000}:null;
+  roles.o.formatTokens=String;
+  roles.o.api=async(url,init)=>{posts.push({url,init});return response({id:employee.id,...init.body});};
+  roles.load(employee.id);
+  const slider=get('cfg-compact-threshold'), toggle=get('cfg-auto-compact');
+  assert.equal(get('cfg-threshold-val').textContent,'81%');assert.match(get('cfg-compact-estimate').textContent,/162000.*38000/);
+  get('compact-early').listeners.click(); assert.equal(roles.hasChanges(),true);
+  assert.match(get('cfg-compact-estimate').textContent,/120000.*80000/);
+  toggle.checked=false;toggle.listeners.change();assert(slider.disabled && get('cfg-threshold-group').hidden);
+  get('compact-late').listeners.click(); lang('zh');assert.match(get('cfg-compact-tip').textContent,/关闭.*60%/);
+  await roles.save();assert.equal(JSON.stringify(posts[0].init.body),'{"auto_compact":false,"compact_threshold":60}');
+  assert.equal(roles.hasChanges(),false);assert(slider.disabled);
+  toggle.checked=true;toggle.listeners.change();assert.equal(slider.disabled,false);
+  slider.value='82';slider.listeners.input();assert.equal(get('cfg-threshold-val').textContent,'82%');
+  get('compact-default').listeners.click();assert.equal(get('compact-default').attrs['aria-pressed'],'true');
+  get('cfg-model').value='unknown';get('cfg-model').listeners.input();assert.doesNotMatch(get('cfg-compact-estimate').textContent,/tokens|150000/);
+});
 
 test('role Gemini picker selects Off, preserves manual changes, and requires a choice if Off is unsupported', async () => {
   const {roles,get,posts,lang} = roleLocaleFixture({thinking_level:'high', enabled:true});

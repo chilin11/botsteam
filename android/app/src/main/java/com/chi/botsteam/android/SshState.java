@@ -15,6 +15,12 @@ final class SshState {
     private SshState() {}
 
     static boolean remote(String kind) { return "ssh".equals(kind); }
+    /** Workspace root shown to the user: the local folder, or the canonical remote root of an SSH project. */
+    static String workRoot(org.json.JSONObject project) {
+        if (project == null) return "";
+        org.json.JSONObject workspace = project.optJSONObject("workspace");
+        return workspace != null && remote(ChatState.string(workspace, "kind")) ? ChatState.string(workspace, "canonical_root") : ChatState.string(project, "root_path");
+    }
 
     /** One row of GET /api/ssh/connections. */
     static final class Connection {

@@ -1,5 +1,8 @@
 package com.chi.botsteam.android;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +26,22 @@ final class TeamStages {
             this.title = title == null ? "" : title; this.kind = kind == null ? "" : kind; this.dependsOn = dependsOn == null ? new ArrayList<>() : dependsOn;
         }
         boolean review() { return kind.equals("review"); }
+    }
+
+    /** The tasks of one saved plan, in plan order. */
+    static List<Work> works(JSONArray items) {
+        List<Work> works = new ArrayList<>();
+        for (int i = 0; items != null && i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i); if (item == null) continue;
+            works.add(new Work(ChatState.string(item, "key"), ChatState.string(item, "task_id"), ChatState.string(item, "assigned_employee_id"),
+                    ChatState.string(item, "title"), ChatState.string(item, "kind"), strings(item.optJSONArray("depends_on"))));
+        }
+        return works;
+    }
+    static List<String> strings(JSONArray values) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; values != null && i < values.length(); i++) if (!values.optString(i).isEmpty()) out.add(values.optString(i));
+        return out;
     }
 
     static List<List<Work>> stages(List<Work> plan) {

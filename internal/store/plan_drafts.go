@@ -75,6 +75,29 @@ type Draft struct {
 	Plan, Binding, Run string          `json:"-"`
 }
 
+// The proposal tool set is read-only. Bound replay and leave the draft,
+// approval digest and team_plan receipt untouched.
+func (s *Store) ApprovedPlanReads(ctx context.Context, draft Draft) ([]core.Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT type,payload FROM (
+ SELECT e.id,e.type,e.payload FROM task_plan_drafts d JOIN events e ON e.task_id=d.root_task_id AND e.run_id=d.proposal_run_id
+ WHERE d.root_task_id=? AND d.revision=? AND d.proposal_run_id=? AND d.state='approved' AND e.id<d.decision_event_id
+ AND e.type IN ('tool_execution_start','tool_execution_end') ORDER BY e.id DESC LIMIT 96)
+ WHERE json_extract(payload,'$.toolName') IN ('read','read_batch') ORDER BY id`, draft.Root, draft.Revision, draft.Run)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []core.Event
+	for rows.Next() {
+		var ev core.Event
+		if err := rows.Scan(&ev.Type, &ev.Payload); err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
+	}
+	return events, rows.Err()
+}
+
 func (s *Store) Drafts(ctx context.Context, id string) ([]Draft, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.project_id,t.conversation_id,d.draft_id,d.revision,d.state,d.plan_digest,d.preview_json,d.comments_json,d.source_revision,d.plan_json,d.binding_json,d.proposal_run_id FROM task_plan_drafts d JOIN tasks t ON d.root_task_id=t.id WHERE t.id=? ORDER BY revision DESC`, id)
 	if err != nil {

@@ -105,11 +105,8 @@ func (e *Engine) beginMemoryContext(j *job, plan sessionPlan) {
 
 // acpContextContinued reports whether agy reopened the native session that
 // this marker (and its memory cursor) describes.
-func acpContextContinued(t *core.Task, plan sessionPlan, effective *piruntime.EffectiveSettings) bool {
-	if plan.kind == sessionFresh || effective == nil || !effective.ACPResumed || effective.SessionID == "" {
-		return false
-	}
-	return t.ParentID != "" || effective.SessionID == plan.marker.ACPSessionID
+func acpContextContinued(plan sessionPlan, effective *piruntime.EffectiveSettings) bool {
+	return plan.kind != sessionFresh && effective != nil && effective.ACPResumed && effective.SessionID != "" && effective.SessionID == plan.marker.ACPSessionID
 }
 
 // resetMemoryContext starts the cursor over for a new native context. A

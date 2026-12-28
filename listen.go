@@ -28,6 +28,16 @@ func listenAddress(addr string) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
+// A dual-stack listener may report [::] for a requested 0.0.0.0 bind.
+// Keep the configured IPv4 origin used by the Electron guest, not an alias.
+func backendOrigin(configured string, bound *net.TCPAddr) string {
+	host, _, _ := net.SplitHostPort(configured)
+	if host == "0.0.0.0" && bound.IP.IsUnspecified() {
+		return localBackendURL(&net.TCPAddr{IP: net.IPv4zero, Port: bound.Port})
+	}
+	return localBackendURL(bound)
+}
+
 // Model runtime callbacks and browser startup always use loopback, never the
 // wildcard/LAN address or the remotely authenticated public entry point.
 func localBackendURL(address *net.TCPAddr) string {

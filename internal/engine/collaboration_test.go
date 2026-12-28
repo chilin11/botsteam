@@ -114,6 +114,51 @@ func TestPiConfirmedResumeUsesDeltaAndColdRecovery(t *testing.T) {
 	}
 }
 
+func TestResumeCompactsOnlyConfirmedUnchangedDeliveries(t *testing.T) {
+	e, s, parent, _ := planFixture(t)
+	ctx := t.Context()
+	for i := range 8 {
+		id := fmt.Sprintf("task_delivery_%02d", i)
+		child := &core.Task{ID: id, ParentID: parent.ID, ProjectID: parent.ProjectID, AssignedEmployeeID: "bot_frontend", Title: "核对接口返回与错误边界：" + id, Mode: core.ModeDirect}
+		if err := s.CreateTask(ctx, child); err != nil {
+			t.Fatal(err)
+		}
+		h := outputHandoff(id, child.AssignedEmployeeID, "done")
+		if err := s.FinalizeTask(ctx, id, "", core.TaskCompleted, core.RunSettled, "done", "", h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, resume := range []func(context.Context, *core.Task, map[string]string, string) (string, map[string]string, error){e.resumeWithReads, e.structuredResume} {
+		first, cursor, err := resume(ctx, parent, nil, "")
+		if err != nil || len(cursor) != 8 || strings.Count(first, "核对接口") != 8 {
+			t.Fatal(first, err)
+		}
+		warm, next, err := resume(ctx, parent, cursor, "")
+		_, raw, ok := strings.Cut(warm, "Delegation update (JSON):\n")
+		var packet struct {
+			Statuses []childState `json:"delegated_task_statuses"`
+		}
+		if err != nil || !ok || json.Unmarshal([]byte(raw), &packet) != nil || len(packet.Statuses) != 8 || strings.Contains(raw, "ready_child_deliveries") {
+			t.Fatal(warm, err)
+		}
+		compact, _ := json.Marshal(packet.Statuses)
+		for i, st := range packet.Statuses {
+			if st.Title != "" || st.Control != nil || st.EmployeeID != "bot_frontend" || st.Status != core.TaskCompleted || st.PriorDelivery != "reuse_if_still_applicable" || next[st.TaskID] == "" || next[st.TaskID] != cursor[st.TaskID] {
+				t.Fatal(st)
+			}
+			packet.Statuses[i].Title = "核对接口返回与错误边界：" + st.TaskID
+			packet.Statuses[i].Control = &core.TaskControl{TaskID: st.TaskID}
+		}
+		previous, _ := json.Marshal(packet.Statuses)
+		t.Logf("8 confirmed task statuses: %d -> %d JSON bytes", len(previous), len(compact))
+		delete(cursor, "task_delivery_02")
+		mixed, _, err := resume(ctx, parent, cursor, "")
+		if err != nil || strings.Count(mixed, "核对接口") != 1 || !strings.Contains(mixed, "核对接口返回与错误边界：task_delivery_02") {
+			t.Fatal(mixed, err)
+		}
+	}
+}
+
 func TestObservedFileVersionsInvalidateSuccessorsWithoutRewritingHistory(t *testing.T) {
 	e, s, parent, _ := planFixture(t)
 	ctx := t.Context()
@@ -153,7 +198,7 @@ func TestObservedFileVersionsInvalidateSuccessorsWithoutRewritingHistory(t *test
 		t.Fatal(err)
 	}
 	update, _, err := e.resumePromptSince(ctx, parent, cursor)
-	if err != nil || strings.Count(update, `"applicability":"stale"`) != 2 || strings.Contains(update, "reuse_if_still_applicable") {
+	if err != nil || strings.Count(update, `"applicability":"stale"`) != 2 || strings.Contains(update, "reuse_if_still_applicable") || !strings.Contains(update, `"title":"author"`) || !strings.Contains(update, `"title":"check"`) {
 		t.Fatal(update, err)
 	}
 	versions, err := s.ChildDeliveryVersions(ctx, parent.ID)

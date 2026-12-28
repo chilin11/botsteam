@@ -14,6 +14,10 @@ enum StartupNotice {
     WORKSPACE_TARGET("workspace", "target_check_failed", "未能确认任务的工作区，请检查所选工作区。", "Could not verify the task’s workspace. Check the selected workspace."),
     WORKSPACE_PREPARE("workspace", "prepare_failed", "无法准备任务的工作目录。", "Could not prepare the task’s working directory."),
     SSH_OFFLINE("workspace", "ssh_offline", "远端工作区未连接，请重新连接 SSH。", "Remote workspace is offline. Reconnect SSH."),
+    SESSION_HANDOVER("session", "handover_failed", "无法核验此前的对话历史，请新建对话，以免丢失上下文。", "Could not verify the previous conversation history. Start a new conversation to avoid losing context."),
+    SESSION_BUSY("session", "busy", "对话正忙，请等待清理完成后重试。", "The conversation is busy. Wait for cleanup to finish, then retry."),
+    RUNTIME_CHECK("runtime", "check_failed", "运行环境检查未通过，请检查所选 Bot 和工作区。", "Runtime checks failed. Check the selected Bot and workspace."),
+    PROMPT_PREPARE("prompt", "prepare_failed", "无法准备任务提示词，请检查对话输入后重试。", "Could not prepare the task prompt. Check the conversation inputs and retry."),
     UNKNOWN("unknown", "unknown", "原因未知。", "Cause unknown.");
 
     final String stage, reason, zh, en;

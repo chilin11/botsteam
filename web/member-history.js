@@ -19,11 +19,14 @@
     const family = row => {
       const c = row._call;
       if (!c || c.approval || window.BotsTeamCommandJobs?.receipt?.(c) || c.error || c.unconfirmed || c.handedOff || (!c.ended && (status !== 'running' || ['waiting_approval','waiting_input'].includes(phase)))) return '';
+      if (c.incomplete || c.readConflict || c.itemsClipped || c.items?.some(item => ['partial','error'].includes(item.status))) return '';
+      if (c.name === 'read_batch') return c.ended && c.batchItems > 0 && c.batchComplete === c.batchItems ? 'batch' : '';
+      if (['code_query','code_context'].includes(c.name)) return c.ended ? 'code' : '';
       if (['edit','write','codemode'].includes(c.name)) return c.name;
       if (['bash','powershell'].includes(c.name)) return 'command';
       return c.name === 'read' ? 'read' : ['grep', 'find'].includes(c.name) ? 'search' : c.name === 'ls' ? 'list' : '';
     };
-    const category = kind => ['read','search','list'].includes(kind) ? 'explore' : ['edit','write'].includes(kind) ? 'change' : kind;
+    const category = kind => ['read','search','list','batch','code'].includes(kind) ? 'explore' : ['edit','write'].includes(kind) ? 'change' : kind;
     const desired = [];
     for (let i = 0; i < rows.length;) {
       const first = rows[i++];
@@ -47,16 +50,21 @@
         box.append(node('summary', 'member-history-summary'), node('div', 'activity-exploration-body'));
         first._explorationBox = box;
         box.open = members.some(row => row._open);
+      } else if (!box.open && members.some(row => row._open && row.parentElement !== box.children[1])) {
+        box.open = true;
       }
-      const counts = {search:0, read:0, list:0, edit:0, write:0, command:0, codemode:0};
-      for (const row of members) counts[family(row)]++;
+      const counts = {search:0, read:0, list:0, batch:0, code:0, edit:0, write:0, command:0, codemode:0};
+      let running = 0;
+      for (const row of members) { counts[family(row)]++; if (!row._call.ended) running++; }
       const parts = [];
       for (const [kind, zh, one, many] of [['search','搜索','search','searches'],['read','读取','read','reads'],['list','列目录','listing','listings'],
+        ['batch','批读','batch read','batch reads'],['code','代码查询','code query','code queries'],
         ['edit','修改','edit','edits'],['write','写入','write','writes'],['command','命令','command','commands']]) {
         const n = counts[kind];
         if (n) parts.push(english ? `${n} ${n === 1 ? one : many}` : `${zh} ${n} 次`);
       }
-      if (members.some(row => !row._call.ended)) parts.push(english ? 'Running' : '进行中');
+      if (running) parts.push(running === 1 ? (english ? 'Running' : '进行中') : (english ? `${running} running` : `${running} 项进行中`));
+      box.classList.toggle('is-active', running > 0);
       const label = parts.join(' · ');
       if (box.children[0].textContent !== label) box.children[0].textContent = label;
       reconcileChildren(box.children[1], members);
@@ -160,5 +168,44 @@
     scroll.write(scroll.el.scrollTop + offset - 8);
     scroll.anchor = {node: turn, offset: turn.getBoundingClientRect().top - scroll.el.getBoundingClientRect().top};
   }
-  window.BotsTeamMemberHistory = Object.freeze({identity, forTrace, mainFocus, continuations, reveal, reconcileExploration});
+  function updateFailures(view, scroll, english) {
+    const runs = (view.trace._turnViews?.get(view.taskID)?.body || view.trace)._runViews;
+    const failures = [];
+    for (const body of runs?.values() || []) for (const row of body._failedCalls || []) failures.push(row);
+    const slot = view.failureSlot;
+    let button = slot.children[0];
+    if (button?._target && !failures.includes(button._target)) {
+      button._target.classList.toggle('is-located',false); button._target = null;
+    }
+    if (!failures.length) {
+      if (button) slot.replaceChildren();
+      slot.hidden = true;
+      return;
+    }
+    slot.hidden = false;
+    if (!button) {
+      button = node('button','member-failure-link'); button.type = 'button'; slot.appendChild(button);
+      button.addEventListener('click', () => {
+        const {rows, scroll, hero, render} = button._navigation;
+        const index = rows.indexOf(button._target);
+        const row = rows[index > 0 ? index - 1 : rows.length - 1];
+        if (!scroll?.active || !scroll.el.contains(row)) return;
+        for (let el = row.parentElement; el && el !== scroll.el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true;
+        button._target?.classList.toggle('is-located',false);
+        button._target = row; row.classList.toggle('is-located',true); render();
+        scroll.reveal(row, hero.getBoundingClientRect().height + 6);
+      });
+    }
+    const render = () => {
+      const count = failures.length, current = failures.indexOf(button._target) + 1;
+      const position = current && count > 1 ? `${current}/${count}` : count;
+      const label = english ? `Failed calls · ${position}` : `调用失败 · ${position}`;
+      if (button.textContent !== label) button.textContent = label;
+      const action = current && count > 1 ? (english ? 'Cycle through earlier failures' : '循环定位上一条失败记录') : (english ? 'Locate the last failed call in this task' : '定位此任务最后一条失败记录');
+      button.title = action; button.setAttribute('aria-label', `${label} · ${action}`);
+    };
+    button._navigation = {rows:failures, scroll, hero:view.root.children[0], render};
+    render();
+  }
+  window.BotsTeamMemberHistory = Object.freeze({identity, forTrace, mainFocus, continuations, reveal, reconcileExploration, updateFailures});
 })();

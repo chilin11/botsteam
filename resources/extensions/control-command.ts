@@ -55,6 +55,9 @@ export function attachCommandJobs(pi: any, call: Bridge, ownTools: Set<string>) 
         const isError = name === "bash" && receipt.state !== "running" && (receipt.state !== "exited" || exit !== 0);
         return {
           content: [{type: "text", text: JSON.stringify(receipt)}],
+          details: name === "bash" && receipt.state === "exited" && exit === 0 && !receipt.truncated &&
+            typeof receipt.output === "string" && receipt.output.length >= 256 && /^[\w./@+-]{8,512}:\d+:/m.test(receipt.output)
+            ? {outputProjection:1} : undefined,
           structuredContent: {job_id: receipt.job_id, ...(receipt.total_lines !== undefined ? {run_log:true} : {}), state: receipt.state, background: receipt.background, truncated: receipt.truncated === true, ...(exit === undefined ? {} : {exit_code: exit})},
           isError,
         };

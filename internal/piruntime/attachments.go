@@ -82,6 +82,13 @@ func (c *Client) PromptWithImages(ctx context.Context, message string, images []
 	return c.PromptWithImagesBeforeWrite(ctx, message, images, nil)
 }
 
+// A negative prompt response is a preflight rejection (Pi RPC Commands,
+// Prompting). A timeout, lost ACK or unsupported disposition is not.
+type PromptRejected struct{ Cause error }
+
+func (r *PromptRejected) Error() string { return r.Cause.Error() }
+func (r *PromptRejected) Unwrap() error { return r.Cause }
+
 // PromptWithImagesBeforeWrite calls beforeWrite synchronously after local validation,
 // just before writing the prompt to Pi. A hook error prevents the write.
 func (c *Client) PromptWithImagesBeforeWrite(ctx context.Context, message string, images []ImageContent, beforeWrite func() error) (string, error) {
@@ -108,6 +115,14 @@ func (c *Client) PromptWithImagesBeforeWrite(ctx context.Context, message string
 		fields["images"] = images
 	}
 	r, err := c.call(ctx, "prompt", fields, beforeWrite)
+	if err != nil && r != nil && r.Command == "prompt" && !core.IsACPProvider(c.cfg.ProviderID) {
+		var ack struct {
+			Success *bool `json:"success"`
+		}
+		if json.Unmarshal(r.Raw, &ack) == nil && ack.Success != nil && !*ack.Success {
+			err = &PromptRejected{Cause: err}
+		}
+	}
 	var data struct {
 		Disposition string `json:"disposition"`
 	}

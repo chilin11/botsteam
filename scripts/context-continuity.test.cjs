@@ -14,6 +14,36 @@ function fixture(){
   const ui=new c.window.BotsTeamContext.Context({state:()=>state,language:()=>'en',api:async()=>({ok:false})});ui.refresh();
   return {ui,el,state,next(task){state.tasks.push({id:task,assigned_employee_id:'leader',status:'pending',created_at:String(state.tasks.length+1)});ui.refresh();}};
 }
+test('remaining capacity and compaction threshold distinguish stale, estimated and missing readings',()=>{
+  const f=fixture(),value=id=>f.el('main-context-'+id).textContent;
+  Object.assign(f.state.employee,{auto_compact:true,compact_threshold:75});
+  f.ui.ingest('first',{tokens:{total:900000},contextUsage:{tokens:74999,contextWindow:100000}});
+  assert.equal(value('left'),'25.0K');assert.equal(value('target'),'75%');
+  assert.equal(f.el('main-context-marker').style.left,'75%');
+  assert.equal(value('used'),'Used <75%');assert.equal(value('state'),'1 token to the threshold');
+  f.ui.ingest('first',{contextUsage:{tokens:75000,contextWindow:100000}});
+  assert.match(value('state'),/Threshold reached/);
+  f.next('second');assert.equal(value('source'),'Previous turn');assert.doesNotMatch(value('state'),/reached/);
+  f.state.tasks.at(-1).status='completed';f.ui.compacted('second',{estimatedTokensAfter:12000});
+  assert.equal(value('left'),'~88.0K');assert.equal(value('state'),'');
+  f.ui.ingest('second',{contextUsage:{tokens:null,contextWindow:100000}});assert.equal(value('left'),'~88.0K');
+  f.ui.ingest('second',{contextUsage:{tokens:120000,contextWindow:100000}});assert.equal(value('left'),'0');
+  f.state.employee.auto_compact=false;f.ui.refresh();assert.equal(value('target'),'Off');assert.equal(f.el('main-context-marker').hidden,true);
+  f.ui.ingest('second',{contextUsage:{tokens:null}});assert.equal(value('left'),'—');assert.equal(value('state'),'');
+  f.ui.ingest('second',{contextUsage:{tokens:0}});assert.equal(value('left'),'~100.0K');assert.equal(value('source'),'Configured window');
+  f.state.model={};f.ui.refresh();assert.equal(value('left'),'—');
+});
+
+test('the ring and popover agree at threshold boundaries, including default thresholds and estimated windows',()=>{
+  const f=fixture(),value=id=>f.el('main-context-'+id).textContent;
+  Object.assign(f.state.employee,{auto_compact:true,compact_threshold:0});
+  f.ui.ingest('first',{contextUsage:{tokens:74999,contextWindow:100000}});
+  assert.equal(value('target'),'75%');assert.equal(value('percent'),'<75%');assert.equal(value('used'),'Used <75%');
+  f.ui.ingest('first',{contextUsage:{tokens:70000}});assert.equal(value('percent'),'~70%');assert.equal(value('used'),'Used ~70%');
+  f.ui.ingest('first',{contextUsage:{tokens:99999,contextWindow:100000}});assert.equal(value('percent'),'<100%');assert.equal(value('left'),'1');
+  assert.equal(value('tokens'),'99999 / 100000');assert.equal(value('free'),'token left');
+});
+
 test('new turns retain whole-session occupancy until the next native snapshot, never accumulate token usage',()=>{
   const f=fixture();f.ui.ingest('first',{sessionId:'main',tokens:{total:500000},contextUsage:{tokens:25000,contextWindow:100000}});assert.equal(f.el('main-context-percent').textContent,'25%');
   f.next('second');assert.equal(f.el('main-context-percent').textContent,'25%');assert.equal(f.el('main-context-tokens').textContent,'25.0K / 100.0K');

@@ -124,6 +124,9 @@ func (e *Engine) deliveryStates(ctx context.Context, parent *core.Task, rows []c
 			continue
 		}
 		st := &states[i]
+		if row.Status == core.TaskCompleted && row.Kind != core.TaskKindReview && !takeoverStopped(row.Control) && len(v.CitedReads) > 0 {
+			st.readSource = &v
+		}
 		st.EffectScope = v.EffectScope
 		st.PathsComplete = &v.PathsComplete
 		if row.Handoff == nil || row.Handoff.Revision != v.HandoffRevision || v.EffectScope != "native_files" || !v.PathsComplete {

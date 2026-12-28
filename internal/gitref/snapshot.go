@@ -17,6 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"botsteam/internal/process"
+	"botsteam/internal/safefile"
 )
 
 const (
@@ -86,8 +89,20 @@ func runGitInput(ctx context.Context, dir string, extraEnv []string, stdin io.Re
 	if limit <= 0 {
 		limit = maxOutputBytes
 	}
-	tctx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	out := &boundedBuf{left: limit}
+	err := gitOutput(ctx, dir, extraEnv, stdin, out, args...)
+	if out.over {
+		return nil, ErrTooLarge
+	}
+	return out.buf.Bytes(), err
+}
+
+func gitOutput(ctx context.Context, dir string, extraEnv []string, stdin io.Reader, out io.Writer, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, defaultTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	fullArgs := append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "--no-replace-objects", "--no-pager"}, args...)
 	cmd := exec.Command("git", fullArgs...)
 	cmd.Dir = dir
@@ -103,51 +118,30 @@ func runGitInput(ctx context.Context, dir string, extraEnv []string, stdin io.Re
 		"LC_ALL=C",
 	}
 	cmd.Env = append(HostGitEnvironment(env), extraEnv...)
-	out := &boundedBuf{left: limit}
-	var stderr bytes.Buffer
+	var stderr stderrPrefix
 	cmd.Stdout = out
-	cmd.Stderr = &limitedWriter{w: &stderr, n: 8192}
-	if err := cmd.Start(); err != nil {
-		return nil, err
+	cmd.Stderr = &stderr
+	proc, err := process.Start(cmd)
+	if err != nil {
+		return err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
 	select {
-	case err := <-done:
-		if out.over {
-			return nil, ErrTooLarge
-		}
-		if err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if msg != "" {
-				return out.buf.Bytes(), fmt.Errorf("%w: %s", err, msg)
-			}
-			return out.buf.Bytes(), err
-		}
-		return out.buf.Bytes(), nil
-	case <-tctx.Done():
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-done
-		return nil, tctx.Err()
+	case <-ctx.Done():
+		proc.RequestStop()
+	case <-proc.Done():
 	}
+	err = errors.Join(proc.Wait(), proc.CleanupError(), ctx.Err())
+	if err != nil && bytes.HasPrefix(stderr.buf.Bytes(), []byte("fatal: not a git repository")) {
+		return errors.Join(err, ErrNotGit)
+	}
+	return err
 }
 
-type limitedWriter struct {
-	w io.Writer
-	n int64
-}
+type stderrPrefix struct{ buf bytes.Buffer }
 
-func (l *limitedWriter) Write(p []byte) (int, error) {
-	if l.n <= 0 {
-		return len(p), nil
-	}
-	if int64(len(p)) > l.n {
-		p = p[:l.n]
-	}
-	l.n -= int64(len(p))
-	return l.w.Write(p)
+func (w *stderrPrefix) Write(p []byte) (int, error) {
+	w.buf.Write(p[:min(len(p), 128-w.buf.Len())])
+	return len(p), nil
 }
 
 // IsGitWorkTree reports whether dir sits inside a usable Git working tree.
@@ -201,16 +195,27 @@ func CaptureTurnRef(ctx context.Context, dir, taskID, stage string) (string, err
 			return existing, nil
 		}
 	}
-	tmpDir, err := os.MkdirTemp("", "botsteam-gitref-*")
+	location, err := runGit(ctx, dir, nil, 16384, "rev-parse", "--absolute-git-dir", "--show-prefix")
+	if err != nil {
+		return "", err
+	}
+	gitDir, prefix, ok := strings.Cut(strings.TrimSuffix(string(location), "\n"), "\n")
+	if !ok || !filepath.IsAbs(gitDir) || strings.Contains(prefix, "\n") {
+		return "", ErrNotGit
+	}
+	cacheDir := filepath.Join(gitDir, "botsteam-turns")
+	if err = safefile.EnsurePrivateDir(cacheDir); err != nil {
+		return "", err
+	}
+	tmpDir, err := safefile.CreatePrivateDir(cacheDir, "capture-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmpDir)
-	scratchIndex := filepath.Join(tmpDir, "index")
-	env := []string{"GIT_INDEX_FILE=" + scratchIndex}
-	// Seed from HEAD when available, then stage tracked & non-ignored working files into scratchIndex only.
-	if _, err := runGit(ctx, dir, env, 1024, "rev-parse", "--verify", "-q", "HEAD^{tree}"); err == nil {
-		_, _ = runGit(ctx, dir, env, 1024, "read-tree", "HEAD")
+	scratchIndex, cache := filepath.Join(tmpDir, "index"), filepath.Join(cacheDir, "index")
+	env := []string{"GIT_INDEX_FILE=" + scratchIndex, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.splitIndex", "GIT_CONFIG_VALUE_0=false"}
+	if err = seedIndex(ctx, dir, prefix, env, cache, scratchIndex); err != nil {
+		return "", err
 	}
 	if _, err := runGit(ctx, dir, env, 65536, "add", "-A", "--", "."); err != nil {
 		return "", err
@@ -249,6 +254,10 @@ func CaptureTurnRef(ctx context.Context, dir, taskID, stage string) (string, err
 		}
 		return "", err
 	}
+	// A published ref is authoritative. Cache promotion is only an optimization.
+	if ctx.Err() == nil {
+		_ = os.Rename(scratchIndex, cache)
+	}
 	pruneOldRefs(ctx, dir)
 	return treeOID, nil
 }
@@ -282,49 +291,6 @@ func ResolveRef(ctx context.Context, dir, ref string) (string, bool) {
 	return oid, safeCommit.MatchString(oid)
 }
 
-func parseDiffNumstat(raw []byte, statusRaw []byte) []ChangeSummary {
-	statusByPath := map[string]string{}
-	for _, line := range strings.Split(strings.TrimSpace(string(statusRaw)), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		code := strings.TrimSpace(parts[0])
-		p := parts[1]
-		switch {
-		case strings.HasPrefix(code, "A"):
-			statusByPath[p] = "added"
-		case strings.HasPrefix(code, "D"):
-			statusByPath[p] = "deleted"
-		default:
-			statusByPath[p] = "modified"
-		}
-	}
-	out := []ChangeSummary{}
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\t", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		add, _ := strconv.Atoi(parts[0])
-		del, _ := strconv.Atoi(parts[1])
-		p := parts[2]
-		st := statusByPath[p]
-		if st == "" {
-			st = "modified"
-		}
-		out = append(out, ChangeSummary{Path: p, Status: st, Additions: add, Deletions: del})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	return out
-}
-
 // TurnChanges returns the exact file changes between refs/botsteam/turns/<taskID>/before and after.
 func TurnChanges(ctx context.Context, dir, taskID string) ([]ChangeSummary, bool, error) {
 	if !safeTaskID.MatchString(taskID) {
@@ -337,21 +303,12 @@ func TurnChanges(ctx context.Context, dir, taskID string) ([]ChangeSummary, bool
 		return nil, false, nil
 	}
 	afterOID, okAfter := ResolveRef(ctx, dir, afterRef+"^{tree}")
-	if !okAfter {
-		// Task may still be running or interrupted before after-capture; diff beforeRef vs working tree via scratch capture.
-		numstat, err := runGit(ctx, dir, nil, maxOutputBytes, "diff", "--numstat", beforeOID)
-		if err != nil {
-			return nil, true, err
-		}
-		nameStatus, _ := runGit(ctx, dir, nil, maxOutputBytes, "diff", "--name-status", beforeOID)
-		return parseDiffNumstat(numstat, nameStatus), true, nil
+	args := []string{"diff", beforeOID}
+	if okAfter {
+		args = append(args, afterOID)
 	}
-	numstat, err := runGit(ctx, dir, nil, maxOutputBytes, "diff-tree", "-r", "--numstat", beforeOID, afterOID)
-	if err != nil {
-		return nil, true, err
-	}
-	nameStatus, _ := runGit(ctx, dir, nil, maxOutputBytes, "diff-tree", "-r", "--name-status", beforeOID, afterOID)
-	return parseDiffNumstat(numstat, nameStatus), true, nil
+	changes, err := summaries(ctx, dir, args...)
+	return changes, true, err
 }
 
 // DefaultBaseBranch finds a likely base branch (origin/main, main, origin/master, master).
@@ -392,24 +349,28 @@ func Overview(ctx context.Context, dir, taskID string) (*SourcesOverview, error)
 	}
 	// Uncommitted (tracked changes vs HEAD + untracked non-ignored files)
 	if _, hasHead := ResolveRef(ctx, dir, "HEAD^{commit}"); hasHead {
-		if numstat, err := runGit(ctx, dir, nil, maxOutputBytes, "diff", "--numstat", "HEAD"); err == nil {
-			ns, _ := runGit(ctx, dir, nil, maxOutputBytes, "diff", "--name-status", "HEAD")
-			ov.Uncommitted = parseDiffNumstat(numstat, ns)
+		if changes, err := summaries(ctx, dir, "diff", "HEAD"); err == nil {
+			ov.Uncommitted = changes
 		}
 	}
-	if untracked, err := runGit(ctx, dir, nil, maxOutputBytes, "ls-files", "--others", "--exclude-standard"); err == nil {
-		seen := map[string]bool{}
-		for _, c := range ov.Uncommitted {
-			seen[c.Path] = true
-		}
-		for _, p := range strings.Split(strings.TrimSpace(string(untracked)), "\n") {
-			p = strings.TrimSpace(p)
-			if p != "" && !seen[p] {
-				ov.Uncommitted = append(ov.Uncommitted, ChangeSummary{Path: p, Status: "added"})
+	seen := map[string]bool{}
+	for _, c := range ov.Uncommitted {
+		seen[c.Path] = true
+	}
+	tracked := len(ov.Uncommitted)
+	err := scanGit(ctx, dir, func(path string) error {
+		if !seen[path] {
+			if len(ov.Uncommitted) >= maxDiffFiles {
+				return ErrTooLarge
 			}
+			ov.Uncommitted = append(ov.Uncommitted, ChangeSummary{Path: path, Status: "added"})
 		}
-		sort.Slice(ov.Uncommitted, func(i, j int) bool { return ov.Uncommitted[i].Path < ov.Uncommitted[j].Path })
+		return nil
+	}, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		ov.Uncommitted = ov.Uncommitted[:tracked]
 	}
+	sort.Slice(ov.Uncommitted, func(i, j int) bool { return ov.Uncommitted[i].Path < ov.Uncommitted[j].Path })
 	// Turn ref changes
 	if taskID != "" && safeTaskID.MatchString(taskID) {
 		if changes, found, err := TurnChanges(ctx, dir, taskID); err == nil && found {
@@ -424,9 +385,8 @@ func Overview(ctx context.Context, dir, taskID string) (*SourcesOverview, error)
 		if mb, err := runGit(ctx, dir, nil, 256, "merge-base", "HEAD", base); err == nil {
 			mbOID := strings.TrimSpace(string(mb))
 			if safeCommit.MatchString(mbOID) {
-				if numstat, err := runGit(ctx, dir, nil, maxOutputBytes, "diff", "--numstat", mbOID, "HEAD"); err == nil {
-					ns, _ := runGit(ctx, dir, nil, maxOutputBytes, "diff", "--name-status", mbOID, "HEAD")
-					ov.BranchFiles = parseDiffNumstat(numstat, ns)
+				if changes, err := summaries(ctx, dir, "diff", mbOID, "HEAD"); err == nil {
+					ov.BranchFiles = changes
 				}
 			}
 		}
@@ -456,12 +416,7 @@ func CommitFiles(ctx context.Context, dir, sha string) ([]ChangeSummary, error) 
 	if !IsGitWorkTree(ctx, dir) {
 		return nil, ErrNotGit
 	}
-	numstat, err := runGit(ctx, dir, nil, maxOutputBytes, "diff-tree", "--no-commit-id", "-r", "--root", "--numstat", sha)
-	if err != nil {
-		return nil, err
-	}
-	ns, _ := runGit(ctx, dir, nil, maxOutputBytes, "diff-tree", "--no-commit-id", "-r", "--root", "--name-status", sha)
-	return parseDiffNumstat(numstat, ns), nil
+	return summaries(ctx, dir, "diff-tree", "--no-commit-id", "-r", "--root", sha)
 }
 
 // ReadBlob reads a file blob from a specific tree/commit ref.
@@ -530,7 +485,7 @@ func ResolveSourceRefs(ctx context.Context, dir, source, taskID, commitSHA strin
 		parentOID, hasParent := ResolveRef(ctx, dir, commitSHA+"^^{tree}")
 		if !hasParent {
 			// Initial commit: empty tree OID
-			return "4b825dc642cb6eb9a060e54bf8d69288fbee4904", commitSHA, "commit:" + commitSHA[:min(7, len(commitSHA))], nil
+			return emptyTree, commitSHA, "commit:" + commitSHA[:min(7, len(commitSHA))], nil
 		}
 		return parentOID, commitSHA, "commit:" + commitSHA[:min(7, len(commitSHA))], nil
 	default:

@@ -23,12 +23,12 @@ type shellOutput struct {
 	total      int64
 }
 
-func (b *shellOutput) capture(sudo bool) {
+func (b *shellOutput) capture(sudo bool, command string) {
 	if sudo {
 		b.sudo = &runlog.SudoCapture{}
 		return
 	}
-	b.safe = runlog.NewCapture(func(text string, _ int, _ bool) {
+	b.safe = runlog.NewCommandCapture(command, func(text string, _ int, _ bool) {
 		if text != "" {
 			b.retain([]byte(text))
 		}

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"regexp"
 	"strings"
 
@@ -35,6 +36,9 @@ func evidenceCommand(cmd string, truncated bool) string {
 }
 
 type commandReceipt struct {
+	tool        string
+	check       bool
+	jobExit     *int
 	RunID       string   `json:"run_id"`
 	RunStatus   string   `json:"run_status"`
 	Transport   string   `json:"transport"`
@@ -56,6 +60,64 @@ type commandEvidence struct {
 	Commands         []commandReceipt `json:"commands"`
 }
 
+// Checklist closure is a chance to reconcile receipts before the final reply,
+// not a test verdict or permission to rerun a command. Never echo arguments.
+func (e *Engine) ChecklistWarnings(ctx context.Context, taskID string) []string {
+	t, err := e.store.GetTaskIdentity(ctx, taskID)
+	if err == nil && t != nil {
+		events, write, clipped, err := e.store.RecentCommandEvents(ctx, t)
+		if err == nil {
+			return commandEvidenceFrom(events, write, clipped).warnings()
+		}
+	}
+	return []string{"Command receipts unavailable; do not infer success."}
+}
+
+func (e commandEvidence) warnings() []string {
+	var warnings []string
+	var failed, unknown, stale bool
+	// Only an exact visible command can supersede its earlier receipt. Two
+	// unrelated scripts can share the same redacted label.
+	fresh := map[[3]string]int64{}
+	for i := len(e.Commands) - 1; i >= 0; i-- {
+		c := e.Commands[i]
+		key := [3]string{c.RunID, c.tool, c.Command}
+		if c.Outcome == "exited" && c.End != 0 && fresh[key] > c.End {
+			continue
+		}
+		// A detached tool event stays unconfirmed in task_result. Only the
+		// closeout hint uses the later job exit, not the detach time as exit time.
+		switch {
+		case c.jobExit != nil:
+			failed = failed || *c.jobExit != 0
+			stale = stale || *c.jobExit == 0 && c.check && c.WriteOrder != ""
+		case c.Outcome == "tool_error" || c.ExitCode != nil && *c.ExitCode != 0:
+			failed = true
+		case c.Outcome != "exited" || c.ExitCode == nil:
+			unknown = true
+		case c.WriteOrder != "":
+			stale = stale || c.check
+		case c.Start != 0 && checkCommand.MatchString(c.Command) && fresh[key] == 0:
+			fresh[key] = c.Start
+		}
+	}
+	if failed {
+		warnings = append(warnings, "A command failed or was blocked. Check its impact or cite the replacement.")
+	}
+	if unknown {
+		warnings = append(warnings, "No confirmed exit for a command. Check its receipt; don't repeat side effects.")
+	}
+	if stale {
+		warnings = append(warnings, "Files changed during or after a check. Recheck affected work and rebuild requested artifacts if stale.")
+	}
+	return warnings
+}
+
+// Recognize common checks for reminders only. Never expose their arguments.
+var checkInvocation = regexp.MustCompile(`^(?:go (?:test|vet|build)|(?:npm|yarn|pnpm|bun) (?:run )?(?:test|build|lint|typecheck|check)|` +
+	`cargo (?:test|check|build|clippy)|(?:python3? -m )?pytest|make (?:test|check|lint|build)|node --test|dotnet (?:test|build)|` +
+	`(?:\./)?gradlew? (?:[\w.:-]+ )*(?:[\w:-]*:)?(?:test|check|assemble|build|bundle|lint)\w*|mvn (?:test|verify|package))(?:\s|$)`)
+
 func commandEvidenceFrom(events []store.CommandEvent, lastWrite int64, truncated bool) commandEvidence {
 	out := commandEvidence{Source: "runtime_tool_events", Scope: "process_status_only_not_test_verdict", WorkspaceVersion: "unknown", Freshness: "recheck_required", Truncated: truncated, Commands: []commandReceipt{}}
 	open := map[[3]string]int{}
@@ -65,7 +127,11 @@ func commandEvidenceFrom(events []store.CommandEvent, lastWrite int64, truncated
 		start := ev.Kind == "tool_execution_start"
 		if start || !paired {
 			idx = len(out.Commands)
-			out.Commands = append(out.Commands, commandReceipt{RunID: ev.RunID, RunStatus: ev.RunStatus, Transport: ev.Transport, Command: evidenceCommand(ev.Args.Command, ev.CommandTruncated), Outcome: "unconfirmed"})
+			out.Commands = append(out.Commands, commandReceipt{
+				tool: ev.Tool, RunID: ev.RunID, RunStatus: ev.RunStatus, Transport: ev.Transport,
+				check:   lastWrite > ev.ID && checkInvocation.MatchString(strings.TrimSpace(ev.Args.Command)),
+				Command: evidenceCommand(ev.Args.Command, ev.CommandTruncated), Outcome: "unconfirmed",
+			})
 		}
 		c := &out.Commands[idx]
 		if start {
@@ -78,6 +144,7 @@ func commandEvidenceFrom(events []store.CommandEvent, lastWrite int64, truncated
 		delete(open, key)
 		c.End = ev.ID
 		if ev.Unconfirmed {
+			c.jobExit = ev.BackgroundExit
 			continue
 		}
 		c.ExitCode, c.WallSeconds = ev.ExitCode, ev.WallSeconds

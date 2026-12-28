@@ -3,6 +3,7 @@ package runlog
 import (
 	"botsteam/internal/permissions"
 	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ var (
 type Capture struct {
 	mu               sync.Mutex
 	emit             func(string, int, bool)
+	kind             string
 	summary          summary
 	data             []byte
 	redacted, closed bool
@@ -103,6 +105,11 @@ func (w *Capture) Finish() Log {
 	}
 	log := Log{Report: Report{Output: output, Bytes: w.summary.bytes, TotalLines: w.summary.lines,
 		Redacted: w.redacted, Truncated: w.summary.bytes > SummaryLimit || !complete, Complete: complete}, data: w.data}
+	if complete && w.kind != "" {
+		if compact := commandSummary(w.kind, w.data); compact != "" {
+			log.Kind, log.Output, log.Truncated = w.kind, compact, true
+		}
+	}
 	clear(w.line[:cap(w.line)])
 	w.line = nil
 	w.data = nil
@@ -155,6 +162,22 @@ func (w *Capture) flushLine() {
 		return
 	}
 	redacted := permissions.RedactAuditText(line)
+	// The audit filter also canonicalizes JSON (including removing the record
+	// delimiter). Only forward its sanitized encoding, never the input, and
+	// keep withholding entire records containing any redaction or credential.
+	if w.kind == "json" && redacted != line && len(redacted) > 0 && (redacted[0] == '{' || redacted[0] == '[') &&
+		json.Valid([]byte(redacted)) && !strings.Contains(redacted, "[redacted]") &&
+		!commandSensitiveKey.MatchString(redacted) && !strings.Contains(strings.ToLower(redacted), Prefix) &&
+		!strings.Contains(strings.ToLower(line), Prefix) && !strings.Contains(line, `\u`) {
+		if strings.HasSuffix(line, "\n") {
+			redacted += "\n"
+		}
+		if len(redacted) <= commandOutputRecordLimit {
+			w.redacted = w.redacted || redacted != line
+			w.publish(redacted, false)
+			return
+		}
+	}
 	if redacted != line || strings.Contains(strings.ToLower(line), "btlog://") {
 		w.redacted = true
 		w.publish("[redacted command output]\n", false)

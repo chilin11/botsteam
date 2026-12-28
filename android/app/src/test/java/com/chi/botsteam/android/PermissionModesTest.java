@@ -61,9 +61,9 @@ public class PermissionModesTest {
         assertEquals("终端命令", PermissionModes.title("shell", true));
         assertEquals("Desktop control", PermissionModes.title("computer_control", false));
         assertEquals("unknown_cap", PermissionModes.title("unknown_cap", false));
-        assertEquals("Project file writes, SSH sudo elevation, future_cap",
+        assertEquals("File writes, SSH sudo elevation, future_cap",
                 PermissionModes.titles(Arrays.asList("future_cap", "sudo", "file_write"), false));
-        assertEquals("项目文件写入、终端命令", PermissionModes.titles(Arrays.asList("shell", "file_write"), true));
+        assertEquals("文件写入、终端命令", PermissionModes.titles(Arrays.asList("shell", "file_write"), true));
     }
 
     @Test public void approvalScopesFollowTheComputer() throws Exception {

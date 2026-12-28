@@ -143,6 +143,7 @@ func (w *performanceWindow) record(a *attemptClock, result error, cancelled bool
 // The pump owns no lock needed by a fence holder. A batch flush registered
 // under mu may only persist/publish, never call emit or acquire Engine.mu.
 type runEventFence struct {
+	dispatch           *dispatchReads
 	mu                 sync.Mutex
 	flush              func(context.Context) error
 	clock              *attemptClock

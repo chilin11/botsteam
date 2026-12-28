@@ -89,9 +89,9 @@ func turnGate(t core.Task, owner evidenceOwner) reviewGate {
 	first = strings.TrimSpace(first)
 	g := reviewGate{evidenceOwner: owner, Status: t.Status, Verdict: "unknown", At: t.UpdatedAt}
 	if t.Status == core.TaskCompleted {
-		switch first {
-		case "APPROVE", "CHANGES_REQUESTED":
-			g.Verdict = first
+		switch marker := strings.ToUpper(first); marker {
+		case "APPROVE", "CHANGES_REQUESTED", "**APPROVE**", "**CHANGES_REQUESTED**":
+			g.Verdict = strings.Trim(marker, "*")
 			reply = strings.TrimSpace(rest)
 		default:
 			if strings.HasPrefix(first, reviewSkippedPrefix) {
@@ -104,20 +104,82 @@ func turnGate(t core.Task, owner evidenceOwner) reviewGate {
 	return g
 }
 
+// A gate reviews its own batch. Only a cited rejection, directly or via a
+// completed fix in that batch, is a re-check. Shared inputs alone aren't one.
+func reviewGates(rows []core.Task) map[int]reviewGate {
+	gates := make(map[int]reviewGate)
+	scoped := false
+	var pending []int
+	for i, t := range rows {
+		if t.Kind != core.TaskKindReview {
+			continue
+		}
+		g := turnGate(t, evidenceOwner{t.ID, t.AssignedEmployeeID})
+		g.NeedsReverify = g.Verdict == "CHANGES_REQUESTED"
+		if g.NeedsReverify {
+			pending = append(pending, i)
+		}
+		scoped = scoped || len(t.DependencyTaskIDs) != 0
+		gates[i] = g
+	}
+	if len(pending) == 0 || len(pending) == len(gates) {
+		return gates
+	}
+	byID := make(map[string]int, len(rows))
+	for i := range rows {
+		byID[rows[i].ID] = i
+	}
+	for i, approval := range gates {
+		if approval.Verdict != "APPROVE" {
+			continue
+		}
+		resolve := func(j int) {
+			g := gates[j]
+			if g.NeedsReverify && !g.At.IsZero() && rows[j].ParentID == rows[i].ParentID && approval.At.After(g.At) {
+				g.NeedsReverify = false
+				gates[j] = g
+			}
+		}
+		// Legacy turns have no gate dependencies. Preserve their unambiguous pair only.
+		if !scoped && len(gates) == 2 {
+			resolve(pending[0])
+		}
+		for _, id := range rows[i].DependencyTaskIDs {
+			j, ok := byID[id]
+			if !ok || rows[j].ParentID != rows[i].ParentID || rows[j].Status != core.TaskCompleted {
+				continue
+			}
+			if rows[j].Kind == core.TaskKindReview {
+				resolve(j)
+				continue
+			}
+			// Older projections may have no fix time. A known timestamp must
+			// not contradict the rejection -> fix -> recheck sequence.
+			fixed := rows[j].UpdatedAt
+			if !fixed.IsZero() && !approval.At.After(fixed) {
+				continue
+			}
+			for _, source := range rows[j].DependencyTaskIDs {
+				if k, ok := byID[source]; ok && (fixed.IsZero() || fixed.After(rows[k].UpdatedAt)) {
+					resolve(k)
+				}
+			}
+		}
+	}
+	return gates
+}
+
 // BuildTurnEvidence keeps process outcomes, reviewer decisions and claims separate.
 func BuildTurnEvidence(tasks []core.Task, events []store.TurnToolEvent, jobs []store.CommandJob, truncated bool) TurnEvidence {
 	out := TurnEvidence{TaskID: tasks[0].ID, ProjectID: tasks[0].ProjectID, Scope: "process_status_only_not_test_verdict", Truncated: truncated, ObservedCommands: []observedCommand{}, ReviewGates: []reviewGate{}, BrowserChecks: []browserCheck{}, SelfReported: []reportedEvidence{}}
 	owners := map[string]evidenceOwner{}
-	var approved time.Time
-	for _, t := range tasks {
+	gates := reviewGates(tasks)
+	for i, t := range tasks {
 		owner := evidenceOwner{t.ID, t.AssignedEmployeeID}
 		owners[t.ID] = owner
-		if t.Kind == core.TaskKindReview {
-			g := turnGate(t, owner)
+		if g, ok := gates[i]; ok {
 			out.ReviewGates = append(out.ReviewGates, g)
-			if g.Verdict == "APPROVE" && g.At.After(approved) {
-				approved = g.At
-			}
+			out.NeedsReverify = out.NeedsReverify || g.NeedsReverify
 		}
 		if h := t.Handoff; h != nil {
 			body := strings.TrimSpace(h.TestEvidence)
@@ -127,11 +189,6 @@ func BuildTurnEvidence(tasks []core.Task, events []store.TurnToolEvent, jobs []s
 		}
 	}
 	slices.SortStableFunc(out.ReviewGates, func(a, b reviewGate) int { return a.At.Compare(b.At) })
-	for i := range out.ReviewGates {
-		g := &out.ReviewGates[i]
-		g.NeedsReverify = g.Verdict == "CHANGES_REQUESTED" && !approved.After(g.At)
-		out.NeedsReverify = out.NeedsReverify || g.NeedsReverify
-	}
 	var shell []store.CommandEvent
 	type call struct{ task, run, id string }
 	byID := map[int64]call{}

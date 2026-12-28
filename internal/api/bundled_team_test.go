@@ -5,6 +5,7 @@ import (
 	"botsteam/internal/core"
 	"botsteam/internal/engine"
 	"botsteam/internal/permissions"
+	"botsteam/internal/readbatch"
 	"botsteam/internal/store"
 	"context"
 	"encoding/json"
@@ -45,7 +46,14 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "workspace")
 	agent := filepath.Join(dir, "private/agent")
-	os.MkdirAll(root, 0700)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = resolved
 	if gate {
 		for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "commit", "-qm", "baseline", "--allow-empty"}} {
 			cmd := exec.Command("git", args...)
@@ -64,6 +72,18 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 	}
 	var requests, workerCalls, reviewerCalls, resultCalls atomic.Int32
 	var sawRoster, sawTools, sawDependency, sawDelivery, sawObserved atomic.Bool
+	var leaderReads atomic.Int32
+	withDispatch := !gate && !longReply
+	const reference = "page.txt:24"
+	guide := func(value string) string {
+		return strings.Repeat("intro\n", 23) + value + "\n" + strings.Repeat("tail\n", 20) + "OUTSIDE_WINDOW"
+	}
+	if withDispatch {
+		if err := os.WriteFile(filepath.Join(root, "page.txt"), []byte(guide("BEFORE_ONLY")), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var inspected, verified atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Messages []struct {
@@ -123,11 +143,38 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 			emit(map[string]any{}, "stop")
 		}
 		if strings.Contains(system.String(), "Selected role: Frontend Fixture") {
-			switch workerCalls.Add(1) {
+			turn := workerCalls.Add(1)
+			if withDispatch && turn == 1 {
+				_, packet, ok := strings.Cut(user.String(), "not permission grants):\n")
+				var update struct {
+					Read json.RawMessage `json:"suggested_read_batch"`
+				}
+				if !ok || json.NewDecoder(strings.NewReader(packet)).Decode(&update) != nil || string(update.Read) != `{"files":[{"path":"page.txt","ranges":[[12,36]]}]}` || strings.Contains(user.String(), "BEFORE_ONLY") || strings.Contains(system.String(), "page.txt") || !strings.Contains(tools, `"name":"read_batch"`) {
+					t.Errorf("member first request: expected bounded dispatch read, got %s", update.Read)
+					final("No dispatch hint")
+				} else {
+					call("verify-location", "read_batch", update.Read)
+				}
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			if withDispatch {
+				turn--
+				if turn == 1 {
+					last := body.Messages[len(body.Messages)-1]
+					var text string
+					if last.Role != "tool" || json.Unmarshal(last.Content, &text) != nil || !strings.Contains(text, "AFTER_ONLY") || !strings.Contains(text, readbatch.Version([]byte(guide("AFTER_ONLY")))) || strings.Contains(text, "OUTSIDE_WINDOW") {
+						t.Error("member failed to check current bytes and version")
+					} else {
+						verified.Store(true)
+					}
+				}
+			}
+			switch turn {
 			case 1:
 				call("write-page", "write", map[string]any{"path": "hello.html", "content": page})
 			case 2:
-				call("read-page", "read", map[string]any{"path": "hello.html"})
+				call("read-page", "read", map[string]any{"path": "hello.html", "limit": 1})
 			case 3:
 				call("preview-page", "preview_file", map[string]any{"path": "hello.html"})
 			default:
@@ -174,11 +221,42 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 			if strings.Contains(user.String(), `"ready_child_deliveries"`) && strings.Contains(user.String(), "preview requested, not visually verified") && strings.Contains(user.String(), `"handoff_revision":1`) {
 				sawDelivery.Store(true)
 			}
-			resultCalls.Add(1)
-			final("Team delivered [hello.html](./hello.html). Persisted child deliveries consolidated without polling. Preview requested, no visual verification claim.")
-		} else if hasTool {
+			if !batch && leaderReads.Add(1) == 1 {
+				_, raw, found := strings.Cut(user.String(), "Delegation update (JSON):\n")
+				var packet struct {
+					Hint json.RawMessage `json:"suggested_read_batch"`
+				}
+				if !found || json.NewDecoder(strings.NewReader(raw)).Decode(&packet) != nil || string(packet.Hint) != `{"files":[{"path":"hello.html","ranges":[[1,1]]}]}` || !strings.Contains(tools, `"name":"read_batch"`) || strings.Contains(system.String(), "suggested_read_batch") {
+					t.Errorf("bad leader packet: resume=%t hint=%s batch=%t", found, packet.Hint, strings.Contains(tools, `"name":"read_batch"`))
+					final("Missing navigation")
+				} else {
+					call("leader-check", "read_batch", packet.Hint)
+				}
+			} else {
+				if !batch {
+					last := body.Messages[len(body.Messages)-1]
+					var text string
+					var result readbatch.Response
+					if last.Role != "tool" || json.Unmarshal(last.Content, &text) != nil || json.Unmarshal([]byte(text), &result) != nil || len(result.Items) != 1 || result.Items[0].Version != readbatch.Version([]byte(page)) || len(result.Items[0].Ranges) != 1 || result.Items[0].Ranges[0].Text != page {
+						t.Error("leader did not receive the cited page and current version")
+					}
+				}
+				resultCalls.Add(1)
+				final("Team delivered [hello.html](./hello.html). Persisted child deliveries consolidated without polling. Preview requested, no visual verification claim.")
+			}
+		} else if withDispatch && !hasTool {
+			call("inspect-location", "read", map[string]any{"path": "page.txt", "offset": 10, "limit": 30})
+		} else if hasTool && (!withDispatch || inspected.Swap(true)) {
 			final("Waiting for the delegated frontend task.")
 		} else {
+			if withDispatch {
+				if !strings.Contains(string(body.Messages[len(body.Messages)-1].Content), "BEFORE_ONLY") {
+					t.Error("leader never observed source")
+				}
+				if err := os.WriteFile(filepath.Join(root, "page.txt"), []byte(guide("AFTER_ONLY")), 0600); err != nil {
+					t.Error(err)
+				}
+			}
 			if strings.Contains(user.String(), `"team_directory"`) && strings.Contains(user.String(), `"id":"bot_frontend"`) {
 				sawRoster.Store(true)
 			}
@@ -198,12 +276,12 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 					map[string]any{"key": "page", "assigned_employee_id": owners["Build static page artifacts"], "assessment": map[string]any{"work_class": "routine", "selection_reason": "Owns static page artifacts", "required_tools": []string{"files"}}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
 				}})
 			} else if batch {
-				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-v1", "summary": "Create a page, then independently review its real file", "tasks": []any{
+				call("delegate-plan", "delegate_tasks", map[string]any{"plan_id": "hello-v1", "shared_context": "See " + reference, "summary": "Create a page, then independently review its real file", "tasks": []any{
 					map[string]any{"key": "review", "assigned_employee_id": "bot_reviewer", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit reviewer fixture requested by this test"}, "title": "Review page", "description": "Read hello.html after frontend delivery and report actual findings.", "acceptance": "Read the actual file; report findings, never claim a visual test.", "depends_on": []string{"page"}},
 					map[string]any{"key": "page", "assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files.", "acceptance": "Actual hello.html exists and is read back; preview requested."},
 				}})
 			} else {
-				call("delegate-frontend", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files."})
+				call("delegate-frontend", "delegate_task", map[string]any{"assigned_employee_id": "bot_frontend", "assessment": map[string]any{"work_class": "routine", "selection_reason": "Explicit frontend fixture for the specified local page"}, "title": "Hello World page", "description": "Create hello.html, read it back and request preview_file. Preserve unrelated files. See " + reference})
 			}
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -257,7 +335,11 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 	}
 	bridgeURL := ""
 	var srv *api.Server
-	eng := engine.NewEngine(db, engine.Options{ReviewProbe: func(ctx context.Context, t *core.Task, root string, visit func() error) error {
+	var sessions string
+	if !batch {
+		sessions = filepath.Join(dir, "private/sessions")
+	}
+	eng := engine.NewEngine(db, engine.Options{SessionDir: sessions, ReviewProbe: func(ctx context.Context, t *core.Task, root string, visit func() error) error {
 		return srv.ReviewProbe(ctx, t, root, visit)
 	}, PiPath: piPath, AgentDir: agent, MaxConcurrentRuns: 1, PrepareRun: func(ctx context.Context, task *core.Task, project *core.Project, emp *core.Employee, runID string) (engine.RunSetup, error) {
 		token, cleanup := broker.Register(ctx, permissions.Run{RunID: runID, TaskID: task.ID, ProjectID: project.ID, EmployeeID: emp.ID, Root: root, ReadOnly: task.ReadOnly, ReviewOnly: task.Kind == core.TaskKindReview})
@@ -318,7 +400,7 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 			t.Fatalf("review gate missing or did not receive observed files: kind=%q member=%s observed=%t", review.Kind, review.AssignedEmployeeID, sawObserved.Load())
 		}
 	}
-	if !sawDelivery.Load() || batch && (!sawDependency.Load() || resultCalls.Load() != 1 || reviewerCalls.Load() != 2) {
+	if !sawDelivery.Load() || resultCalls.Load() != 1 || !batch && leaderReads.Load() != 2 || batch && (!sawDependency.Load() || reviewerCalls.Load() != 2) {
 		t.Fatalf("missing dependency/delivery convergence: delivery=%t dependency=%t review=%d final=%d", sawDelivery.Load(), sawDependency.Load(), reviewerCalls.Load(), resultCalls.Load())
 	}
 	actual, err := os.ReadFile(filepath.Join(root, "hello.html"))
@@ -345,7 +427,15 @@ func runBundledTeam(t *testing.T, batch, gate, longReply bool) {
 			t.Fatal("invalid persisted tool JSON")
 		}
 	}
-	if !preview || !sawRoster.Load() || !sawTools.Load() || workerCalls.Load() != 4 || len(broker.List(p.ID)) != 0 {
+	wantWorker := int32(4)
+	if withDispatch {
+		wantWorker++
+		if !verified.Load() {
+			t.Fatal("member never verified the dispatch location")
+		}
+		t.Log("member first request used the coordinator's 25-line window; current content and version verified")
+	}
+	if !preview || !sawRoster.Load() || !sawTools.Load() || workerCalls.Load() != wantWorker || len(broker.List(p.ID)) != 0 {
 		t.Fatalf("incomplete chain: preview=%t roster=%t tools=%t workerCalls=%d approvals=%d", preview, sawRoster.Load(), sawTools.Load(), workerCalls.Load(), len(broker.List(p.ID)))
 	}
 	if batch && plans != 1 {

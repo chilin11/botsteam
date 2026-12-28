@@ -142,7 +142,7 @@ func TestTaskPageLoopAndCleanup(t *testing.T) {
 
 func TestTaskPageLegacyIndex(t *testing.T) {
 	s, path := attachmentStore(t)
-	historySQL(t, s, `DROP INDEX ix_tasks_root_page; DROP INDEX ix_tasks_conversation; ALTER TABLE tasks DROP COLUMN conversation_id; ALTER TABLE tasks DROP COLUMN channel`)
+	historySQL(t, s, `DROP INDEX ix_tasks_activity; DROP INDEX ix_tasks_direct_activity; DROP INDEX ix_tasks_root_page; DROP INDEX ix_tasks_conversation; ALTER TABLE tasks DROP COLUMN conversation_id; ALTER TABLE tasks DROP COLUMN channel`)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

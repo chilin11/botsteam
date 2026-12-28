@@ -20,7 +20,7 @@ func (s *Server) handleRecentConversations(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "could not read recent conversations")
 		return
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeNegotiatedJSON(w, r, http.StatusOK, list)
 }
 
 func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			writeError(w, 500, "could not read conversation activity")
 			return
 		}
-		writeJSON(w, http.StatusOK, list)
+		writeNegotiatedJSON(w, r, http.StatusOK, list)
 		return
 	}
 	list, err := s.store.ListConversations(r.Context(), projectID, archived)
@@ -44,7 +44,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeNegotiatedJSON(w, r, http.StatusOK, list)
 }
 
 func (s *Server) handleHistorySearch(w http.ResponseWriter, r *http.Request) {

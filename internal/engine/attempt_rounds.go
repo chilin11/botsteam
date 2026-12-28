@@ -2,6 +2,7 @@ package engine
 
 import (
 	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ func (a *attemptRun) runRounds() (err error) {
 		a.stopNudges = e.startStuckWorker(j, runID, a.detector)
 	}
 	var emitRound func(context.Context, int, int) error
-	a.finishEvents, a.stopRefresh, emitRound = e.streamEvents(a.client, t, runID, emp, observed, a.detector)
+	a.finishEvents, a.stopRefresh, emitRound = e.streamEvents(a.client, t, runID, emp, observed, a.detector, &a.executionStarted)
 	releasePrefix, err := e.waitPrefixWarm(j.ctx, t, emp, a.prompt.system, a.rulesSHA, remote, runID, j.timings)
 	if err != nil {
 		return err
@@ -37,6 +38,7 @@ func (a *attemptRun) runRounds() (err error) {
 	if persistent {
 		rounds, priorRounds = persistLimit, j.persist.settled
 	}
+	var recheck string
 	for round := 1; round <= rounds-priorRounds; round++ {
 		if err := j.ctx.Err(); err != nil {
 			return err
@@ -62,17 +64,22 @@ func (a *attemptRun) runRounds() (err error) {
 			a.finalText = ""
 		}
 		turnPrompt := a.prompt.full
-		if persistent {
-			if round > 1 {
+		if round > 1 && (persistent || recheck != "") {
+			turnPrompt = recheck
+			if persistent {
 				turnPrompt = "Continue the same task from its last checkpoint. Recheck remaining requirements using the existing conversation and actual results."
+			}
+			if t.ParentID == "" {
 				turnPrompt, err = e.appendQueuedSteers(j.ctx, t.ID, runID, turnPrompt)
 				if err != nil {
 					return err
 				}
 			}
-			turnPrompt = j.persist.prompt(turnPrompt)
 		} else if round > 1 {
 			turnPrompt = "Continue the same goal and acceptance criteria. Use the previous round's actual findings; correct remaining failures, check again where possible, and finish with exactly one LOOP_STATUS: COMPLETE, LOOP_STATUS: CONTINUE, or LOOP_STATUS: BLOCKED line. Do not repeat already completed work unnecessarily."
+		}
+		if persistent {
+			turnPrompt = j.persist.prompt(turnPrompt)
 		}
 		var packet memoryBoundary
 		packet, err = e.prepareMemoryBoundary(j.ctx, j, t, p, round == 1 && a.plan.kind != sessionDelegated)
@@ -92,6 +99,10 @@ func (a *attemptRun) runRounds() (err error) {
 				return err
 			}
 			e.emitSessionContext(j.ctx, t.ID, runID, a.plan, a.baseline, len(a.prompt.full))
+		}
+		var history string
+		if !nativeACP && !remote && round == 1 && t.ParentID == "" && a.plan.kind == sessionNewTurn && a.effective.SessionID == a.plan.id {
+			history = a.plan.recoveryDigest()
 		}
 		beforeWrite := func(wirePrompt string) error {
 			if err := j.ctx.Err(); err != nil {
@@ -116,6 +127,11 @@ func (a *attemptRun) runRounds() (err error) {
 		}
 		disposition, promptErr := e.promptWithAttachments(j.ctx, a.client, t.ID, turnPrompt, round == 1 && a.includeAttachments, a.attachmentErrors, beforeWrite)
 		if promptErr != nil {
+			var rejected *piruntime.PromptRejected
+			if a.prompted && !a.promptAccepted && errors.As(promptErr, &rejected) {
+				a.discardClient = true
+				a.rejectedHistory = history
+			}
 			e.markMemoryRefresh(t.ID, runID) // a lost ACK is not delivery evidence
 			return promptErr
 		}
@@ -124,6 +140,12 @@ func (a *attemptRun) runRounds() (err error) {
 			return fmt.Errorf("unexpected prompt disposition %q", disposition)
 		}
 		a.promptAccepted = true
+		if j.fallback != nil {
+			j.fallback.accepted = true
+		}
+		if err := e.emit(j.ctx, t.ID, runID, "run_prompt_accepted", fmt.Sprintf(`{"round":%d}`, priorRounds+round)); err != nil {
+			return fmt.Errorf("record prompt acceptance: %w", err)
+		}
 		memoryCheckpoint := e.acceptMemoryBoundary(j, packet)
 		a.nextMarker.Memory = &memoryCheckpoint
 		e.recordAcceptedBoundary(t.ID, runID, priorRounds+round, packet)
@@ -166,6 +188,11 @@ func (a *attemptRun) runRounds() (err error) {
 			continue
 		}
 		if t.Loop == nil {
+			recheck, a.loopFailure = a.checklistOutcome()
+			if recheck != "" {
+				rounds++
+				continue
+			}
 			break
 		}
 		failure, done, outcomeErr := e.settledLoopOutcome(j.ctx, t, runID, a.finalText, priorRounds+round, rounds, a.workflowRan)
@@ -178,6 +205,32 @@ func (a *attemptRun) runRounds() (err error) {
 		}
 	}
 	return nil
+}
+
+// Pi's todo_write commits before the tool returns. ACP plan events can still
+// be in flight here and are advisory, not a Pi checklist contract.
+func (a *attemptRun) checklistOutcome() (prompt, failure string) {
+	j, t := a.j, a.t
+	if a.nativeACP || t.Kind == core.TaskKindReview || needsCapabilityEscalation(t, a.finalText) || j.ctx.Err() != nil {
+		return "", ""
+	}
+	fromACP := j.fallback != nil && core.IsACPProvider(j.fallback.FromProvider)
+	open, err := a.e.store.OpenChecklist(j.ctx, t.ID, fromACP)
+	if err != nil {
+		return "", "Could not confirm the final checklist state."
+	}
+	if len(open) == 0 {
+		return "", ""
+	}
+	control, err := a.e.store.TaskControl(j.ctx, t.ID)
+	if err != nil || takeoverStopped(control) || j.ctx.Err() != nil {
+		return "", "Checklist still open; automatic follow-up stopped."
+	}
+	if j.checklistRechecked {
+		return "", fmt.Sprintf("Completion not confirmed: checklist items %v remain open after re-check.", open)
+	}
+	j.checklistRechecked = true
+	return fmt.Sprintf(`Open checklist positions %v (1-based). Follow the latest request; finish only missing authorized work. Don't repeat side effects. Update todo_write from evidence, explain cancelled or blocked items, and give the final answer.`, open), ""
 }
 
 // awaitSettled waits for the current prompt to settle, yield, get stuck or be cancelled.

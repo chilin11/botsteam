@@ -74,6 +74,10 @@ func acpKnowledgeArgs(name string, raw json.RawMessage, member bool) (json.RawMe
 		return nil, errors.New("invalid BotsTeam tool arguments")
 	}
 	fields[option] = json.RawMessage("true")
+	if member && name == sshmcp.DeliveryTool {
+		// Even a root Leader can be bound to the member catalog (e.g. no planning capability).
+		fields["dependency_only"] = json.RawMessage("true")
+	}
 	return json.Marshal(fields)
 }
 

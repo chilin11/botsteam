@@ -39,9 +39,10 @@ function fixture() {
   const document={};document.body=new Element(document,'body');document.activeElement=document.body;
   document.createElement=tag=>new Element(document,tag);
   const container=new Element(document,'section');container.hidden=true;document.body.appendChild(container);
-  document.getElementById=id=>{assert.equal(id,'question-stack');return container;};
+  const composer=new Element(document,'textarea'),edits=[];composer.dispatchEvent=event=>edits.push(event.type);document.body.appendChild(composer);
+  document.getElementById=id=>{const found={'question-stack':container,'chat-input-text':composer}[id];assert.ok(found,id);return found;};
   let handler=async()=>response([]);const calls=[],notices=[];
-  const context={window:{},document,currentProject:{id:'p'},currentView:{type:'project',id:'p'},currentConversationId:'',currentLang:'en',employees:[{id:'frontend',name:'Frontend'}],employeeDisplayName:employee=>employee.name,showNotice:(text,error)=>notices.push({text,error}),apiFetch:(url,options)=>{calls.push({url,options:options&&plain(options)});return handler(url,options);}};
+  const context={window:{},document,Event,currentProject:{id:'p'},currentView:{type:'project',id:'p'},currentConversationId:'',currentLang:'en',employees:[{id:'frontend',name:'Frontend'}],employeeDisplayName:employee=>employee.name,showNotice:(text,error)=>notices.push({text,error}),apiFetch:(url,options)=>{calls.push({url,options:options&&plain(options)});return handler(url,options);}};
   vm.createContext(context);vm.runInContext(web('dom.js'),context);vm.runInContext(source,context);
   // Execute the actual app visibility predicate and Inbox constructor wiring,
   // rather than duplicating the project/conversation/Bot policy in this test.
@@ -49,7 +50,7 @@ function fixture() {
   const wiring=app.match(/^    if\(window\.BotsTeamQuestions\)questionInbox=.*$/m)?.[0];
   assert.ok(predicate);assert.ok(wiring);
   vm.runInContext(`var questionInbox, questionDialog;\n${predicate}\n${wiring}`,context);
-  return {inbox:context.questionInbox,container,document,context,calls,notices,setAPI:fn=>{handler=fn;},snapshot:async data=>{handler=async()=>response(data);await context.questionInbox.refresh();}};
+  return {inbox:context.questionInbox,container,composer,edits,document,context,calls,notices,setAPI:fn=>{handler=fn;},snapshot:async data=>{handler=async()=>response(data);await context.questionInbox.refresh();}};
 }
 const ids = f => [...f.inbox.items.keys()];
 const posts = f => f.calls.filter(call=>call.options?.method==='POST');
@@ -64,6 +65,17 @@ test('actual app wiring filters project, conversation and Bot direct scope, incl
   f.context.currentProject={id:'direct_frontend'};f.context.currentView={type:'bot',id:'frontend'};f.inbox.render();assert.equal(f.container.hidden,true);assert.deepEqual(ids(f),[]);
   f.inbox.event(event('question_pending',all[0]));assert.equal(f.container.hidden,true,'old-project SSE is ignored');
   await f.snapshot([question({project_id:'direct_frontend',channel:'direct'})]);assert.equal(f.container.hidden,false);assert.match(f.calls.at(-1).url,/project_id=direct_frontend/);
+});
+
+test('team link reveals only the exact visible pending question, without selecting an answer',async()=>{
+  const f=fixture();await f.snapshot([question(),question({id:'other',task_id:'elsewhere',conversation_id:'elsewhere'})]);
+  const card=f.inbox.rows.get('q').card;let reveals=0,scrolls=0;
+  card.getClientRects=()=>reveals?[{}]:[];card.scrollIntoView=()=>scrolls++;
+  assert.equal(f.inbox.locate('elsewhere',()=>reveals++),false);
+  assert.equal(f.inbox.locate('task',()=>reveals++),true);
+  assert.equal(reveals,1);assert.equal(scrolls,1);assert.equal(f.document.activeElement,card);
+  await f.snapshot([]);assert.equal(f.inbox.locate('task',()=>reveals++),false);
+  assert.equal(reveals,1);assert.deepEqual(posts(f),[]);
 });
 
 test('choice and duplicate clicks send exactly one observed task/Run POST, never a new chat or permission',async()=>{
@@ -297,4 +309,53 @@ test('app wiring: questions dock beside approvals (non-modal) and re-check when 
   assert.match(render,/if\(hadCards!==this\.cards\.size>0\)this\.o\.questionDialog\(\)\?\.refresh\(\);/);
   const html=web('index.html');assert.ok(html.indexOf('class="composer-inbox"')<html.indexOf('id="approval-banner"'),'the docked stack goes before the approvals, inside the composer inbox');
   assert.match(web('style.css'),/\.composer-inbox > \.question-stack\.is-docked \{[^}]*flex: 0 3 auto/,'questions yield space to the approval card first');
+});
+
+const typeAnswer=(f,q,text)=>{const ref=f.inbox.rows.get(q.id);ref.buttons[q.options.length].click();ref.input.value=text;ref.input.listeners.input();return ref;};
+const cancelButton=(f,q)=>f.inbox.rows.get(q.id).buttons[q.options.length+1];
+
+test('cancelling a question returns typed text to the composer once, after any existing draft, and never sends it',async()=>{
+  for(const [draft,expected] of [['','my half answer'],['existing draft\n','existing draft\nmy half answer']])for(const order of ['response','sse-first']){
+    const f=fixture(),q=question(),slow=deferred();await f.snapshot([q]);typeAnswer(f,q,'  my half answer ');f.composer.value=draft;
+    f.setAPI(()=>slow.promise);const cancelling=cancelButton(f,q).click();
+    assert.equal(f.composer.value,draft,'nothing moves until the cancellation is confirmed');
+    if(order==='sse-first'){f.inbox.event(event('question_answered',{...q,status:'answered',answer:{cancelled:true}}));assert.equal(f.composer.value,expected);}
+    slow.resolve(response({...q,status:'answered'}));await cancelling;
+    assert.equal(f.composer.value,expected,order);assert.deepEqual(f.edits,['input'],'one input event lets the app save the draft');
+    assert.equal(posts(f).length,1);assert.deepEqual(posts(f)[0].options.body,{task_id:'task',run_id:'run',cancelled:true});
+  }
+  const empty=fixture(),q=question();await empty.snapshot([q]);typeAnswer(empty,q,'   ');empty.composer.value='draft ';empty.setAPI(async()=>response({...q,status:'answered'}));await cancelButton(empty,q).click();
+  assert.equal(empty.composer.value,'draft ','nothing typed, nothing changed');assert.deepEqual(empty.edits,[]);
+});
+
+test('a submitted answer never comes back as a draft, whichever way its card is removed',async()=>{
+  for(const action of ['text','choice'])for(const settled of ['response','sse','lost']){
+    const f=fixture(),q=question();await f.snapshot([q]);const ref=typeAnswer(f,q,'typed text');
+    f.setAPI(async(_url,options)=>{if(!options)return response([]);if(settled==='lost')throw new Error('response lost');if(settled==='sse')f.inbox.event(event('question_answered',{...q,status:'answered'}));return response({...q,status:'answered'});});
+    (action==='text'?ref.send:ref.buttons[0]).click();await tick();await tick();
+    assert.equal(f.container.hidden,true,settled);assert.equal(f.composer.value,'',`${action}/${settled}`);
+  }
+});
+
+test('an unconfirmed cancel keeps the text in the card; it moves only when the question is really gone',async()=>{
+  const f=fixture(),q=question();await f.snapshot([q]);const ref=typeAnswer(f,q,'keep me');
+  f.setAPI(async()=>{throw new Error('offline');});await cancelButton(f,q).click();
+  assert.equal(ref.input.value,'keep me');assert.equal(f.composer.value,'');
+  await f.snapshot([q]);assert.equal(ref.input.value,'keep me');assert.equal(f.composer.value,'','still pending: the card keeps its draft');
+  await f.snapshot([]);assert.equal(f.composer.value,'keep me');
+});
+
+test('a run that ends under a half-typed answer returns the text, also after an answer that failed',async()=>{
+  const f=fixture(),q=question();await f.snapshot([q]);const ref=typeAnswer(f,q,'half typed');
+  f.setAPI(async(_url,options)=>options?response({},false):response([q]));await ref.buttons[0].click();assert.equal(f.composer.value,'');
+  f.inbox.event(event('task_cancelled',q,{payload:'{}'}));assert.equal(f.container.hidden,true);assert.equal(f.composer.value,'half typed');
+});
+
+test('returned text waits for its own chat and an unlocked composer',async()=>{
+  const f=fixture(),q=question({conversation_id:'A'}),slow=deferred();f.context.currentConversationId='A';await f.snapshot([q]);typeAnswer(f,q,'for chat A');
+  f.setAPI(()=>slow.promise);const cancelling=cancelButton(f,q).click();
+  f.context.currentConversationId='B';f.composer.value='draft B';f.inbox.render();slow.resolve(response({...q,status:'answered'}));await cancelling;
+  assert.equal(f.composer.value,'draft B','another chat never receives it');
+  f.context.currentConversationId='A';f.composer.value='draft A';f.composer.disabled=true;f.inbox.render();assert.equal(f.composer.value,'draft A');
+  f.composer.disabled=false;f.inbox.render();f.inbox.render();assert.equal(f.composer.value,'draft A\nfor chat A');assert.deepEqual(f.edits,['input']);
 });

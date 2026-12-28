@@ -79,11 +79,11 @@ function fixture(initialStorage = {}, markdown = false, scroll = false, windows 
     installTurnEvidence: () => { turnEvidenceUI = new window.BotsTeamTurnEvidence({api:apiFetch,project:()=>currentProject,scope:()=>draftKey(),language:()=>currentLang,name:id=>id,inspect:()=>{},restorePending:id=>!!turnRestoreUI?.pending?.(id)}); return turnEvidenceUI; },
     installPlanFirst: api => { planFirstUI = new window.BotsTeamPlanFirst.PlanFirst({api,language:()=>currentLang,name:id=>id,notice:showNotice,confirm:()=>true,render:()=>{},refresh:()=>{},storage:null}); return planFirstUI; },
     installReviewComments: () => { reviewComments = new window.BotsTeamReviewComments.ReviewComments({language:()=>currentLang,scope:()=>draftKey(),change:updateSendStopButton,notice:showNotice}); return reviewComments; }, sendTurnReview,
-    turnNumber, loadEarlierTurns, ensureTaskLoaded, conversationTarget, isSingleBotChat, lastTasks: () => lastLoadedTasks,
+    sideChatTarget, sideChatBlocked, setSessionWorkspace: value => { sessionWorkspace = value; }, turnNumber, loadEarlierTurns, ensureTaskLoaded, conversationTarget, isSingleBotChat, lastTasks: () => lastLoadedTasks,
     installTurnRestore: () => { turnRestoreUI = new window.BotsTeamTurnRestore({api:apiFetch,language:()=>currentLang,project:()=>currentProject,notice:showNotice,turnNumber}); turnRestoreUI.on(()=>scheduleTimelineRender()); return turnRestoreUI; } };`);
   context.window={addEventListener(){}};
   if (scroll) { context.window.requestAnimationFrame = fn => frames.push(fn); context.ResizeObserver = class { constructor(fn) {this.fn=fn;observers.push(this);} observe() {} disconnect() {} }; }
-  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(windows?['task-window.js']:[]),...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','memory-labels.js','memory-bar.js','activity.js','pipeline.js','team-block.js','member-steer.js','turn-evidence.js','turn-restore.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js','review-comments.js','approvals.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
+  vm.createContext(context);for(const file of ['dom.js','project-rail.js','project-history.js',...(windows?['task-window.js']:[]),...(markdown?['vendor/marked.umd.js','markdown-dom.js','file-actions.js','workbench.js']:[]),'employee-targets.js','file-editor.js','remote.js','chat-state.js','chat-scroll.js','conversations.js','messages.js','memory-labels.js','memory-bar.js','activity.js','pipeline.js','todos.js','team-block.js','member-steer.js','turn-evidence.js','turn-restore.js','context.js','localize.js','ssh-recovery.js','i18n.js','roles.js','plugins.js','download-status.js','review-comments.js','approvals.js','composer.js','runtime-capabilities.js','message-selection.js','side-chat.js'])vm.runInContext(fs.readFileSync(path.join(root,'web',file),'utf8'),context);vm.runInContext(source, context);
   if (scroll) context.harness.setupTimelineScroll();
   context.harness.setEmployees(['bot_leader','bot','frontend','bot_frontend'].map((id,i)=>({id,name:id,role:i?'frontend':'leader',provider_id:'p',model_id:'m',enabled:true})));
   context.harness.setProjects([{ id: 'A' }, { id: 'B' }]); context.harness.switchProject('A');
@@ -583,6 +583,21 @@ test('persisted team plan renders once as a shared conversation; waiting members
   assert.match(board.textContent,/2 \/ 2 done/); assert.match(rows[1].textContent,/Approved/); assert.match(rows[1].textContent,/No defects/);
 });
 
+test('member todo events refresh the existing team overview and latest list without adding chat replies',()=>{
+  const f=fixture();f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_reviewer',name:'Reviewer Fixture'}]);
+  const root={...task('running'),channel:'project'},member={...root,id:'child',assigned_employee_id:'bot_frontend',parent_id:'task',title:'Keyboard support'},review={...member,id:'review',assigned_employee_id:'bot_reviewer',phase:'waiting_dependency',status:'pending',dependency_task_ids:['child'],title:'Check changes'};
+  const tasks=[root,member,review];
+  f.filterAndRenderTimeline(tasks);
+  const board=()=>descendants(f.document.getElementById('chat-timeline')).find(node=>node.className==='team-block');
+  const initial=board(),live=initial._refs.links.get('child');
+  assert.equal(live.what.textContent,'Keyboard support');assert.equal(live.impact.textContent,'1 waiting on this');
+  const send=(id,content)=>f.handleStreamEvent({id,task_id:'child',run_id:'r',type:'todo_update',payload:JSON.stringify({todos:[{content,status:'in_progress'},{content:'Run tests',status:'pending'}]}),created_at:'2026-01-01T00:00:04Z'});
+  send(31,'Check Enter');send(32,'Check Escape');send(31,'Stale');
+  assert.equal(board(),initial);assert.equal(initial._refs.links.get('child'),live);
+  assert.equal(live.what.textContent,'Check Escape');assert.equal(live.next.textContent,'1 pending · Run tests');
+  assert.equal(initial._refs.messages.children.length,0);assert.doesNotMatch(initial._refs.attention.textContent,/Stale|Check Enter/);
+});
+
 test('later dispatches get distinct pipelines at their own Leader messages; earlier graphs and replies stay unchanged', () => {
   const f = fixture(); f.setEmployees([{id:'bot_frontend',name:'Frontend Fixture'},{id:'bot_backend',name:'Backend Fixture'}]);
   const first = {summary:'First', tasks:[{key:'page',task_id:'c1',assigned_employee_id:'bot_frontend',title:'Page'},{key:'api',task_id:'c2',assigned_employee_id:'bot_backend',title:'API'}]};
@@ -674,6 +689,16 @@ test('sidebar shows running Bots only; idle chat stays reachable through an expl
   f.filterSidebar(''); assert.deepEqual(ids(),['frontend']);
 });
 
+test('sidebar skips unread lookups for hidden Bots and reuses rows when refining a matching query', () => {
+  const f=fixture(), list=f.document.getElementById('sidebar-bot-list'), reads=[];
+  f.setEmployees([{id:'busy',name:'Builder',model_id:'fast'},{id:'idle',name:'Writer'}]);
+  f.window.BotsTeamProjectLive={employee:id=>({state:id==='busy'?'running':'idle'})};
+  f.window.BotsTeamNotifications={hasUnread:(_p,_c,id)=>{reads.push(id);return false;}};
+  f.renderSidebarBots();assert.deepEqual(reads,['busy']);
+  f.filterSidebar('buil');const row=list.children[0];assert.equal(row.dataset.botId,'busy');
+  f.filterSidebar('builder fast');assert.equal(list.children[0],row);
+});
+
 test('sidebar team skips identical status-poll rebuilds and rebuilds when activity changes', () => {
   const f=fixture(),list=f.document.getElementById('sidebar-bot-list');
   const states={frontend:'running'};
@@ -714,6 +739,19 @@ test('lost Continue response reconciles by GET and a double tap never repeats th
   const first=f.continueTask(ref);await f.continueTask(ref);reject(new Error('response lost'));await first;
   assert.equal(writes.length,1);assert.equal(writes[0][0],'/api/tasks/task/retry');assert.equal(writes[0][1].revision,3);
   assert.ok(reads.some(url=>url.startsWith('/api/tasks?')));assert.equal(f.refs().task.recoveryActions.hidden,true);
+});
+
+test('latest failed turn surfaces provider settings only for structured diagnostics', () => {
+  const f=fixture();f.renderTimeline([task('running')]);
+  f.handleStreamEvent({id:1,task_id:'task',run_id:'r',type:'task_failed',payload:JSON.stringify({summary:'request failed',pi_failure:{source:'model',code:'authentication',status:401}})});
+  f.renderTimeline([{...task('failed'),run_id:'r'}]);
+  const ref=f.refs().task;
+  assert.equal(ref.settingsBtn.hidden,false);assert.equal(ref.settingsFix.tab,'providers');
+  assert.equal(ref.settingsBtn.parentElement,ref.recoveryActions);
+  f.renderTimeline([{...task('failed'),run_id:'r',control:{replacement_task_id:'new'}}]);
+  assert.equal(f.refs().task.settingsBtn.hidden,true);
+  const textOnly=fixture();textOnly.renderTimeline([{...task('failed'),result_summary:'authentication error HTTP 401'}]);
+  assert.equal(textOnly.refs().task.settingsBtn.hidden,true);
 });
 
 test('latest failed or stopped main turn has visible recovery outside hidden details', () => {
@@ -1688,6 +1726,43 @@ async function scrollChromiumRegression() {
   finally {win?.destroy();server.closeAllConnections();server.close();app.exit(failed?1:0);}
 }
 
+test('waiting shows returned sibling calls, not a test verdict or nested work',()=>{
+  const f=fixture(),root={...task('running'),project_id:'A',channel:'project',conversation_id:'',run_id:'r'};
+  f.filterAndRenderTimeline([root]);
+  let id=0;
+  const send=(kind,toolCallId,toolName,isError=false)=>f.handleStreamEvent({id:++id,type:'tool_execution_'+kind,task_id:'task',run_id:'r',payload:JSON.stringify({toolCallId,toolName,isError}),created_at:new Date(Date.now()-20000+id).toISOString()});
+  send('start','a','bash');send('start','b','read');send('start','c','grep');send('start','c/child','read');
+  assert.equal(f.refs().task.presenceLabel.textContent,'Command · Read +1');
+  send('end','c/child','read');send('end','unknown','ls');send('end','b','read',true);
+  const ref=f.refs().task,ui=new f.window.BotsTeamConversationUI(),time=ref.observedWait.since+20000;
+  assert.equal(ref.presenceLabel.textContent,'Command · Search');
+  ui.tickPresence(ref,time);assert.equal(ref.presenceTime.textContent,'1/3 returned · oldest 0:20');
+  send('end','b','read');send('end','c','grep');ui.tickPresence(ref,time);
+  assert.equal(ref.presenceTime.textContent,'2/3 returned · waiting 0:20');
+  assert.equal(f.window.BotsTeamMessageProjection.waitText(ref.observedWait,false,time),'已返回 2/3 · 等待 0:20');
+  ui.tickPresence(ref,time,false);assert.equal(ref.presenceTime.textContent,'Reconnecting…');
+  send('end','a','bash');send('start','d','bash');assert.equal(ref.observedWait.returned,undefined);
+});
+
+test('main chat age distinguishes outstanding tools, quiet periods and reconnect without new reads or a timeline redraw',()=>{
+  const f=fixture(), root={...task('running'),project_id:'A',channel:'project',conversation_id:'',run_id:'r'};
+  f.filterAndRenderTimeline([root]);
+  const send=(id,type,data,age)=>f.handleStreamEvent({id,type,task_id:'task',run_id:'r',payload:JSON.stringify(data),created_at:new Date(Date.now()-age).toISOString()});
+  send(1,'tool_execution_start',{toolCallId:'a',toolName:'bash'},17000);
+  const ref=f.refs().task,ui=new f.window.BotsTeamConversationUI(),start=ref.observedWait.since;
+  ui.tickPresence(ref,start+9999);assert(ref.presenceTime.hidden);
+  ui.tickPresence(ref,start+10000);assert.equal(ref.presenceTime.textContent,'Awaiting result · 0:10');
+  ui.tickPresence(ref,start+70000,false);assert.equal(ref.presenceTime.textContent,'Reconnecting…');
+  ui.tickPresence(ref,start+70000);assert.equal(ref.presenceTime.textContent,'Awaiting result · 1:10');
+  send(2,'tool_execution_end',{toolCallId:'a',toolName:'bash'},5000);
+  send(3,'assistant_message_start',{index:1},3000);assert.equal(ref.presenceLabel.textContent,'Waiting for model output');
+  const since=ref.observedWait.since;ui.tickPresence(ref,since+59999);assert(ref.presenceTime.hidden);
+  ui.tickPresence(ref,since+60000);assert.equal(ref.presenceTime.textContent,'No new activity for 1:00');assert.equal(ref.presence.dataset.quiet,'true');
+  send(4,'question_pending',{id:'choice'},2000);assert.equal(ref.observedWait,null);assert(ref.presenceTime.hidden);
+  send(5,'task_completed',{reply:'done'},1000);ui.tickPresence(ref,since+100000);assert.equal(ref.presence.hidden,true);
+  assert.equal(f.refs().task,ref);
+});
+
 test('team and both single-Bot views show the main Bot immediately, without default execution details', async () => {
   for(const view of ['team','project-bot','bot']) {
     const f=fixture(),timeline=f.document.getElementById('chat-timeline');
@@ -2092,6 +2167,53 @@ test('explicit next turn creates exactly one correctly scoped root; mode selecti
     input.value='keep on error';f.setTaskResponse(async()=>({ok:false,status:409,json:async()=>({error:'conflict'})}));await f.handleSendOrStop();assert.equal(input.value,'keep on error');
     f.filterAndRenderTimeline([{...root,id:'next-active'}]);assert.equal(pick.value,'steer');
   }
+});
+
+test('a quoted passage never names the chat; the full message is sent unchanged',async()=>{
+  const f=fixture(),input=f.document.getElementById('chat-input-text');f.selectConversation('one');
+  for(const [draft,title] of [['> @turn-3 · Lead:\n> old words\n\nPlease check it','Please check it'],['> @turn-3 · Lead:\n> old words','Quoted reply'],['😀'.repeat(70),'😀'.repeat(60)]]) {
+    input.value=draft;await f.submitCurrentTask();const body=f.taskWrites.at(-1);assert.equal(body.title,title);assert.equal(body.description,draft);
+  }
+  assert.equal(f.taskWrites.length,3);
+  f.installReviewComments();const root={...task('completed'),project_id:'A',conversation_id:'one',assigned_employee_id:'frontend',mode:'direct'};f.filterAndRenderTimeline([root]);
+  f.setTaskResponse(async()=>({ok:true,json:async()=>({...root,id:'new',status:'pending'})}));
+  await f.sendTurnReview('task','> failed check output\nFix the build');assert.equal(f.taskWrites.at(-1).title,'Fix the build');assert.equal(f.taskWrites.at(-1).description,'> failed check output\nFix the build');
+});
+
+test('only the public reply is a quote source, and it keeps its task, message and Bot',()=>{
+  const f=fixture();f.filterAndRenderTimeline([task('completed')]);const ref=f.refs().task,data=ref.sumTextNode.dataset;
+  assert.deepEqual([data.quoteSource,data.quoteTask,data.quoteEmployee],['reply','task','bot']);assert.equal(data.quoteMessage,ref.card.dataset.messageId);
+  const all=node=>[node,...node.children.flatMap(all)];assert.deepEqual(all(f.document.getElementById('chat-timeline')).filter(node=>node.dataset?.quoteSource),[ref.sumTextNode],'no user message, thinking or tool output');
+});
+
+test('side chat asks the Bot of the newest root turn, whatever target is picked for the next message',async()=>{
+  const f=fixture(),plain=value=>JSON.parse(JSON.stringify(value));f.setProjects([{id:'A',mode:'leader',leader_employee_id:'bot_leader'}]);f.setCurrentProject({id:'A',mode:'leader',leader_employee_id:'bot_leader'});f.selectConversation('one');
+  assert.equal(f.sideChatTarget().assigned_employee_id,'','an unread chat names nobody');
+  const root={...task('running'),project_id:'A',conversation_id:'one',mode:'leader',assigned_employee_id:'bot_leader'};
+  f.filterAndRenderTimeline([{...root,id:'old',assigned_employee_id:'bot',mode:'direct',status:'completed'},root,{...root,id:'child',parent_id:'task',assigned_employee_id:'frontend',mode:'direct'}]);
+  assert.deepEqual(plain(f.sideChatTarget()),{project_id:'A',channel:'project',conversation_id:'one',assigned_employee_id:'bot_leader',mode:'leader'});assert.equal(f.sideChatBlocked(),'');
+  f.setEmployees([{id:'bot_leader',name:'L',role:'leader',provider_id:'antigravity-acp',model_id:'m'}]);assert.equal(f.sideChatBlocked(),'acp_unsupported');
+  let pending=true,block='';f.setSessionWorkspace({sync(){},current:()=>({status:{mode:'shared',selection_revision:2}}),expectation:()=>undefined,viewState:()=>({pending}),submitBlock:()=>block});
+  assert.equal(f.sideChatBlocked(),'loading');pending=false;block='switching';assert.equal(f.sideChatBlocked(),'switching');assert.equal(f.sideChatTarget().workspace_expectation.selection_revision,2);f.setSessionWorkspace(null);
+  await f.switchView({type:'bot',id:'bot'});assert.deepEqual(plain(f.sideChatTarget()),{project_id:f.project().id,channel:'direct',conversation_id:'',assigned_employee_id:'bot',mode:'direct'});
+});
+
+test('the Persistent switch edits only the draft prefix',()=>{
+  const f=fixture(),button=f.document.getElementById('btn-persist'),input=f.document.getElementById('chat-input-text');input.setSelectionRange=()=>{};
+  input.value='ship it';f.updateSendStopButton();assert.equal(button.hidden,false);assert.equal(button.attributes['aria-checked'],'false');assert.match(button.title,/12 rounds/);
+  button.listeners.click();assert.equal(input.value,'/persistent ship it');f.updateSendStopButton();assert.equal(button.attributes['aria-checked'],'true');assert.match(f.document.getElementById('workspace-notice-text').textContent,/12 rounds/);
+  button.listeners.click();assert.equal(input.value,'ship it');assert.equal(f.document.getElementById('workspace-notice-text').textContent,'');assert.equal(f.taskWrites.length,0);
+});
+
+test('the side-chat entry in the send menu is a one-off: it never becomes the send mode',()=>{
+  const f=fixture(),wrap=f.document.createElement('div'),toggle=f.document.createElement('button'),menu=f.document.createElement('div'),item=f.document.createElement('button'),text=f.document.createElement('span');
+  const press=target=>target.listeners.click({}),calls=[];let reason='';toggle.value='next';menu.hidden=true;item.querySelector=()=>text;
+  const ui={toggle,menu,items:[],enabled(){return this.items.filter(entry=>!entry.disabled);},close(){menu.hidden=true;calls.push('close');}};
+  const refresh=f.window.BotsTeamComposer.sendAction(ui,item,{label:why=>why?`Side chat · ${why}`:'Side chat · current task unaffected',blocked:()=>{calls.push('blocked');return reason;},run:()=>calls.push('run')});
+  refresh();assert.deepEqual(calls,[],'a closed menu asks nothing');assert.deepEqual(ui.items,[item],'reached with the arrow keys');assert.equal(item.tabIndex,-1);
+  menu.hidden=false;press(toggle);item.attributes['aria-checked']='false';refresh();assert.equal('aria-checked' in item.attributes,false);assert.equal(item.disabled,false);
+  press(item);assert.deepEqual(calls.slice(-2),['close','run']);assert.equal(toggle.value,'next');
+  menu.hidden=false;reason='Loop';press(toggle);assert.equal(item.disabled,true);assert.equal(text.textContent,'Side chat · Loop');press(item);assert.equal(calls.filter(call=>call==='run').length,1);
 });
 
 test('memory UI marks handbook facts, shows freshness warnings and records useful feedback', async () => {

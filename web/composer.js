@@ -3,6 +3,37 @@
   "use strict";
   const node = (tag, cls, text) => { const el=document.createElement(tag); el.className=cls||""; if(text!==undefined)el.textContent=text; return el; };
   class Composer {
+    // The "Persistent" switch only edits the draft's own /persistent prefix; refreshed with the send button.
+    static persistToggle(button, state) {
+      const goal = window.BotsTeamContext?.persistentGoal; if (!button || !goal) return;
+      button.hidden = state.hidden; button.disabled = state.disabled;
+      button.setAttribute("aria-checked", String(goal(state.input.value) !== null));
+      button.title = state.text("持续执行 · 自动核对目标并继续，最多 12 轮，可能增加用量。全程自动，不请求授权。仅本条消息生效。", "Persistent · Check the goal and continue for up to 12 rounds. May use more tokens. Runs automatically without asking for approval. This message only.");
+      button.setAttribute("aria-label", button.title);
+      const bound = !!button._persist; button._persist = state; if (bound) return;
+      let shown = 0;
+      button.addEventListener("click", () => {
+        const {input, notice, dismiss, focus} = button._persist, current = goal(input.value);
+        input.value = current === null ? "/persistent " + input.value : current;
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        if (current === null) { const version = shown = notice(button.title); setTimeout(() => dismiss(version), 6000); }
+        else dismiss(shown);
+        focus();
+      });
+    }
+    // A one-off action in the send menu: it takes part in the menu's keyboard order but is never the send mode.
+    // Returns its refresh, to call after each menu.sync(). blocked() may read the server, so only an open menu asks.
+    static sendAction(menu, item, {label, blocked, run}) {
+      const text = item.querySelector("[data-label]"), refresh = () => {
+        const reason = menu.menu.hidden ? "" : blocked(), focused = document.activeElement === item, copy = label(reason);
+        item.removeAttribute("aria-checked"); item.disabled = !!reason; if (text.textContent !== copy) text.textContent = copy;
+        if (reason && focused) menu.enabled().at(-1)?.focus();
+      };
+      menu.items.push(item); item.tabIndex = -1;
+      for (const event of ["click", "keydown"]) menu.toggle.addEventListener(event, refresh);
+      item.addEventListener("click", () => { if (menu.menu.hidden || item.disabled) return; menu.close(); run(); });
+      refresh(); return refresh;
+    }
     constructor(options) { this.options=options; this.kind=""; this.scope=""; this.busy=false; }
     el(id) { return document.getElementById(id); }
     text(zh,en) { return this.options.language()==="en"?en:zh; }
@@ -11,7 +42,32 @@
       this.el("btn-close-composer-popover").addEventListener("click",()=>this.close());
       document.addEventListener("click",event=>{if(this.kind&&!event.composedPath().includes(this.el("composer-popover"))&&!event.target.closest?.("[data-composer-control]"))this.close(false);});
       this.el("composer-popover").addEventListener("keydown",event=>{
+        if(event.isComposing || event.keyCode===229 || event.defaultPrevented)return;
+        if(event.repeat && event.key==="Enter"){event.preventDefault();return;}
         if(event.key==="Escape"){event.preventDefault();event.stopPropagation();this.close();return;}
+        if(event.ctrlKey || event.altKey || event.metaKey || event.shiftKey)return;
+        const body = this.el("composer-popover-body"), search = body.querySelector(".composer-search");
+        const row = event.target.closest?.(".composer-model-row");
+        if (row && ["ArrowRight","ArrowLeft"].includes(event.key)) {
+          const next = row.querySelector(event.key === "ArrowRight" ? ".composer-level-pick" : ".composer-option");
+          if (next && !next.disabled) { event.preventDefault(); next.focus(); }
+          return;
+        }
+        if (search && (event.target === search || event.target.closest?.(".composer-option-list"))) {
+          if (!["ArrowUp","ArrowDown","Enter"].includes(event.key) || this.busy) return;
+          const options = [...body.querySelectorAll(".composer-option-list .composer-option:not(:disabled)")];
+          if (event.key === "Enter") {
+            if (event.target !== search) return;
+            event.preventDefault();
+            if (search.value.trim() && options.length === 1) options[0].click();
+            else options[0]?.focus();
+            return;
+          }
+          event.preventDefault();
+          const index = options.indexOf(row?.querySelector(".composer-option") || event.target);
+          const next = event.key === "ArrowDown" ? options[index+1] : index < 0 ? options.at(-1) : options[index-1];
+          (next || search).focus(); return;
+        }
         if(!["ArrowDown","ArrowUp"].includes(event.key)||event.target.tagName==="INPUT")return;
         const buttons=Array.from(this.el("composer-popover").querySelectorAll("button:not(:disabled)")).filter(el=>!el.hidden);
         const index=buttons.indexOf(document.activeElement),delta=event.key==="ArrowDown"?1:-1;
@@ -31,6 +87,7 @@
       const project=this.options.project(),view=this.options.view(),target=this.options.target(),employee=this.employee(),member=this.options.employee(),ready=window.BotsTeamTargets.available(member);
       const conversation=this.options.conversations?.(),scope=`${project?.id||""}:${view.type}:${view.id||""}:${conversation?.selected||""}:${conversation?.navigation||0}:${this.options.navigation?.()||0}:${employee?.id||""}:${ready}`,modelReadOnly=!!conversation?.current()?.loop_id||!!conversation?.current()?.archived;
       if(scope!==this.scope){this.close(false);this.scope=scope;}
+      if(modelReadOnly && ["model","reasoning"].includes(this.kind))this.close(false);
       const workspaceBusy = !!this.options.workspaceBusy?.(), hasWorkspace = !!window.BotsTeamWorkspace.root(project), team = view.type!=="bot"&&target==="team";
       const reason = window.BotsTeamModelGate?.sync({employee:member,project:modelReadOnly||!target?null:project,english:this.options.language()==="en",team,openSettings:this.options.openSettings,needsProvider:!this.options.providers().length,rosterStatus:this.options.rosterStatus?.(),retryRoster:this.options.retryRoster,chooseTarget:view.type==="project"?()=>{if(!this.el("btn-composer-target").disabled&&this.kind!=="target")this.toggle("target");}:null});
       const loading = !target || reason === "loading", label = loading ? this.text("正在读取对话对象…","Loading conversation target…") : this.text("不可用","Unavailable");
@@ -94,7 +151,8 @@
       if(kind==="model")this.renderModels();
       if(kind==="reasoning")this.renderReasoning();
       this.positionPopover();
-      (this.el("composer-popover-body").querySelector("input")||this.el("composer-popover")).focus();
+      const body = this.el("composer-popover-body");
+      (body.querySelector("input") || body.querySelector('button[aria-pressed="true"]:not(:disabled)') || this.el("composer-popover")).focus();
     }
     row(title,detail,selected,action) {
       const button=node("button","composer-option"+(selected?" is-selected":""));button.type="button";
@@ -104,7 +162,7 @@
     searchable(placeholder,render) {
       const body=this.el("composer-popover-body");body.replaceChildren();
       const input=node("input","grok-input composer-search"),list=node("div","composer-option-list");input.type="search";input.placeholder=placeholder;input.setAttribute("aria-label",placeholder);
-      input.addEventListener("input",()=>render(input.value.toLowerCase().trim(),list));body.append(input,list);render("",list);return body;
+      input.addEventListener("input",()=>{body.scrollTop=0;render(input.value.toLowerCase().trim(),list);});body.append(input,list);render("",list);return body;
     }
     renderWorkspaces() {
       const current=this.options.project();
@@ -131,8 +189,13 @@
       const settings=node("button","text-btn",this.text("管理成员启停…","Manage member availability…")); settings.type="button"; settings.addEventListener("click",()=>{this.close(false);this.options.openSettings("bots");}); body.appendChild(settings);
     }
     renderModes() {
-      const body=this.el("composer-popover-body"),manager=this.options.permissions();body.replaceChildren();
+      const body=this.el("composer-popover-body"),manager=this.options.permissions();
+      const stamp = JSON.stringify([this.scope, this.options.language(), window.BotsTeamWorkspace.root(this.options.project()), manager?.loaded, manager?.busy, manager?.mode()]);
+      if (body.firstChild && this.modeManager===manager && this.modeStamp===stamp && body.firstChild===this.modeHead) return;
+      this.modeManager=manager;
+      this.modeStamp=stamp; body.replaceChildren();
       body.appendChild(node("p","composer-scope-path",window.BotsTeamWorkspace.root(this.options.project())||""));
+      this.modeHead=body.firstChild;
       if(!manager?.loaded){
         body.appendChild(node("p","field-hint",this.text(manager?.busy?"正在读取实际授权…":"无法读取授权；不会使用猜测的权限模式。",manager?.busy?"Reading saved policy…":"Policy unavailable; no assumed permission mode.")));
         const retry=node("button","text-btn",this.text("重新读取","Retry"));retry.disabled=!!manager?.busy;retry.addEventListener("click",()=>manager?.load());body.appendChild(retry);return;
@@ -147,26 +210,53 @@
       }
       const custom=node("button","text-btn composer-custom-permissions",this.text("自定义能力与撤销授权…","Custom capabilities & revoke…"));custom.addEventListener("click",()=>{this.close(false);this.options.openSettings("permissions");});body.append(custom,node("p","composer-popover-note",this.text("保存到当前项目及真实目录，直到撤销；提高权限仍需明确确认。","Saved for this project and canonical root until revoked. Escalation requires confirmation.")));
     }
-    renderModels() {
+    renderModels(queryText = "", returnTo = null) {
       const employee=this.employee();if(!employee)return;
-      const body=this.searchable(this.text("搜索已启用的模型","Search enabled models"),(query,list)=>{
+      const caps = window.BotsTeamModelCapabilities, scope = this.scope;
+      const scoped = !!this.options.conversationScoped?.();
+      this.el("composer-popover-title").textContent = scoped ? this.text("选择模型 · 仅当前会话", "Choose model · This chat only") : this.text("选择模型 · Bot 默认设置", "Choose model · Bot defaults");
+      const body=this.searchable(this.text("搜索模型或服务商 · ↑↓ 选择，回车确认","Model or provider · ↑↓ select, Enter confirm"),(query,list)=>{
         list.replaceChildren();
+        const terms = query.split(/\s+/);
         for(const provider of this.options.providers())for(const model of provider.models||[]){
           // ACP can be a role default, never a conversation override.
-          if(this.options.conversationScoped?.() && (provider.kind==="acp" || provider.id==="antigravity-acp"))continue;
-          if(!`${provider.id} ${model.id} ${model.name||""}`.toLowerCase().includes(query))continue;
-          const effective=window.BotsTeamModelCapabilities.effective(model),selected=provider.id===employee.provider_id&&model.id===employee.model_id;
-          const button=this.row(model.id,`${provider.id} · ${effective.contextWindow.toLocaleString()} ctx · ${effective.reasoning?this.text("推理","Reasoning"):this.text("普通","Standard")}`,selected,()=>this.chooseModel(employee,provider.id,model));
-          button.dataset.modelId=model.id;list.appendChild(button);
+          if(scoped && (provider.kind==="acp" || provider.id==="antigravity-acp"))continue;
+          const label = `${provider.id} ${model.id} ${model.name||""}`.toLowerCase();
+          if(!terms.every(term=>label.includes(term)))continue;
+          const effective=caps.effective(model),selected=provider.id===employee.provider_id&&model.id===employee.model_id;
+          const levels=caps.supported(model), level=selected && levels.includes(employee.thinking_level) ? employee.thinking_level : caps.geminiSelection(model.id,levels) ?? caps.defaultThinking(model);
+          const mode=level ? caps.label(level,this.options.language()==="en") : this.text("待选择","Choose");
+          const row=node("div","composer-model-row"), detail = `${provider.id} · ${effective.contextWindow.toLocaleString()} ctx`;
+          const button=this.row(model.id,detail,selected,()=>{
+            if (scope===this.scope) this.chooseModel(employee,provider.id,model);
+          });
+          button.dataset.modelId=model.id; row.appendChild(button);
+          if (levels.length>1) {
+            const pick=node("button","composer-level-pick",`${this.text("推理","Reasoning")} · ${mode} ›`);
+            pick.type="button"; pick.disabled=this.busy;
+            pick.setAttribute("aria-label",this.text(`为 ${provider.id} / ${model.id} 选择推理强度后切换`,`Choose reasoning and switch to ${provider.id} / ${model.id}`));
+            pick.addEventListener("click",()=>{
+              if (scope!==this.scope || this.busy || this.kind!=="model") return;
+              const search=body.querySelector("input").value;
+              this.chooseReasoning(employee,provider.id,model,levels,search);
+            });
+            row.appendChild(pick);
+            if (returnTo?.provider===provider.id && returnTo.id===model.id) returnTo.focus=pick;
+          } else button.lastChild.textContent += ` · ${this.text("推理","Reasoning")} ${mode}`;
+          list.appendChild(row);
         }
         if(!list.childElementCount)list.appendChild(node("p","field-hint",this.text("没有已启用的匹配模型；请先在设置中添加。","No enabled matching model. Add models in Settings first.")));
       });
-      const reasoning=node("button","text-btn",this.text("调整当前推理强度…","Adjust current reasoning…"));reasoning.type="button";reasoning.addEventListener("click",()=>this.toggle("reasoning"));body.prepend(reasoning);
+      if (returnTo) {
+        const input=body.querySelector("input");
+        if (queryText) { input.value=queryText; input.dispatchEvent(new Event("input")); }
+        (returnTo.focus || input).focus();
+      }
       const settings=node("button","text-btn",this.text("设置模型参数与角色…","Model parameters & role settings…"));settings.addEventListener("click",()=>{this.close(false);this.options.openSettings("bots",employee.id);});
       if(this.options.conversations?.()?.modelSelection(employee.id)){
         const inherit=node("button","text-btn",this.text("恢复 Bot 默认模型与推理强度","Use Bot default model & reasoning"));inherit.type="button";inherit.disabled=this.busy;inherit.addEventListener("click",()=>this.chooseModel(employee,"",null));body.appendChild(inherit);
       }
-      body.append(settings,node("p","composer-popover-note",this.options.conversations?.()?this.text("仅更改当前会话的后续任务；不修改全局 Bot、其他会话或正在运行的任务。","Applies only to this conversation's next tasks; global Bots, other chats and running work stay unchanged."):this.text("更改只用于此 Bot 的后续任务，不改变正在运行的任务。","Changes apply to this Bot's next tasks, not running work.")));
+      body.append(settings,node("p","composer-popover-note",scoped?this.text("仅更改当前会话的后续任务；不修改全局 Bot、其他会话或正在运行的任务。","Applies only to this conversation's next tasks; global Bots, other chats and running work stay unchanged."):this.text("更改只用于此 Bot 的后续任务，不改变正在运行的任务。","Changes apply to this Bot's next tasks, not running work.")));
     }
     chooseModel(employee, provider, model, thinking) {
       if (this.kind !== "model" || this.busy || this.switchChoice) return;
@@ -176,7 +266,7 @@
       if (changed && model && thinking === undefined) {
         const caps = window.BotsTeamModelCapabilities, levels = caps.supported(model);
         thinking = caps.geminiSelection?.(model.id, levels);
-        if (thinking === "") return this.chooseGeminiReasoning(employee, provider, model, levels);
+        if (thinking === "") return this.chooseReasoning(employee, provider, model, levels);
       }
       const offer = changed && isPi(employee.provider_id) && isPi(destProvider) && this.options.context?.()?.switchOffer(dest.contextWindow);
       if (!offer) return this.saveModel(employee, provider, model, thinking);
@@ -198,13 +288,20 @@
       body.replaceChildren(node("p", "composer-popover-note", this.text(`上次实测上下文：${used} tokens。`, `Last measured context: ${used} tokens. `) + scope), keep, compact);
       keep.focus();
     }
-    chooseGeminiReasoning(employee, provider, model, levels) {
+    chooseReasoning(employee, provider, model, levels, search) {
       const body = this.el("composer-popover-body"), scope = this.scope, caps = window.BotsTeamModelCapabilities;
-      body.replaceChildren(node("p", "composer-popover-note", this.text("此 Gemini 模型不支持关闭推理，请选择档位后再保存。", "This Gemini model cannot turn reasoning off. Choose a level before saving.")));
-      for (const level of levels) body.appendChild(this.row(caps.label(level, this.options.language() === "en"), model.id, false, () => {
-        if (this.scope === scope) return this.chooseModel(employee, provider, model, level);
+      const note = search === undefined ? this.text("此 Gemini 模型不支持关闭推理，请选择档位后再保存。", "This Gemini model cannot turn reasoning off. Choose a level before saving.") : this.options.conversationScoped?.()
+        ? this.text("选定档位后，模型与推理一起应用到当前会话的后续任务。", "Choose a level to apply the model and reasoning to future turns in this chat.")
+        : this.text("选定档位后，一起更改此 Bot 的默认模型与推理强度。", "Choose a level to update this Bot’s default model and reasoning together.");
+      body.replaceChildren(node("p", "composer-popover-note", `${provider} / ${model.id} · ${note}`));
+      const selected = employee.provider_id===provider && employee.model_id===model.id ? employee.thinking_level : null;
+      for (const level of levels) body.appendChild(this.row(caps.label(level, this.options.language() === "en"), "", level===selected, () => {
+        if (this.scope !== scope || this.kind!=="model" || this.busy) return;
+        const current = this.options.providers().find(p=>p.id===provider)?.models?.find(m=>m.id===model.id);
+        if (search !== undefined && (!current || !caps.supported(current).includes(level))) { this.close(); return; }
+        return this.chooseModel(employee, provider, current || model, level);
       }));
-      const back = this.row(this.text("返回模型列表", "Back to models"), "", false, () => this.renderModels());
+      const back = this.row(this.text("返回模型列表", "Back to models"), "", false, () => this.renderModels(search, {provider,id:model.id}));
       body.appendChild(back); body.children[1]?.focus();
     }
     refreshSwitchChoice() {
@@ -227,7 +324,7 @@
       if(model && this.options.conversationScoped?.() && provider==="antigravity-acp")return;
       if(this.busy||!window.BotsTeamTargets.available(this.options.employee())||this.options.employee()?.id!==employee.id)return;const scope=this.scope,kind=this.kind;this.busy=true;this.refresh();
       this.el("composer-popover-body").querySelectorAll("button").forEach(button=>button.disabled=true);
-      let compacted=false;
+      let compacted=false, saved=false;
       try{
         let preferred;
         if(model){
@@ -249,9 +346,16 @@
         }
         if(model) await this.options.saveModel(employee,provider,model,preferred);
         else await this.options.resetModel(employee);
-        if(this.scope===scope)this.close();
+        saved=true;
       }catch(error){if(this.scope===scope)this.options.notice((compacted?this.text("上下文已压缩，但模型切换未确认：", "Context was compacted, but the model switch was not confirmed: "):"")+error.message,true);}
-      finally{this.busy=false;this.refresh();if(this.scope===scope&&this.kind===kind){if(kind==="model")this.renderModels();if(kind==="reasoning")this.renderReasoning();}}
+      finally {
+        this.busy=false;this.refresh();
+        if(this.scope===scope && this.kind===kind) {
+          if(saved) this.close();
+          else if(kind==="model") this.renderModels();
+          else if(kind==="reasoning") this.renderReasoning();
+        }
+      }
     }
   }
   window.BotsTeamComposer=Composer;

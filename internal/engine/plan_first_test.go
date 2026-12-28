@@ -24,6 +24,11 @@ import (
 
 func firstFixture(t *testing.T) (*Engine, *store.Store, string) {
 	t.Helper()
+	return firstFixtureWithReads(t, nil)
+}
+
+func firstFixtureWithReads(t *testing.T, received *atomic.Int32) (*Engine, *store.Store, string) {
+	t.Helper()
 	pi, err := filepath.Abs("../../resources/pi-engine/pi")
 	boundOK(t, err)
 	if _, err = os.Stat(pi); err != nil {
@@ -54,9 +59,36 @@ func firstFixture(t *testing.T) (*Engine, *store.Store, string) {
 			if !delegate {
 				t.Error("delegation tool missing")
 			}
-			raw, _ := json.Marshal(samplePlan())
+			plan := samplePlan()
+			if received != nil {
+				plan.SharedContext = "Reuse contract.go:40"
+				for _, ev := range []struct{ kind, body string }{
+					{"tool_execution_start", `{"toolName":"read","toolCallId":"loc","args":{"path":"contract.go","offset":"20","limit":"70"}}`},
+					{"tool_execution_end", `{"toolName":"read","toolCallId":"loc"}`},
+				} {
+					if _, err := db.RecordEvent(ctx, marker.root, marker.run, ev.kind, ev.body); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			raw, _ := json.Marshal(plan)
 			if _, err := eng.RuntimeTool(ctx, marker.root, "delegate_tasks", raw); err != nil {
 				t.Error(err)
+			}
+		} else if received != nil {
+			var req struct {
+				Messages []struct {
+					Role    string
+					Content json.RawMessage
+				}
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			for _, m := range req.Messages {
+				if m.Role == "user" && strings.Contains(string(m.Content), "Reuse contract.go:40") && strings.Contains(string(m.Content), "suggested_read_batch") && strings.Contains(string(m.Content), "[[28,52]]") {
+					received.Add(1)
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -263,7 +295,8 @@ func TestPlanFirstAdmission(t *testing.T) {
 
 func TestPlanFirstRestart(t *testing.T) {
 	ctx := t.Context()
-	e, s, _ := firstFixture(t)
+	var received atomic.Int32
+	e, s, _ := firstFixtureWithReads(t, &received)
 	task, err := e.SubmitTask(ctx, firstRequest())
 	boundOK(t, err)
 	d := awaitDraft(t, s, task.ID, 1)
@@ -288,10 +321,20 @@ func TestPlanFirstRestart(t *testing.T) {
 	if got := awaitDraft(t, db, task.ID, 1); got.Digest != d.Digest {
 		t.Fatal(got)
 	}
+	if events, err := db.ApprovedPlanReads(ctx, d); err != nil || len(events) != 0 {
+		t.Fatal("unapproved reads", err)
+	}
 	_, err = restarted.DecidePlan(ctx, d.Root, decision(d, "approve", "a"))
 	boundOK(t, err)
 	if final := awaitTask(t, db, d.Root); final.Status != core.TaskCompleted {
 		t.Fatal(final)
+	}
+	if received.Load() != 2 {
+		t.Fatalf("approved read windows delivered to %d members", received.Load())
+	}
+	d.Run = "not-the-approved-run"
+	if events, err := db.ApprovedPlanReads(ctx, d); err != nil || len(events) != 0 {
+		t.Fatal("wrong Run accepted", err)
 	}
 }
 

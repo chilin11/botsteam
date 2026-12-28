@@ -23,12 +23,15 @@ type observedChanges struct {
 	incomplete, unsupported bool
 	untrackedTool           bool
 	versions                map[string]store.FileObservation
+	reads                   *deliveryReads
+	dispatch                *dispatchReads
 	pending                 map[string]string // toolCallId -> path while a write/edit is in flight
 	seen                    map[string]bool
 	files                   []string
 	shell                   bool // a shell command succeeded
 	shellTried              bool // a shell command ended with an error; it may still have changed files
 	shellStarted            bool // a request is not evidence of a successful process exit
+	shellUnconfirmed        bool
 }
 
 func newObservedChanges(root string) *observedChanges {
@@ -44,6 +47,7 @@ func (o *observedChanges) record(kind string, raw []byte) {
 		ToolCallID         string   `json:"toolCallId"`
 		IsError            bool     `json:"isError"`
 		OutcomeUnconfirmed bool     `json:"outcomeUnconfirmed"`
+		ExitCode           *int     `json:"exitCode"`
 		ChangedPaths       []string `json:"changedPaths"`
 		PathsIncomplete    bool     `json:"pathsIncomplete"`
 		FileOutput         *bool    `json:"fileOutput"`
@@ -59,7 +63,14 @@ func (o *observedChanges) record(kind string, raw []byte) {
 	if event.PathsIncomplete || strings.Contains(event.ToolCallID, "[bounded]") {
 		o.incomplete = true
 	}
-	if event.ToolName != "bash" && event.ToolName != "powershell" && store.UntrackedToolEffect(event.ToolName, event.Args.Action, event.FileOutput) {
+	if o.reads != nil && (event.ToolName == "read" || event.ToolName == "read_batch") && !strings.Contains(event.ToolCallID, "[bounded]") {
+		o.reads.record(kind, event.ToolName, event.ToolCallID, event.IsError || event.OutcomeUnconfirmed, raw)
+	}
+	untracked := store.UntrackedToolEffect(event.ToolName, event.Args.Action, event.FileOutput)
+	if o.dispatch != nil {
+		o.dispatch.record(kind, event.ToolName, event.ToolCallID, event.IsError || event.OutcomeUnconfirmed, untracked || event.PathsIncomplete, raw)
+	}
+	if event.ToolName != "bash" && event.ToolName != "powershell" && untracked {
 		o.untrackedTool = true
 	}
 	switch kind {
@@ -67,7 +78,7 @@ func (o *observedChanges) record(kind string, raw []byte) {
 		if event.ToolName == "bash" || event.ToolName == "powershell" {
 			o.shellStarted = true
 		}
-		if event.ToolName == "write" || event.ToolName == "edit" {
+		if event.ToolName == "write" || event.ToolName == "edit" || event.ToolName == "apply_patch" {
 			if _, duplicate := o.pending[event.ToolCallID]; event.ToolCallID == "" || duplicate {
 				o.incomplete = true
 			} else {
@@ -78,20 +89,34 @@ func (o *observedChanges) record(kind string, raw []byte) {
 		path, ok := o.pending[event.ToolCallID]
 		delete(o.pending, event.ToolCallID)
 		if event.OutcomeUnconfirmed {
-			if event.ToolName == "write" || event.ToolName == "edit" {
+			if event.ToolName == "write" || event.ToolName == "edit" || event.ToolName == "apply_patch" {
 				o.incomplete = true
 			}
 			if event.ToolName == "bash" || event.ToolName == "powershell" {
 				o.shellStarted = true
+				o.shellUnconfirmed = true
 			}
 			return // no evidence of an edit or successful shell execution
 		}
 		if event.ToolName == "bash" || event.ToolName == "powershell" {
-			if event.IsError {
+			if event.IsError || event.ExitCode != nil && *event.ExitCode != 0 {
 				o.shellTried = true
 			} else {
 				o.shell = true
+				o.shellUnconfirmed = o.shellUnconfirmed || event.ExitCode == nil
 			}
+		}
+		if event.ToolName == "apply_patch" {
+			if event.IsError {
+				o.incomplete = true
+			}
+			for _, p := range event.ChangedPaths {
+				o.add(p)
+			}
+			if !event.IsError && len(event.ChangedPaths) == 0 {
+				o.incomplete = true
+			}
+			return
 		}
 		if event.IsError || (event.ToolName != "write" && event.ToolName != "edit") {
 			return
@@ -118,6 +143,9 @@ func (o *observedChanges) add(path string) {
 		}
 	}
 	clean = filepath.ToSlash(clean)
+	if o.reads != nil {
+		delete(o.reads.windows, clean)
+	}
 	if len(clean) > 512 || strings.Contains(clean, "[bounded]") || strings.Contains(clean, "[redacted]") || !filepath.IsLocal(clean) || clean == "." {
 		o.incomplete = true
 		return
@@ -156,6 +184,12 @@ func (o *observedChanges) evidence() string {
 		parts = append(parts, "Engine observed no successful write/edit tool calls.")
 	}
 	if o.shellStarted || o.shell || o.shellTried {
+		if o.shell && o.shellTried {
+			parts = append(parts, "Some commands failed or were blocked; check which were resolved.")
+		}
+		if o.shellUnconfirmed {
+			parts = append(parts, "Some command events lacked confirmed exits; check final receipts.")
+		}
 		parts = append(parts, "Command receipts: task_result.command_evidence (exit codes are not suite verdicts; recheck workspace).")
 	}
 	if o.shell {

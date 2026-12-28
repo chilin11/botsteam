@@ -74,8 +74,9 @@ import java.util.function.Supplier;
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newFixedThreadPool(3);
-    // A blocked optional GET (including requests for the previous project) cannot starve the transcript.
-    private final ExecutorService transcriptWorker = Executors.newSingleThreadExecutor();
+    // A blocked optional GET (including requests for the previous project) cannot starve the transcript;
+    // opening another chat replaces the executor, so the previous chat's reads cannot either.
+    private ExecutorService transcriptWorker = Executors.newSingleThreadExecutor();
     // Process-owned: an explicit clear must finish even if this Activity is destroyed.
     private static final ExecutorService credentialWorker = Executors.newSingleThreadExecutor();
     private final Object credentialGate = new Object();
@@ -91,9 +92,7 @@ public final class MainActivity extends Activity {
     private boolean savedForm, restoreRetryPending;
     private int restoreAttempts;
     private Runnable restoreRetry;
-    private android.net.ConnectivityManager.NetworkCallback networkCallback;
-    private android.net.Network currentNetwork;
-    private boolean networkKnown;
+    private final ForegroundNetwork network = new ForegroundNetwork();
     private AlertDialog connectionDialog;
     private final Map<String, MessageRow> messageRows = new LinkedHashMap<>();
     private final Set<String> pendingActions = new HashSet<>();
@@ -102,23 +101,24 @@ public final class MainActivity extends Activity {
     private DraftStore drafts;
     private volatile ApiClient api, pendingLogin;
     private FrameLayout root, shellLayer, panelLayer;
-    private LinearLayout timeline, inbox, drawer, teamStrip;
+    private LinearLayout timeline, inbox;
+    private ChatWorkStrip workStrip;
     private SteerViews.Strip catchupStrip;
-    private LinearLayout drawerTabs;
+    private Sidebar drawer;
     private DrawerList drawerList;
     private boolean drawerMoving, syncAfterOpen, transcriptDirty;
     private static final int DRAWER_ANIMATION_MS = 220;
-    private int drawerTab, recentNavigation;
+    private int drawerTab;
     private JSONArray recents;
+    private RecentFeed runningRecents; // the computer's own running list; null = filter the ordinary one here
     private boolean recentsLoading, recentsUnsupported, recentsFailed;
-    private ScrollView messageScroll, inboxScroll;
+    private ScrollView inboxScroll;
+    private TranscriptScroll messageScroll;
     private View scrim, statusDot;
     private EditText urlInput, tokenInput, composer;
     private TextView connectionGuide;
-    private TextView connectionStatus, connectButton, notice, chatStatus, targetButton, stopButton, modelChip, teamLabel;
+    private TextView connectionStatus, connectButton, notice, chatStatus, targetButton, stopButton, modelChip;
     private View newMessages, statusCircle;
-    /** Follow the newest message until the user scrolls away (replayed history keeps following). */
-    private boolean followBottom = true, touchingTranscript;
     /**
      * Each chat's last reading position for this app session: following the latest, or the first
      * visible message and its offset. It is applied inside the layout pass, before the first draw.
@@ -129,23 +129,24 @@ public final class MainActivity extends Activity {
     };
     /** pendingSpot waits for the chat's first ready render; applySpot waits for that render's layout. */
     private Spot pendingSpot, applySpot;
+    /** The transcript shows task summaries until the replay ends; the reader may have moved meanwhile. */
+    private boolean previewing;
     /** Scope whose messages the transcript shows; empty while a chat is still loading. */
     private String shownScope = "";
-    private long entryAt;
     private Boolean sendReady;
+    private RowStamp targetFace;
     private ImageView sendButton;
     private View workspaceFooter;
     private CheckBox reveal;
     private JSONArray projects = new JSONArray(), bots = new JSONArray(), conversations = new JSONArray();
     private JSONObject project, conversation;
     private volatile ChatState chat;
-    // Keep only the last three views of the active project; eviction drops text and cursor together.
-    private final LinkedHashMap<String, ChatState> chatViews = new LinkedHashMap<String, ChatState>(4, .75f, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<String, ChatState> eldest) { return size() > 3; }
-    };
+    private final ChatCache chatViews = new ChatCache();
+    /** A chat opened from its Recent row, until the computer confirms it; nothing can be sent before that. */
+    private RecentScope.Entry pendingEntry;
     private static final long HOT_MS = 5000;
     private Runnable entryCatchup;
-    private String botId = "", draftKey = "", panel = "", filePath = "", fileContent = "", drawerQuery = "", inboxStamp = "";
+    private String botId = "", draftKey = "", panel = "", filePath = "", fileContent = "", inboxStamp = "";
     private boolean inChat, direct, team = true, sending, connecting, clearing, refreshing, renderScheduled, drawerOpen, drawerFromBack;
     private volatile boolean destroyed, foreground;
     private volatile int sessionEpoch, streamEpoch;
@@ -161,9 +162,9 @@ public final class MainActivity extends Activity {
     private boolean botActivityKnown;
     private Dialog detailSheet;
     private String detailKey = "";
-    private LinearLayout detailBody;
+    private ExecutionDetail detailBody;
     private final Runnable resumeTranscript = () -> { if (transcriptDirty && !drawerMoving && !drawerOpen) renderMessages(false); };
-    private final Runnable renderQueued = () -> { renderScheduled = false; if (inChat) { renderMessages(false); renderInbox(); refreshDetail(); refreshTasks(); } };
+    private final Runnable renderQueued = () -> { renderScheduled = false; if (inChat) { if (chat == null || chat.replayed) renderMessages(false); renderInbox(); refreshDetail(); streamTasks(); } };
     /** Saved permission policy of policyProject as last acknowledged by the server; null = not read (or the read failed). */
     private List<String> policySaved;
     /** binding_revision of the last policy read; null when an older computer did not report one. */
@@ -185,14 +186,14 @@ public final class MainActivity extends Activity {
     private JSONArray models;
     private boolean modelsLoading, modelBusy, continueBusy, compactBusy, downloadBusy, historyOpening, notificationsLoading;
     private Dialog modelSheet, contextSheetDialog;
-    private LinearLayout modelBody, contextBody, attachmentStrip, notificationNav;
+    private LinearLayout modelBody, contextBody, attachmentStrip;
     private String modelQuery = "", contextScope = "", contextSignature = "", locateTask = "", locateScope = "", locateSource = "";
     /** Unsent attachments per draft scope; page memory only, like desktop. */
     private final Map<String, List<Draft>> attachmentDrafts = new HashMap<>();
     private PickScope pendingPick;
     private String[] pendingDownload;
-    private TextView contextChip, notificationBadge;
-    private Ring contextRing;
+    private TextView contextChip;
+    private ContextRing contextRing;
     private View recoveryView;
     private final Map<String, JSONObject> contextStats = new HashMap<>();
     private final Map<String, Long> contextEstimates = new HashMap<>();
@@ -232,7 +233,7 @@ public final class MainActivity extends Activity {
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!foreground || destroyed || api == null || !inChat) return;
-            refreshScope(false);
+            verifyEntry(); refreshScope(false);
             schedulePoll();
         }
     };
@@ -269,7 +270,11 @@ public final class MainActivity extends Activity {
             restoreConversation = state.getString("conversation", ""); restoreBot = state.getString("bot", "");
             restoreTeam = state.getBoolean("team", true);
             JSONObject chosen = ChatState.json(state.getString("explicit_targets", "{}"));
-            for (java.util.Iterator<String> keys = chosen.keys(); keys.hasNext(); ) { String key = keys.next(); explicitTargets.put(key, chosen.optString(key)); }
+            JSONObject anchors = ChatState.json(state.getString("target_anchors", "{}"));
+            for (java.util.Iterator<String> keys = chosen.keys(); keys.hasNext(); ) {
+                String key = keys.next(); explicitTargets.put(key, chosen.optString(key));
+                if (anchors.has(key)) targetAnchors.put(key, anchors.optString(key));
+            }
         }
         AppNotifications.ensureChannels(this);
         boolean shared = isConnectionShare(getIntent()), pairing = isPairingLink(getIntent());
@@ -326,21 +331,8 @@ public final class MainActivity extends Activity {
     private void displayError(Exception error, boolean mutation) {
         if (destroyed) return;
         if (mutation) haptic(false);
-        String message;
-        if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status > 0) {
-            int status = ((ApiClient.Failure) error).status;
-            if (status == 401) { connectionScreen(t("连接已过期或 Token 已重置，请重新连接。", "Session expired or Token reset. Please reconnect."), false); return; }
-            message = status == 403 ? t("操作被拒绝，请检查电脑端的远程访问或权限。", "Access denied. Check remote access and permissions on the computer.")
-                    : status == 409 ? t("电脑上的状态已变化，等界面同步后再试。", "State changed on the computer. Wait for it to sync, then try again.")
-                    : t("服务器未接受请求", "Server rejected the request") + " (HTTP " + status + ")";
-        } else {
-            ConnectionPolicy.Problem problem = ConnectionPolicy.classify(error);
-            message = problem == ConnectionPolicy.Problem.REJECTED ? t("服务器返回了无法识别的响应，请稍后重试。", "The server returned an unexpected response. Try again shortly.")
-                    : problem == ConnectionPolicy.Problem.NETWORK ? (mutation ? t("连接中断。", "Connection interrupted.") : t("连接中断，恢复后会自动同步。", "Connection interrupted; it syncs again once the network is back."))
-                    : problemText(problem, api != null && SecurityRules.isLan(api.origin()));
-        }
-        if (mutation) message += t(" 这次操作没有自动重发，恢复后请先确认结果再重试。", " The action was not resent; once reconnected, check the result before retrying.");
-        showNotice(message, true);
+        if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) { forgetTranscripts(); connectionScreen(t("连接已过期或 Token 已重置，请重新连接。", "Session expired or Token reset. Please reconnect."), false); return; }
+        showNotice(ConnectionPolicy.message(error, mutation, zh(), api != null && SecurityRules.isLan(api.origin())), true);
         // A read-only network notice disappears by itself once live sync is back.
         transportNotice = !mutation && error instanceof ApiClient.Failure && ((ApiClient.Failure) error).transport;
     }
@@ -380,20 +372,21 @@ public final class MainActivity extends Activity {
         notificationLegacy = presenceBusy = presenceAgain = false; presenceSent = ""; notificationFailures = 0; notificationShown = NotificationModel.SHOWN;
         skillKey = ""; skillList = null; queueNextScope = ""; attachmentDrafts.clear(); pendingPick = null; pendingDownload = null; models = null; historySearch.reset(); locateTask = ""; planCards.clear();
         // Old session callbacks are discarded: they can no longer release their in-flight guards.
-        continueBusy = compactBusy = modelBusy = modelsLoading = downloadBusy = skillsLoading = historyOpening = notificationsLoading = refreshQueued = false;
+        continueBusy = compactBusy = modelBusy = modelsLoading = downloadBusy = skillsLoading = historyOpening = notificationsLoading = refreshQueued = restarting = false; syncRestarts = 0;
         if (modelSheet != null) modelSheet.dismiss(); if (contextSheetDialog != null) contextSheetDialog.dismiss();
         if (availabilitySheet != null) availabilitySheet.dismiss();
         autoRestorePending = reconnect; restoreReady = false; formGeneration++;
         closePendingLogin(); closeDetail(); closeTasks();
         closePolicy(); resetSsh(); policySeq++; policyProject = ""; policySaved = null; policyBinding = null; policyLoading = policyFailed = policyBusy = false;
         ApiClient old = api; api = null; if (old != null) old.close();
-        inChat = false; connecting = false; sending = false; refreshing = false; composer = null; notice = null; chat = null; pendingActions.clear();
-        chatViews.clear();
+        inChat = false; connecting = false; sending = false; refreshing = false; composer = null; notice = null; chat = null; pendingEntry = null; pendingActions.clear();
+        if (old != null) { explicitTargets.clear(); targetAnchors.clear(); }
+        chatViews.clear(); expiredApprovals.clear();
         projects = new JSONArray(); bots = new JSONArray(); conversations = new JSONArray(); project = null; conversation = null;
         projectConversations.clear(); expandedProjects.clear(); liveProjects.clear(); panel = ""; drawerOpen = false; drawer = null; drawerList = null; workspaceFooter = null;
         runningBots.clear(); botActivityKnown = false;
-        drawerMoving = syncAfterOpen = transcriptDirty = false; projectStamp = botStamp = recentStamp = null; conversationStamps.clear();
-        drawerTabs = null; recents = null; recentsLoading = recentsUnsupported = recentsFailed = false; drawerQuery = ""; recentNavigation++;
+        drawerMoving = syncAfterOpen = transcriptDirty = false; projectStamp = botStamp = recentStamp = null; conversationStamps.clear(); listRefresh.reset(); inboxSeen = ""; images.clear();
+        recents = null; runningRecents = null; recentsLoading = recentsUnsupported = recentsFailed = runningRecentsOnly = false;
         root.removeAllViews();
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true);
         LinearLayout content = ui.column(0); content.setGravity(Gravity.CENTER_HORIZONTAL); content.setPadding(ui.dp(22), ui.dp(36), ui.dp(22), ui.dp(28));
@@ -457,7 +450,7 @@ public final class MainActivity extends Activity {
         note.setPadding(ui.dp(6), 0, 0, 0); security.addView(note, new LinearLayout.LayoutParams(0, -2, 1)); content.addView(security, new LinearLayout.LayoutParams(-1, -2));
         ui.gap(content, 14);
         TextView clear = ui.button(t("清除已保存连接", "Clear saved connection"), NativeUi.Kind.GHOST, () -> confirm(t("清除连接？", "Clear connection?"),
-                t("删除本机加密凭据和原生草稿，不会删除电脑数据或重置 Token。", "Removes local credentials and native drafts, not server data or the Token."), this::clearConnection));
+                t("删除本机加密凭据、草稿和聊天副本，不会删除电脑数据或重置 Token。", "Removes local credentials, drafts and chat copies, not server data or the Token."), this::clearConnection));
         clear.setTextColor(ui.rose); clear.setTextSize(13); content.addView(clear);
         TextWatcher edits = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
@@ -662,9 +655,9 @@ public final class MainActivity extends Activity {
         android.content.Context app = getApplicationContext();
         NotificationStore.EXECUTOR.execute(() -> { NotificationStore.get(app).clear(); TransferRecords.clear(app); });
         connectionStatus.setText(t("正在清除连接…", "Clearing connection…"));
-        callOn(credentialWorker, () -> { credentials.clear(); return true; }, ignored -> {
+        callOn(credentialWorker, () -> TranscriptCache.get(app).destroyWith(() -> { credentials.clear(); return true; }), ignored -> {
             clearing = false; connectButton.setEnabled(true); connectionStatus.setText(t("已清除连接。", "Connection cleared."));
-        }, error -> { clearing = false; connectButton.setEnabled(true); connectionStatus.setText(t("清除失败，请重试。", "Could not clear credentials. Please retry.")); });
+        }, error -> { clearing = false; connectButton.setEnabled(true); connectionStatus.setText(t("未能全部清除，请重试。", "Could not clear everything. Please retry.")); });
     }
     private EditText input(String hint, boolean secret, int maximum) {
         EditText input = ui.field(hint, maximum);
@@ -697,6 +690,7 @@ public final class MainActivity extends Activity {
                         if (destroyed || epoch != sessionEpoch) { result.close(); return; }
                         pendingLogin = result;
                         if (destroyed || epoch != sessionEpoch) { result.close(); return; }
+                        if (!credentials.holds(origin, token)) TranscriptCache.get(this).forget(); // another account, pairing or computer
                         if (!credentials.saveIfCurrent(origin, token, credentialGate, () -> !destroyed && epoch == sessionEpoch)) { result.close(); return; }
                         main.post(() -> {
                             if (destroyed || epoch != sessionEpoch) { result.close(); return; }
@@ -714,13 +708,14 @@ public final class MainActivity extends Activity {
         main.post(() -> {
             if (destroyed || epoch != sessionEpoch) return;
             pendingLogin = null; connecting = false; connectButton.setEnabled(true);
+            if (savedForm && error instanceof NativeClient.Failure && ((NativeClient.Failure) error).status == 401) forgetTranscripts(); // revoked on the computer
             boolean lan;
             try { lan = SecurityRules.isLan(SecurityRules.typedOrigin(urlInput.getText().toString())); }
             catch (IllegalArgumentException ignored) { lan = false; }
             ConnectionPolicy.Problem problem = ConnectionPolicy.classify(error);
             String reason = problem == ConnectionPolicy.Problem.REJECTED && lan
                     ? t("局域网只接受扫码配对的设备：请在电脑上生成二维码，或输入 6 位配对码。", "LAN accepts paired devices only: scan the computer's QR code or enter the 6-digit code.")
-                    : problemText(problem, lan);
+                    : ConnectionPolicy.text(problem, zh(), lan);
             // Saved credentials + a network-type failure: keep trying on our own (foreground only).
             if (savedForm && !clearing && ConnectionPolicy.retryable(problem)) {
                 restoreAttempts++; restoreRetryPending = true;
@@ -729,19 +724,6 @@ public final class MainActivity extends Activity {
                 scheduleRestoreRetry(delay);
             } else connectionStatus.setText(reason);
         });
-    }
-    /** One sentence per failure kind; never echoes server bodies. */
-    private String problemText(ConnectionPolicy.Problem problem, boolean lan) {
-        switch (problem) {
-            case CERTIFICATE: return t("HTTPS 证书验证失败，请检查服务器证书。", "HTTPS certificate verification failed.");
-            case NO_ADDRESS: return t("找不到服务器地址（域名无法解析）。请检查网络或地址。", "Server address not found (DNS). Check the network or the address.");
-            case UNREACHABLE: return lan ? t("电脑没有响应：确认 BotsTeam 已打开、电脑未休眠，且手机与电脑在同一 Wi‑Fi。", "The computer did not answer: make sure BotsTeam is open, the computer is awake and both are on the same Wi‑Fi.")
-                    : t("服务器没有响应：确认电脑上的 BotsTeam 与隧道 / 反向代理正在运行。", "The server did not answer: make sure BotsTeam and its tunnel / reverse proxy are running.");
-            case TIMEOUT: return t("连接超时：网络较慢，或电脑暂时没有响应。", "Connection timed out: slow network, or the computer is not responding.");
-            case SERVER_DOWN: return t("隧道已连通，但电脑上的 BotsTeam 没有响应。请确认电脑已开机、App 正在运行。", "The tunnel answered, but BotsTeam on the computer did not. Make sure the computer is on and the App is running.");
-            case NETWORK: return t("连接中断，请检查网络。", "Connection interrupted. Check the network.");
-            default: return t("连接被拒绝，请检查 Token 和远程访问开关。", "Connection rejected. Check the Token and remote access switch.");
-        }
     }
     private void scheduleRestoreRetry(long delay) {
         if (restoreRetry != null) main.removeCallbacks(restoreRetry);
@@ -789,6 +771,9 @@ public final class MainActivity extends Activity {
         project = find(projects, wantProject); if (project == null && projects.length() > 0) project = projects.optJSONObject(0);
         if (project != null) expandedProjects.add(s(project, "id"));
         showShell();
+        if (wantChat && wantProject.startsWith("direct_") && !wantConversation.isEmpty()) {
+            openRecent(object("project_id", wantProject, "project_name", name(wantBot), "conversation_id", wantConversation, "employee_id", wantBot, "title", "", "channel", "project")); return;
+        }
         if (wantChat && wantProject.startsWith("direct_") && find(bots, wantBot) != null) { openBot(find(bots, wantBot)); return; }
         if (wantChat && wantConversation.isEmpty() && !wantBot.isEmpty() && !wantTeam && project != null && wantProject.equals(s(project, "id"))) { enterChat(project, null, true, wantBot); return; }
         if (project == null) { openDrawer(false); return; }
@@ -799,7 +784,7 @@ public final class MainActivity extends Activity {
             JSONObject restored = wantChat && s(selected, "id").equals(wantProject) ? find(values, wantConversation) : null;
             if (restored != null) {
                 // A restored draft must keep its saved target when the first snapshot arrives.
-                if (!wantBot.isEmpty())
+                if (!wantBot.isEmpty() && !drafts.get(DraftStore.key(api.origin(), wantProject, wantConversation)).isEmpty())
                     rememberExplicitTarget(wantConversation, wantTeam ? "team" : wantBot);
                 enterChat(selected, restored, false, wantBot, wantTeam);
             }
@@ -893,77 +878,61 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Projects, conversations and live dots stay current on their own while the sidebar or home is
-     * visible (new chats from the computer or another phone appear without a refresh button).
-     * Silent: failures keep the last list and retry later; only real changes rebuild the drawer.
+     * Projects, conversations and live dots stay current on their own while the sidebar is open (new
+     * chats from the computer or another phone appear without a refresh button). ListRefresh decides
+     * when and what. Silent: failures keep the last list; only real changes rebuild the drawer.
      */
-    private static final long LIST_SYNC_MS = 4000;
-    // Take exact signatures on the network worker. Never serialize two copies of every cached
-    // project (including collapsed ones) on the UI thread just to detect an unchanged poll.
-    private static final class StampedRows {
-        final JSONArray rows; final String stamp;
-        StampedRows(JSONArray rows) { this.rows = rows; this.stamp = rows.toString(); }
-    }
-    private static final class ListUpdate {
-        StampedRows projects, bots; JSONObject status;
-        final Map<String, StampedRows> lists = new HashMap<>();
-    }
-    private String projectStamp, botStamp, recentStamp;
+    private final ListRefresh listRefresh = new ListRefresh();
+    private String projectStamp, botStamp, recentStamp, inboxSeen = "";
     private int stampedRosterVersion = -1;
     private final Map<String, String> conversationStamps = new HashMap<>();
     private boolean listSyncing;
     private int listSyncSession = -1;
     private final Runnable listSync = this::syncLists;
-    private boolean listsVisible() { return foreground && !destroyed && api != null && !connecting && (drawerOpen || !inChat); }
+    private boolean listsVisible() { return foreground && !destroyed && api != null && !connecting && drawerOpen; }
     private void scheduleListSync(long delay) {
         main.removeCallbacks(listSync);
         if (listsVisible()) main.postDelayed(listSync, delay);
     }
+    /** Something happened that a visible list may show. */
+    private void hintLists() { if (listsVisible()) scheduleListSync(listRefresh.hint(android.os.SystemClock.elapsedRealtime())); }
     private void syncLists() {
         main.removeCallbacks(listSync);
+        if (!listsVisible()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
         // call() drops callbacks from an old session, so an in-flight flag only counts for this one.
-        if (!listsVisible() || (listSyncing && listSyncSession == sessionEpoch)) return;
-        ApiClient client = api; List<String> ids = drawerTab == 1 ? new ArrayList<>(expandedProjects) : new ArrayList<>();
-        if (drawerOpen && drawerTab == 0) syncRecents();
+        if (listSyncing && listSyncSession == sessionEpoch) { listRefresh.hint(now); return; }
+        ApiClient client = api; List<String> ids = new ArrayList<>(expandedProjects);
+        if (drawerTab == 0) syncRecents();
+        ListRefresh.Plan plan = listRefresh.begin(now, drawerTab);
+        if (plan.empty()) { scheduleListSync(listRefresh.next(now, false)); return; }
         int rosterAt = rosterVersion; listSyncing = true; listSyncSession = sessionEpoch;
-        call(() -> {
-            ListUpdate update = new ListUpdate();
-            JSONArray all = client.getArray("/api/projects"), visible = new JSONArray();
-            for (int i = 0; i < all.length(); i++) { JSONObject value = all.optJSONObject(i); if (value != null && !s(value, "id").startsWith("direct_")) visible.put(value); }
-            update.projects = new StampedRows(visible); update.bots = new StampedRows(client.getArray("/api/employees"));
-            for (String id : ids) {
-                if (id.startsWith("direct_")) continue;
-                // A project deleted elsewhere must not stall the whole sync; keep its last list.
-                try { update.lists.put(id, new StampedRows(client.getArray("/api/conversations?project_id=" + q(id) + "&include_activity=1"))); } catch (ApiClient.Failure gone) { if (gone.status == 401) throw gone; }
-            }
-            try { update.status = client.getObject("/api/status"); } catch (ApiClient.Failure optional) { if (optional.status == 401) throw optional; }
-            return update;
-        }, update -> {
+        call(() -> ListUpdate.read(client::get, plan, ids), update -> {
             listSyncing = false;
-            boolean projectsChanged = !update.projects.stamp.equals(projectStamp);
-            boolean botsChanged = rosterAt == rosterVersion && (stampedRosterVersion != rosterVersion || !update.bots.stamp.equals(botStamp));
+            boolean projectsChanged = update.projects != null && !update.projects.stamp.equals(projectStamp);
+            boolean botsChanged = update.bots != null && rosterAt == rosterVersion && (stampedRosterVersion != rosterVersion || !update.bots.stamp.equals(botStamp));
             boolean conversationsChanged = false;
             if (projectsChanged) {
                 projects = update.projects.rows; projectStamp = update.projects.stamp;
                 if (project != null) { JSONObject fresh = find(projects, s(project, "id")); if (fresh != null) project = fresh; }
             }
             if (botsChanged) { bots = update.bots.rows; botStamp = update.bots.stamp; stampedRosterVersion = rosterVersion; }
-            for (Map.Entry<String, StampedRows> entry : update.lists.entrySet()) {
-                String id = entry.getKey(); StampedRows value = entry.getValue();
+            for (Map.Entry<String, ListUpdate.Rows> entry : update.conversations.entrySet()) {
+                String id = entry.getKey(); ListUpdate.Rows value = entry.getValue();
                 if (value.stamp.equals(conversationStamps.get(id))) continue;
                 putConversations(id, value.rows); conversationStamps.put(id, value.stamp); conversationsChanged = true;
             }
-            setACPSSHReady(update.status);
-            boolean activityChanged = updateDrawerActivity(update.status);
+            if (update.statusRead) setACPSSHReady(update.status);
+            boolean activityChanged = update.statusRead && updateDrawerActivity(update.status);
             if (drawerTab == 1 ? projectsChanged || conversationsChanged || activityChanged : botsChanged || drawerTab == 2 && activityChanged) refreshDrawer();
             if (projectsChanged || botsChanged || conversationsChanged) updateComposer();
-            scheduleListSync(LIST_SYNC_MS);
+            scheduleListSync(listRefresh.next(android.os.SystemClock.elapsedRealtime(), false));
         }, error -> {
             listSyncing = false;
             setACPSSHReady(null);
             if (updateDrawerActivity(null) && drawerTab != 0) refreshDrawer();
             if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) { displayError(error, false); return; }
-            scheduleListSync(LIST_SYNC_MS * 2);
+            scheduleListSync(listRefresh.next(android.os.SystemClock.elapsedRealtime(), true));
         });
     }
     /** Only the global status snapshot can identify running members across projects. */
@@ -989,24 +958,36 @@ public final class MainActivity extends Activity {
     // ---------------------------------------------------------------- Shell
 
     /** Rebuilds the main surface (chat or welcome), sidebar drawer and any workbench panel. */
-    private void showShell() {
+    private void showShell() { showShell(false); }
+    private void showShell(boolean reuseDrawer) {
+        boolean reuse = reuseDrawer && drawer != null && drawer.getParent() == root && shellLayer != null && panelLayer != null;
+        saveDraft(); saveSpot();
+        if (reuse) {
+            shellLayer.removeAllViews(); panelLayer.removeAllViews(); panelLayer.setVisibility(View.GONE);
+        } else root.removeAllViews();
         transcriptDirty = false; // A new transcript renders its own scope below.
-        saveDraft(); saveSpot(); root.removeAllViews(); messageRows.clear(); usageLines.clear(); inboxStamp = ""; composer = null; timeline = null; notice = null; workspaceFooter = null;
+        keepReadingPosition = false; messageRows.clear(); usageLines.clear(); inboxStamp = ""; composer = null; timeline = null; notice = null; workspaceFooter = null;
         permissionChip = null; workspaceChip = null; metaStamp = ""; recoveryView = null; attachmentStrip = null; contextChip = null; slashStrip = null;
         shownScope = ""; applySpot = null; pendingSpot = inChat ? readingSpots.get(scopeKey()) : null;
-        shellLayer = new FrameLayout(this);
+        if (!reuse) shellLayer = new FrameLayout(this);
         LinearLayout shell = ui.column(0); shell.setBackgroundColor(ui.canvas);
         shell.addView(header()); addNotice(shell);
         if (inChat) chatSurface(shell); else welcome(shell);
         shellLayer.addView(shell, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(shellLayer, new FrameLayout.LayoutParams(-1, -1));
-        scrim = new View(this); scrim.setBackgroundColor(ui.scrim); scrim.setAlpha(0); scrim.setVisibility(View.GONE);
-        scrim.setContentDescription(t("关闭侧栏", "Close sidebar")); scrim.setOnClickListener(view -> closeDrawer());
-        root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(buildDrawer(), new FrameLayout.LayoutParams(drawerWidth(), -1, Gravity.START));
-        placeDrawer(false);
-        panelLayer = new FrameLayout(this); panelLayer.setVisibility(View.GONE); panelLayer.setClickable(true);
-        root.addView(panelLayer, new FrameLayout.LayoutParams(-1, -1));
+        if (!reuse) {
+            root.addView(shellLayer, new FrameLayout.LayoutParams(-1, -1));
+            scrim = new View(this); scrim.setBackgroundColor(ui.scrim); scrim.setAlpha(0); scrim.setVisibility(View.GONE);
+            scrim.setContentDescription(t("关闭侧栏", "Close sidebar")); scrim.setOnClickListener(view -> closeDrawer());
+            root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+            root.addView(buildDrawer(), new FrameLayout.LayoutParams(drawerWidth(), -1, Gravity.START));
+            placeDrawer(false);
+            panelLayer = new FrameLayout(this); panelLayer.setVisibility(View.GONE); panelLayer.setClickable(true);
+            root.addView(panelLayer, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            if (drawerOpen) closeDrawer();
+            int nav = navigation;
+            main.postDelayed(() -> { if (nav == navigation && !destroyed) refreshDrawer(); }, DRAWER_ANIMATION_MS);
+        }
         if (!panel.isEmpty()) renderPanel();
         if (inChat) { renderMessages(true); renderInbox(); updateComposer(); }
     }
@@ -1082,40 +1063,24 @@ public final class MainActivity extends Activity {
 
     private void selectDrawerTab(int index) {
         if (index < 0 || index > 2 || drawerTab == index) return;
-        drawerTab = index; recentNavigation++;
+        drawerTab = index;
         getSharedPreferences("sidebar", MODE_PRIVATE).edit().putInt("tab", index).apply();
         renderDrawerTabs(); refreshDrawer();
         if (drawerList != null) drawerList.setSelection(0);
         if (drawerOpen && index == 0) syncRecents();
         if (drawerOpen) scheduleListSync(0);
     }
-    private void renderDrawerTabs() {
-        drawerTabs.removeAllViews();
-        LinearLayout tabs = ui.segments(new String[]{t("最近", "Recent"), t("项目", "Projects"), "Bots"}, drawerTab, this::selectDrawerTab);
-        for (int i = 0; i < tabs.getChildCount(); i++) {
-            View option = tabs.getChildAt(i); option.setPadding(ui.dp(2), 0, ui.dp(2), 0);
-            option.getLayoutParams().height = ui.dp(42);
-        }
-        drawerTabs.addView(tabs, new LinearLayout.LayoutParams(0, -2, 1));
-        if (drawerTab == 1) {
-            ImageView add = ui.iconButton("plus", t("添加工程", "Add project"), this::addProject);
-            drawerTabs.addView(add, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
-        }
-    }
+    private void renderDrawerTabs() { drawer.tabs(drawerTab, this::selectDrawerTab, this::addProject); }
     private void syncRecents() {
         if (api == null || !foreground || !drawerOpen || drawerTab != 0 || recentsLoading || recentsUnsupported) return;
-        ApiClient client = api; recentsLoading = true;
-        call(() -> {
-            // Live status per row; when the computer cannot read it (or predates it) the plain list shows without dots.
-            try { return new StampedRows(client.getArray("/api/conversations/recent?include_status=1")); }
-            catch (ApiClient.Failure failure) {
-                if (failure.status == 401 || failure.status == 404 || failure.status == 405 || failure.transport) throw failure;
-                return new StampedRows(client.getArray("/api/conversations/recent"));
-            }
-        }, update -> {
-            boolean changed = recentsFailed || !update.stamp.equals(recentStamp);
-            recentsLoading = recentsFailed = false; recents = update.rows; recentStamp = update.stamp;
+        ApiClient client = api; recentsLoading = true; boolean onlyRunning = runningRecentsOnly;
+        call(() -> RecentFeed.read(client::getArray, onlyRunning), update -> {
+            String shown = runningRecents == null ? recentStamp : runningRecents.stamp;
+            boolean changed = recentsFailed || update.running != (runningRecents != null) || !update.stamp.equals(shown);
+            recentsLoading = recentsFailed = false; runningRecents = update.running ? update : null;
+            if (!update.running) { recents = update.rows; recentStamp = update.stamp; }
             if (changed && drawerTab == 0) refreshDrawer();
+            if (onlyRunning != runningRecentsOnly) syncRecents();
         }, error -> {
             recentsLoading = false; recentsFailed = true;
             if (error instanceof ApiClient.Failure) {
@@ -1126,50 +1091,13 @@ public final class MainActivity extends Activity {
             if (drawerTab == 0) refreshDrawer();
         });
     }
-    private void drawerHint(List<Supplier<View>> rows, String message) {
-        rows.add(() -> { TextView label = ui.text(message, 13, ui.muted); label.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(8)); return label; });
-    }
     private boolean runningRecentsOnly;
     private void renderRecents(List<Supplier<View>> rows) {
-        if (recentsUnsupported) { drawerHint(rows, t("更新电脑端 BotsTeam 后即可查看最近会话，也可以从「项目」或「Bots」打开聊天。", "Update BotsTeam on the computer for Recent, or open chats from Projects or Bots.")); return; }
-        if (recentsFailed) drawerHint(rows, t("暂时未能更新最近会话，将自动重试。", "Couldn’t refresh recent chats. Retrying automatically."));
-        if (recents == null) { if (!recentsFailed) drawerHint(rows, t("正在读取最近会话…", "Loading recent chats…")); return; }
-        int visible = 0, running = 0;
-        boolean canFilter = !recentsFailed && (recents.length() == 0 || recents.optJSONObject(0) != null && recents.optJSONObject(0).has("status"));
-        int header = rows.size();
-        for (int i = 0; i < recents.length(); i++) {
-            JSONObject item = recents.optJSONObject(i);
-            String pid = s(item, "project_id"), cid = s(item, "conversation_id"), employee = s(item, "employee_id"), channel = s(item, "channel");
-            boolean solo = "direct".equals(channel);
-            if (!RecentScope.valid(pid, cid, employee, channel)) continue;
-            String scope = solo && pid.startsWith("direct_") ? t("私聊", "Direct chat") : s(item, "project_name");
-            String title = solo ? displayName(employee, s(item, "title")) : s(item, "title");
-            if (title.isEmpty()) title = solo ? t("Bot 私聊", "Direct chat") : t("会话", "Chat");
-            if (!matches(title, scope)) continue;
-            String labelText = title; ChatStatus.Kind status = recentsFailed ? ChatStatus.Kind.NONE : ChatStatus.recent(item); String attention = s(item, "attention_type");
-            if (status == ChatStatus.Kind.RUNNING) running++;
-            else if (canFilter && runningRecentsOnly) continue;
-            rows.add(() -> recentRow(pid, cid, employee, solo, scope, labelText, status, attention)); visible++;
-        }
-        if (canFilter && (running > 0 || runningRecentsOnly)) {
-            int count = running;
-            rows.add(header, () -> {
-                LinearLayout bar = ui.row(); bar.setPadding(ui.dp(8), ui.dp(4), 0, ui.dp(6));
-                TextView filter = ui.chip(t("运行中", "Running") + " · " + count, null, () -> { runningRecentsOnly = !runningRecentsOnly; refreshDrawer(); });
-                filter.setSelected(runningRecentsOnly); filter.setTextColor(runningRecentsOnly ? ui.running : ui.muted);
-                ui.press(filter, runningRecentsOnly ? NativeUi.alpha(ui.running, .14f) : ui.active, 12);
-                bar.addView(filter, new LinearLayout.LayoutParams(-2, ui.dp(36))); return bar;
-            });
-        }
-        if (visible == 0 && canFilter && runningRecentsOnly) drawerHint(rows, t("没有匹配的运行中会话。", "No matching running chats."));
-        else if (visible == 0 && !recentsFailed) drawerHint(rows, drawerQuery.trim().isEmpty() ? t("还没有最近会话。从「项目」或「Bots」开始聊天。", "No recent chats yet. Start one in Projects or Bots.") : t("没有匹配的最近会话。", "No matching recent chats."));
+        JSONArray items = runningRecentsOnly && runningRecents != null ? runningRecents.rows : recents;
+        drawer.recents(rows, items, recentsUnsupported, recentsFailed, runningRecentsOnly, this::displayName, this::recentRow,
+                () -> { runningRecentsOnly = !runningRecentsOnly; refreshDrawer(); syncRecents(); });
     }
-    private TextView chatStateBadge(ChatStatus.Kind status, String state) {
-        TextView badge = ui.countChip(state, statusColor(status));
-        badge.setMaxWidth(drawerWidth() * 2 / 5);
-        return badge;
-    }
-    private View recentRow(String pid, String cid, String employee, boolean solo, String scope, String title, ChatStatus.Kind status, String attention) {
+    private View recentRow(JSONObject item, String pid, String cid, String employee, boolean solo, String scope, String title, ChatStatus.Kind status, String attention) {
             boolean selected = inChat && direct == solo && pid.equals(s(project, "id")) && (solo ? employee.equals(botId) : cid.equals(s(conversation, "id")));
             LinearLayout row = ui.row(); row.setPadding(ui.dp(10), 0, ui.dp(10), 0); row.setMinimumHeight(ui.dp(48));
             row.addView(solo ? avatar(employee, 20) : ui.glyph("chat", ui.dim, 18));
@@ -1178,89 +1106,65 @@ public final class MainActivity extends Activity {
             names.addView(label); if (!scope.isEmpty()) { TextView owner = ui.single(scope, 12, ui.muted); owner.setPadding(0, ui.dp(3), 0, 0); names.addView(owner); }
             row.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             String state = ChatStatus.label(status, attention, zh());
-            if (!state.isEmpty()) row.addView(chatStateBadge(status, state));
+            if (!state.isEmpty()) row.addView(drawer.chatStateBadge(status, state));
             row.setContentDescription(title + " · " + scope + (state.isEmpty() ? "" : " · " + state)); row.setSelected(selected); ui.press(row, selected ? ui.active : 0, 12);
-            row.setOnClickListener(v -> { NativeHaptics.tick(v); openRecent(pid, cid, employee, solo); }); return row;
+            row.setOnClickListener(v -> { NativeHaptics.tick(v); openRecent(item); }); return row;
     }
-    private void openRecent(String pid, String cid, String employee, boolean solo) {
-        ApiClient client = api; if (client == null) return;
-        int click = ++recentNavigation, nav = navigation;
-        call(() -> {
-            JSONObject owner = client.getObject("/api/history/projects/" + q(pid));
-            JSONObject conv = solo ? null : client.getObject("/api/conversations/" + q(cid) + "?project_id=" + q(pid));
-            if (!RecentScope.matchesTarget(pid, cid, employee, solo, s(owner, "id"), s(owner, "default_employee_id"),
-                    s(conv, "id"), s(conv, "project_id"), conv != null && conv.optBoolean("archived"))) throw new IllegalStateException("stale chat");
-            return new JSONObject[]{owner, conv};
-        }, values -> {
-            if (click == recentNavigation && nav == navigation && drawerOpen && drawerTab == 0) enterChat(values[0], values[1], solo, employee);
+    private boolean needsStreamReset() {
+        return chat.streamLimited || chat.gone() || connectionPolicy.state() == ConnectionPolicy.State.FAILED;
+    }
+    /** Opens at once from what the row says; the computer confirms the chat in the background. */
+    private void openRecent(JSONObject row) {
+        if (api == null) return;
+        RecentScope.Entry entry = new RecentScope.Entry(row, find(projects, s(row, "project_id")), find(projectConversations.get(s(row, "project_id")), s(row, "conversation_id")));
+        if (drawerOpen && inChat && panel.isEmpty() && chat != null && !needsStreamReset() && !chat.tasksFailed
+                && chat.project.equals(entry.pid) && direct == entry.solo && (direct ? botId.equals(entry.employee) : chat.conversation.equals(entry.cid))) {
+            closeDrawer(); verifyEntry(); readTaskSnapshot(false); return;
+        }
+        enterChat(entry.project, entry.conversation, entry.solo, entry.employee);
+        pendingEntry = entry; updateComposer(); renderInbox(); verifyEntry();
+    }
+    private void verifyEntry() {
+        RecentScope.Entry entry = pendingEntry; ApiClient client = api;
+        if (entry == null || entry.reading || client == null || !foreground) return;
+        entry.reading = true;
+        call(() -> entry.read(client::getObject), confirmed -> {
+            if (pendingEntry != entry) return;
+            pendingEntry = null;
+            boolean changed = !RecentScope.Entry.sameView(project, conversation, confirmed[0], confirmed[1]);
+            if (changed && (!s(conversation, "fork_employee_id").equals(s(confirmed[1], "fork_employee_id"))
+                    || !s(conversation, "loop_id").equals(s(confirmed[1], "loop_id"))
+                    || !workRoot(project).equals(workRoot(confirmed[0])))) {
+                enterChat(confirmed[0], confirmed[1], entry.solo, entry.employee); return;
+            }
+            project = confirmed[0]; conversation = confirmed[1];
+            if (changed && inChat && shellLayer.getChildCount() > 0) {
+                if (!direct && forkBot().isEmpty() && !explicitTargets.containsKey(entry.cid) && chat.latestRootTarget() == null) {
+                    team = !"direct".equals(s(project, "mode")); botId = s(project, team ? "leader_employee_id" : "default_employee_id");
+                }
+                LinearLayout shell = (LinearLayout) shellLayer.getChildAt(0);
+                shell.removeViewAt(0); shell.addView(header(), 0);
+            }
+            followConversationTarget(); updateComposer(); renderInbox(); refreshTasks(); refreshDetail();
         }, error -> {
-            if (click != recentNavigation || nav != navigation || !drawerOpen || drawerTab != 0) return;
-            if (error instanceof IllegalStateException || error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 404) {
-                toast(t("此聊天已更改，正在更新列表。", "This chat changed. Refreshing the list.")); syncRecents();
-            } else displayError(error, false);
+            if (pendingEntry != entry) return;
+            entry.reading = false;
+            if (RecentScope.Entry.gone(error)) { leaveChat(); openDrawer(false); toast(t("此聊天已更改，正在更新列表。", "This chat changed. Refreshing the list.")); return; }
+            // Tried again by the next poll and once the stream is live; sending stays off until then.
+            if (!entry.failed || error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) displayError(error, false);
+            entry.failed = true;
         });
     }
     private View buildDrawer() {
-        drawer = ui.column(0); drawer.setClickable(true); drawer.setElevation(ui.dp(12));
-        GradientDrawable drawerShape = new GradientDrawable(); drawerShape.setColor(ui.dark ? ui.surface : ui.canvas); float corner = ui.dp(26);
-        drawerShape.setCornerRadii(new float[]{0, 0, corner, corner, corner, corner, 0, 0}); drawer.setBackground(drawerShape);
-        LinearLayout brand = ui.row(); brand.setPadding(ui.dp(18), ui.dp(14), ui.dp(8), ui.dp(6));
-        brand.addView(ui.glyph("mark", ui.ink, 22));
-        LinearLayout brandText = ui.column(0); brandText.setPadding(ui.dp(10), 0, 0, 0);
-        TextView appName = ui.strong(getString(R.string.app_name), 17); appName.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); brandText.addView(appName);
-        TextView origin = ui.single(api == null ? "" : api.origin().replaceFirst("^https?://", ""), 12, ui.dim); origin.setPadding(0, ui.dp(2), 0, 0); brandText.addView(origin);
-        brand.addView(brandText, new LinearLayout.LayoutParams(0, -2, 1));
-        drawer.addView(brand);
-        LinearLayout search = ui.row(); search.setBackground(ui.dark ? ui.outline(ui.cardSubtle, ui.borderSubtle, 21) : ui.shape(ui.hover, 21)); search.setPadding(ui.dp(14), 0, ui.dp(8), 0);
-        search.addView(ui.glyph("search", ui.dim, 16));
-        EditText query = new EditText(this); query.setBackground(null); query.setHint(t("搜索会话、项目或 Bot", "Search chats, projects or Bots")); query.setHintTextColor(ui.dim); query.setTextColor(ui.ink);
-        query.setTextSize(15); query.setSingleLine(true); query.setSaveEnabled(false); query.setPadding(ui.dp(8), 0, 0, 0); query.setText(drawerQuery);
-        query.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        query.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { drawerQuery = text.toString(); refreshDrawer(); drawerList.setSelection(0); }
-            @Override public void afterTextChanged(Editable text) {}
-        });
-        search.addView(query, new LinearLayout.LayoutParams(0, ui.dp(42), 1));
-        LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, ui.dp(42)); searchParams.setMargins(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(6));
-        drawer.addView(search, searchParams);
-        drawerTabs = ui.row(); drawerTabs.setPadding(ui.dp(12), 0, ui.dp(12), ui.dp(3)); drawer.addView(drawerTabs); renderDrawerTabs();
-        drawerList = new DrawerList(this); drawerList.setPadding(ui.dp(10), 0, ui.dp(10), ui.dp(12));
-        drawer.addView(drawerList, new LinearLayout.LayoutParams(-1, 0, 1));
-        drawer.addView(ui.rule());
-        LinearLayout bottom = ui.column(0); bottom.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(10));
-        bottom.addView(navItem("search", R.string.nav_search, () -> { closeDrawerNow(); openSearch(drawerQuery); }));
-        LinearLayout notices = (LinearLayout) navItem("bell", R.string.nav_notifications, () -> { closeDrawerNow(); showPanel("notifications"); });
-        notificationBadge = ui.countChip("", ui.rose); notices.addView(notificationBadge); notificationNav = notices; updateNotificationBadge();
-        bottom.addView(notices);
-        bottom.addView(navItem("refresh", R.string.nav_loops, () -> { closeDrawerNow(); showPanel("loops"); }));
-        bottom.addView(navItem("list", R.string.nav_workflows, () -> { closeDrawerNow(); showPanel("workflows"); }));
-        bottom.addView(navItem("folder", R.string.nav_files, () -> { closeDrawerNow(); showPanel("files"); }));
-        bottom.addView(navItem("settings", R.string.nav_settings, () -> { closeDrawerNow(); showPanel("settings"); }));
-        drawer.addView(bottom);
-        refreshDrawer();
+        drawer = new Sidebar(ui, api == null ? "" : api.origin(), drawer == null ? "" : drawer.query(), this::refreshDrawer, this::openSearch, this::showPanel);
+        drawerList = drawer.list;
+        renderDrawerTabs(); updateNotificationBadge(); refreshDrawer();
         return drawer;
-    }
-    private View navItem(String icon, int labelId, Runnable click) {
-        String label = getString(labelId);
-        LinearLayout row = ui.row(); row.setPadding(ui.dp(12), 0, ui.dp(12), 0); row.setMinimumHeight(ui.dp(46));
-        row.addView(ui.glyph(icon, ui.ink, 19)); TextView text = ui.single(label, 15, ui.ink); text.setPadding(ui.dp(14), 0, 0, 0);
-        row.addView(text, new LinearLayout.LayoutParams(0, -2, 1)); row.setContentDescription(label);
-        ui.press(row, 0, 14); row.setOnClickListener(view -> click.run()); return row;
-    }
-    private boolean matches(String... values) {
-        if (drawerQuery.trim().isEmpty()) return true;
-        String needle = drawerQuery.trim().toLowerCase(Locale.ROOT);
-        for (String value : values) if (value != null && value.toLowerCase(Locale.ROOT).contains(needle)) return true;
-        return false;
     }
     private void refreshDrawer() {
         if (drawerList == null) return;
         List<Supplier<View>> rows = new ArrayList<>();
-        if (!drawerQuery.trim().isEmpty()) rows.add(() -> {
-            LinearLayout find = ui.sheetRow(ui.glyph("search", ui.muted, 18), t("在聊天记录中搜索", "Search chat history for"), "“" + drawerQuery.trim() + "”", false, () -> { closeDrawerNow(); openSearch(drawerQuery); });
-            ((LinearLayout.LayoutParams) find.getLayoutParams()).setMargins(0, 0, 0, ui.dp(4)); return find;
-        });
+        drawer.searchRow(rows);
         if (drawerTab == 0) renderRecents(rows);
         else if (drawerTab == 2) renderDrawerBots(rows);
         else renderDrawerProjects(rows);
@@ -1271,16 +1175,16 @@ public final class MainActivity extends Activity {
             TextView hint = ui.text(t("还没有项目。点 + 浏览并选择电脑上的文件夹。", "No projects yet. Tap + to browse and choose a computer folder."), 12.5f, ui.dim);
             hint.setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(8)); return hint;
         });
-        boolean searching = !drawerQuery.trim().isEmpty();
+        boolean searching = drawer.searching();
         Map<JSONObject, Boolean> visible = new LinkedHashMap<>(); // Preserve the server's latest-work order.
         Map<String, Integer> nameCounts = new HashMap<>();
         for (int i = 0; i < projects.length(); i++) {
             JSONObject value = projects.optJSONObject(i); if (value == null) continue;
             String id = s(value, "id"); JSONArray list = projectConversations.get(id);
             boolean childMatch = false;
-            if (searching && list != null) for (int c = 0; c < list.length(); c++) if (matches(s(list.optJSONObject(c), "title"))) { childMatch = true; break; }
+            if (searching && list != null) for (int c = 0; c < list.length(); c++) if (drawer.matches(s(list.optJSONObject(c), "title"))) { childMatch = true; break; }
             String name = s(value, "name");
-            if (searching && !childMatch && !matches(name, workRoot(value))) continue;
+            if (searching && !childMatch && !drawer.matches(name, workRoot(value))) continue;
             visible.put(value, expandedProjects.contains(id) || childMatch);
             nameCounts.merge(name, 1, Integer::sum);
         }
@@ -1292,15 +1196,15 @@ public final class MainActivity extends Activity {
         }
     }
     private void renderDrawerBots(List<Supplier<View>> rows) {
-        if (bots.length() == 0) { drawerHint(rows, t("请先在电脑端配置团队。", "Configure your team on the computer first.")); return; }
-        boolean searching = !drawerQuery.trim().isEmpty(); int shown = 0;
+        if (bots.length() == 0) { drawer.hint(rows, t("请先在电脑端配置团队。", "Configure your team on the computer first.")); return; }
+        boolean searching = drawer.searching(); int shown = 0;
         for (int i = 0; i < bots.length(); i++) {
             JSONObject bot = bots.optJSONObject(i); if (bot == null) continue;
             String id = s(bot, "id");
-            if (searching ? !matches(name(id), s(bot, "name"), s(bot, "model_id")) : !runningBots.contains(id)) continue;
+            if (searching ? !drawer.matches(name(id), s(bot, "name"), s(bot, "model_id")) : !runningBots.contains(id)) continue;
             rows.add(() -> botRow(bot, runningBots.contains(id))); shown++;
         }
-        if (shown == 0) drawerHint(rows, searching ? t("没有匹配的 Bot。", "No matching Bots.") : botActivityKnown ? t("暂无运行中的 Bot，可搜索成员开始聊天。", "No Bots running. Search for a member to chat.") : t("运行状态未知，可搜索成员开始聊天。", "Status unknown. Search for a member to chat."));
+        if (shown == 0) drawer.hint(rows, searching ? t("没有匹配的 Bot。", "No matching Bots.") : botActivityKnown ? t("暂无运行中的 Bot，可搜索成员开始聊天。", "No Bots running. Search for a member to chat.") : t("运行状态未知，可搜索成员开始聊天。", "Status unknown. Search for a member to chat."));
     }
     private View projectRow(JSONObject value, boolean open, String pathHint) {
         String id = s(value, "id"), name = s(value, "name");
@@ -1338,7 +1242,7 @@ public final class MainActivity extends Activity {
             ui.press(row, 0, 9); row.setOnClickListener(view -> { project = owner; newConversation(); }); return row;
         }); return; }
         for (int i = 0; i < list.length(); i++) {
-            JSONObject value = list.optJSONObject(i); if (value == null || !matches(s(value, "title"), s(owner, "name"))) continue;
+            JSONObject value = list.optJSONObject(i); if (value == null || !drawer.matches(s(value, "title"), s(owner, "name"))) continue;
             rows.add(() -> conversationRow(owner, value));
         }
     }
@@ -1353,23 +1257,21 @@ public final class MainActivity extends Activity {
             row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
             // Loop sessions are scheduled, view-only threads (same rule as desktop).
             if (loop) { TextView tag = ui.single("Loop", 11, ui.dim); tag.setPadding(ui.dp(6), 0, ui.dp(4), 0); row.addView(tag); }
-            if (status != ChatStatus.Kind.NONE) row.addView(chatStateBadge(status, ChatStatus.label(status, "", zh())));
+            if (status != ChatStatus.Kind.NONE) row.addView(drawer.chatStateBadge(status, ChatStatus.label(status, "", zh())));
             else if (value.optInt("turn_count") > 0) { TextView count = ui.single(String.valueOf(value.optInt("turn_count")), 11, ui.dim); count.setPadding(ui.dp(6), 0, 0, 0); row.addView(count); }
             row.setContentDescription(s(value, "title") + (loop ? " · " + t("Loop 专属会话", "Loop conversation") : "") + (running ? " · " + t("正在执行", "Running") : status == ChatStatus.Kind.CLEANUP ? " · " + ChatStatus.label(status, "", zh()) : ""));
             ui.press(row, selected ? ui.active : 0, 14);
-            row.setOnClickListener(view -> { NativeHaptics.tick(view); closeDrawer(); enterChat(owner, value, false, ""); });
+            row.setOnClickListener(view -> {
+                NativeHaptics.tick(view);
+                if (inChat && !direct && chat != null && !needsStreamReset() && !chat.tasksFailed && chat.project.equals(s(owner, "id")) && chat.conversation.equals(s(value, "id"))) {
+                    closeDrawer(); readTaskSnapshot(false); return;
+                }
+                enterChat(owner, value, false, "");
+            });
             if (!loop) row.setOnLongClickListener(view -> { conversationActions(value); return true; });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.bottomMargin = ui.dp(1); row.setLayoutParams(params); return row;
     }
     /** Sidebar status colours: needs you amber, failed rose, running cyan, cleanup dim. */
-    private int statusColor(ChatStatus.Kind kind) {
-        switch (kind) {
-            case ATTENTION: return ui.amber;
-            case FAILED: return ui.rose;
-            case RUNNING: return ui.running;
-            default: return ui.dim;
-        }
-    }
     private View botRow(JSONObject bot, boolean running) {
         String id = s(bot, "id"); boolean selected = inChat && direct && botId.equals(id);
         LinearLayout row = ui.row(); row.setPadding(ui.dp(10), ui.dp(6), ui.dp(12), ui.dp(6)); row.setMinimumHeight(ui.dp(52));
@@ -1425,8 +1327,8 @@ public final class MainActivity extends Activity {
         // The current rows are already bound. Open immediately; reconcile with the host after the slide.
         placeDrawer(true);
     }
-    private void closeDrawer() { recentNavigation++; drawerOpen = false; drawerFromBack = false; placeDrawer(true); }
-    private void closeDrawerNow() { recentNavigation++; drawerOpen = false; drawerFromBack = false; placeDrawer(false); }
+    private void closeDrawer() { drawerOpen = false; drawerFromBack = false; placeDrawer(true); }
+    private void closeDrawerNow() { drawerOpen = false; drawerFromBack = false; placeDrawer(false); }
     private void placeDrawer(boolean animate) {
         if (drawer == null || scrim == null) return;
         ViewGroup.LayoutParams params = drawer.getLayoutParams(); int width = drawerWidth();
@@ -1563,7 +1465,7 @@ public final class MainActivity extends Activity {
         }, error -> displayError(error, true));
     }
     private void leaveChat() {
-        saveDraft(); stopStream(); main.removeCallbacks(poll); closeDetail(); closeTasks(); closePolicy(); resetSsh(); chat = null; refreshing = false; inChat = false; conversation = null; navigation++;
+        keepTranscript(); saveDraft(); stopStream(); main.removeCallbacks(poll); closeDetail(); closeTasks(); closePolicy(); resetSsh(); cancelTranscriptReads(); chat = null; pendingEntry = null; restarting = false; inChat = false; conversation = null; navigation++;
         if (api != null) drafts.setLastView(api.origin(), null);
         showShell(); presenceChanged();
     }
@@ -1593,7 +1495,9 @@ public final class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ uses OnBackInvokedCallback above; legacy callback is API 26–32 only.
     @Override public void onBackPressed() { if (Build.VERSION.SDK_INT < 33) goBack(); else super.onBackPressed(); }
     @Override protected void onResume() {
-        super.onResume(); foreground = true; invalidateActions(); watchNetwork(); maybeAutoRestore();
+        super.onResume(); foreground = true; invalidateActions();
+        network.watch(getSystemService(android.net.ConnectivityManager.class), main, () -> reconnectNow(true));
+        maybeAutoRestore();
         if (api == null && restoreRetryPending && !connecting && !clearing) scheduleRestoreRetry(300);
         if (api != null) {
             // A 403/expired stream is re-evaluated on return; an oversized event stays paused.
@@ -1611,13 +1515,19 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onStart() { super.onStart(); TransferService.visible(true); }
     @Override protected void onStop() { TransferService.visible(false); super.onStop(); }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL) chatViews.releaseInactive(chat);
+    }
     @Override protected void onPause() {
         if (inChat && actionsReady() && chat.replayComplete && !chat.mobileGap && !chat.streamLimited
                 && connectionPolicy.state() == ConnectionPolicy.State.LIVE) {
             chat.catchup = new ChatCatchup(scopeKey(), chat.cursor);
             if (catchupStrip != null) catchupStrip.bind(null);
         }
-        saveDraft(); foreground = false; presenceBackground(); invalidateActions(); unwatchNetwork(); if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } main.removeCallbacks(poll); main.removeCallbacks(listSync); main.removeCallbacks(notificationPoll); historySearch.pause(); main.removeCallbacks(loopPoll); stopStream(); pauseSsh(); closeFolderPicker();
+        keepTranscript(); thoughts.clear();
+        saveDraft(); foreground = false; presenceBackground(); invalidateActions(); network.stop(); if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } main.removeCallbacks(poll); main.removeCallbacks(listSync); main.removeCallbacks(notificationPoll); historySearch.pause(); main.removeCallbacks(loopPoll); stopStream(); pauseSsh(); closeFolderPicker();
+        if (chat != null && !restarting) cancelTranscriptReads();
         main.removeCallbacks(renderQueued); renderScheduled = false; super.onPause();
     }
     /**
@@ -1634,6 +1544,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         saveDraft(); out.putBoolean("connected", api != null); out.putBoolean("chat", inChat);
         out.putBoolean("team", team); out.putString("explicit_targets", new JSONObject(explicitTargets).toString());
+        out.putString("target_anchors", new JSONObject(targetAnchors).toString());
         out.putString("project", project == null ? "" : s(project, "id")); out.putString("conversation", conversation == null ? "" : s(conversation, "id")); out.putString("bot", botId); super.onSaveInstanceState(out);
     }
     @Override protected void onDestroy() {
@@ -1655,42 +1566,36 @@ public final class MainActivity extends Activity {
     private void enterChat(JSONObject selected, JSONObject selectedConversation, boolean isDirect, String employee, Boolean selectedTeam) {
         if (project == null || !s(project, "id").equals(s(selected, "id"))) resetSsh(); else { pauseSsh(); if (sshDialog != null) { Dialog sheet = sshDialog; sshDialog = null; sheet.dismiss(); } }
         closePolicy();
-        saveDraft(); composer = null; project = selected; conversation = selectedConversation; direct = isDirect; inChat = true; navigation++;
+        saveDraft(); composer = null; project = selected; conversation = selectedConversation; direct = isDirect; inChat = true; navigation++; pendingEntry = null;
         panel = ""; closeDetail(); closeTasks();
         // Expanded replies stay expanded when a chat is reopened (keys are per message), so a remembered
         // reading position inside one is still there; bounded like the other per-process view memory.
         if (expandedMembers.size() > 400) expandedMembers.clear();
         team = !isDirect && (selectedTeam == null ? !s(selected, "mode").equals("direct") : selectedTeam);
         botId = employee.isEmpty() ? s(selected, team ? "leader_employee_id" : "default_employee_id") : employee;
+        if (!forkBot().isEmpty()) { team = false; botId = forkBot(); }
         if (botId.isEmpty() && bots.length() > 0) botId = s(bots.optJSONObject(0), "id");
-        String projectId = s(selected, "id"), filter = isDirect || loopChat() ? "" : s(selectedConversation, "id");
+        String projectId = s(selected, "id"), filter = isDirect ? "" : s(selectedConversation, "id");
         boolean sameProject = chat != null && chat.project.equals(projectId);
-        boolean reset = chat != null && (chat.streamLimited || connectionPolicy.state() == ConnectionPolicy.State.FAILED);
-        if (!sameProject || !chat.conversation.equals(filter) || reset) {
-            ChatState.ProjectData common = sameProject ? chat.common : new ChatState.ProjectData();
-            if (!sameProject) chatViews.clear();
-            stopStream(); connectionPolicy.reset(); scopeEpoch++; refreshing = refreshQueued = false;
-            if (reset) chatViews.remove(chat.conversation);
-            chat = chatViews.get(filter);
-            if (chat == null) { chat = new ChatState(projectId, filter, common); chatViews.put(filter, chat); }
+        boolean reset = chat != null && needsStreamReset();
+        if (!sameProject || !chat.conversation.equals(filter) || !chat.employee.equals(isDirect && api.mobileSync() != null ? botId : "") || reset) {
+            keepTranscript(); stopStream(); connectionPolicy.reset(); cancelTranscriptReads(); restarting = false;
+            if (reset) chatViews.remove(chat);
+            chat = openView(projectId, filter);
             lastRefresh = chat.lastRead;
-            // History arrives as a replay; painting before stream_ready showed it growing and re-pinning.
-            // A stream that never gets there (offline, limited) still shows the snapshot after a grace period.
-            ChatState fresh = chat;
-            main.postDelayed(() -> { if (chat == fresh && !fresh.replayed) { fresh.replayed = true; if (inChat) renderMessages(false); } }, 2500);
+            // Kept approvals of another project are shown again, but decided only after a fresh read.
+            if (!sameProject) { chat.permissions.changed(); chat.questions.changed(); }
         }
         // A directoryless direct chat pages by its Bot (conversation_id=&direct_employee_id=…).
         if (isDirect && projectId.startsWith("direct_") && (!chat.pageDirect || !botId.equals(chat.pageBot))) {
             chat.pageDirect = true; chat.pageBot = botId; chat.window.clear(); chat.paged = false;
         }
-        entryAt = System.currentTimeMillis(); int entry = navigation;
-        main.postDelayed(() -> { if (navigation == entry && inChat && shownScope.isEmpty()) renderMessages(false); }, 1250);
+
         if (!isDirect) { expandedProjects.add(s(selected, "id")); conversations = projectConversations.getOrDefault(s(selected, "id"), new JSONArray()); }
         draftKey = DraftStore.key(api.origin(), s(project, "id"), direct ? "bot:" + botId : s(conversation, "id"));
         restoreSubmission();
         drafts.setLastView(api.origin(), object("project", s(project, "id"), "conversation", direct ? "" : s(conversation, "id"), "bot", botId, "team", team));
-        if (drawerOpen) closeDrawerNow();
-        syncTotals(); showShell(); presenceChanged();
+        syncTotals(); showShell(true); presenceChanged();
         followConversationTarget(); // a cached thread already knows its rounds
         // Opening a row joins recent reads rather than invalidating them. Only the transcript is view-scoped.
         long now = android.os.SystemClock.elapsedRealtime();
@@ -1704,59 +1609,35 @@ public final class MainActivity extends Activity {
             entryCatchup = () -> { entryCatchup = null; if (chat == view && !refreshing && view.lastRead == snapshot) readTaskSnapshot(false); };
             main.postDelayed(entryCatchup, 1500);
         }
-        if (!sameProject || chat.permissions.failed || chat.questions.failed || now - chat.common.inboxAt >= HOT_MS) readProjectExtras(false);
+        if (sameProject) joinInbox(); else readProjectExtras(false);
         if (!sameProject || !s(project, "id").equals(policyProject) || (!policyLoading && !policyKnown())) loadPolicy();
         schedulePoll();
         startStream();
     }
+    /** The cached or new view of one chat, synced by version 1 where this computer has it. */
+    private ChatState openView(String projectId, String conversationId) {
+        MobileSyncProtocol.Host host = api.mobileSync(); ChatScope scope = host == null ? null : ChatScope.of(projectId, conversationId, direct ? botId : "");
+        ChatState view = chatViews.open(projectId, conversationId, scope == null ? "" : scope.employee);
+        if (view.sync != null && !view.sync.host.equals(host)) { chatViews.remove(view); view = chatViews.open(projectId, conversationId, scope == null ? "" : scope.employee); }
+        if (scope != null && view.sync == null) view.sync = new ChatSyncCoordinator(scope, host, view);
+        return view;
+    }
     private void chatSurface(LinearLayout shell) {
         FrameLayout stage = new FrameLayout(this);
-        // A finger on the transcript owns the position; growth never yanks it mid-drag.
-        messageScroll = new ScrollView(this) {
-            @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
-                int action = event.getActionMasked();
-                touchingTranscript = action == android.view.MotionEvent.ACTION_DOWN || action == android.view.MotionEvent.ACTION_MOVE;
-                return super.dispatchTouchEvent(event);
-            }
-        };
-        messageScroll.setFillViewport(true); messageScroll.setClipToPadding(false);
-        messageScroll.setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(16));
-        timeline = ui.column(0); messageScroll.addView(timeline, new ScrollView.LayoutParams(-1, -2));
-        messageScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> { followBottom = nearBottom(); if (newMessages != null) newMessages.setVisibility(followBottom ? View.GONE : View.VISIBLE); });
-        // Content growth (replay, streaming, clamping) and dock/keyboard resizes re-pin inside the
-        // layout pass, before the frame is drawn: no visible jump, no animation, no focus change.
-        View.OnLayoutChangeListener pin = (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (applySpot != null && applySpotNow()) return;
-            if (bottom - top != oldBottom - oldTop && followBottom && !touchingTranscript) pinBottom();
-        };
-        messageScroll.addOnLayoutChangeListener(pin); timeline.addOnLayoutChangeListener(pin);
-        stage.addView(messageScroll, new FrameLayout.LayoutParams(-1, -1));
-        ImageView down = ui.circleButton("arrow_down", t("滚动到最新消息", "Scroll to latest"), () -> { followBottom = true; messageScroll.smoothScrollTo(0, timeline.getHeight()); newMessages.setVisibility(View.GONE); });
-        down.setPadding(ui.dp(11), ui.dp(11), ui.dp(11), ui.dp(11)); down.setVisibility(View.GONE); newMessages = down;
-        FrameLayout.LayoutParams pill = new FrameLayout.LayoutParams(ui.dp(42), ui.dp(42), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL); pill.bottomMargin = ui.dp(10);
-        stage.addView(down, pill);
+        timeline = ui.column(0);
+        messageScroll = new TranscriptScroll(ui, stage, timeline, () -> applySpot != null && applySpotNow());
+        newMessages = messageScroll.jump;
+        newMessages.setOnClickListener(v -> { NativeHaptics.tick(v); messageScroll.latest(); });
         shell.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout dock = ui.column(0); dock.setPadding(ui.dp(12), 0, ui.dp(12), ui.dp(8)); dock.setClipToPadding(false);
         catchupStrip = new SteerViews.Strip(dock, ui, zh(), this::backgroundTasks, () -> { if (chat != null) chat.catchup = null; });
         inboxScroll = new ScrollView(this); inboxScroll.setVisibility(View.GONE);
         inbox = ui.column(0); inbox.setPadding(0, ui.dp(4), 0, 0); inboxScroll.addView(inbox, new ScrollView.LayoutParams(-1, -2)); dock.addView(inboxScroll, new LinearLayout.LayoutParams(-1, -2));
-        teamStrip = ui.row(); teamStrip.setPadding(ui.dp(14), 0, ui.dp(5), 0); teamStrip.setVisibility(View.GONE);
-        teamStrip.setBackground(ui.pillBackground(20)); ui.floating(teamStrip, 2);
-        teamStrip.addView(ui.dot(ui.running, 8, false), new LinearLayout.LayoutParams(ui.dp(8), ui.dp(8))); // the header ring is the only animation
-        teamLabel = ui.single("", 13.5f, ui.muted); teamLabel.setPadding(ui.dp(10), 0, ui.dp(8), 0); teamStrip.addView(teamLabel, new LinearLayout.LayoutParams(0, -2, 1));
-        teamLabel.setOnClickListener(view -> backgroundTasks());
-        stopButton = ui.single(t("停止", "Stop"), 13.5f, ui.rose); stopButton.setTypeface(NativeUi.medium()); stopButton.setGravity(Gravity.CENTER);
-        stopButton.setPadding(ui.dp(12), 0, ui.dp(14), 0); stopButton.setCompoundDrawablePadding(ui.dp(6)); ui.setStartIcon(stopButton, "stop", ui.rose, 14);
-        ui.press(stopButton, ui.shape(NativeUi.alpha(ui.rose, ui.dark ? .16f : .10f), 15), 15); stopButton.setOnClickListener(view -> requestChatStop());
-        stopButton.setContentDescription(t("停止此会话的执行", "Stop work in this chat"));
-        queueToggle = ui.chip(t("下一轮", "Next turn"), null, () -> {
+        workStrip = new ChatWorkStrip(dock, ui, zh(), this::backgroundTasks, () -> {
             queueNextScope = draftKey.equals(queueNextScope) ? "" : draftKey; updateComposer();
-        });
-        teamStrip.addView(queueToggle, new LinearLayout.LayoutParams(-2, ui.dp(32)));
-        teamStrip.addView(stopButton, new LinearLayout.LayoutParams(-2, ui.dp(30)));
-        LinearLayout.LayoutParams stripParams = new LinearLayout.LayoutParams(-1, ui.dp(40)); stripParams.setMargins(ui.dp(2), ui.dp(4), ui.dp(2), ui.dp(8));
-        dock.addView(teamStrip, stripParams);
+        }, this::requestChatStop);
+        stopButton = workStrip.stop;
 
         HorizontalScrollView attachScroll = new HorizontalScrollView(this); attachScroll.setHorizontalScrollBarEnabled(false); attachScroll.setClipToPadding(false); attachScroll.setVisibility(View.GONE);
         attachmentStrip = ui.row(); attachmentStrip.setPadding(ui.dp(2), 0, ui.dp(2), 0); attachScroll.addView(attachmentStrip);
@@ -1794,7 +1675,7 @@ public final class MainActivity extends Activity {
         dock.addView(island, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout meta = ui.row(); meta.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), 0);
-        targetButton = ui.chip("", "bot", this::chooseTarget); targetButton.setContentDescription(t("对话对象", "Conversation target"));
+        targetFace = new RowStamp(); targetButton = ui.chip("", null, this::chooseTarget); targetButton.setContentDescription(t("对话对象", "Conversation target"));
         meta.addView(targetButton, new LinearLayout.LayoutParams(-2, ui.dp(32)));
         modelChip = ui.chip("", null, this::modelInfo); modelChip.setTextColor(ui.dim); modelChip.setContentDescription(t("模型", "Model")); modelChip.setMaxWidth(ui.dp(150));
         meta.addView(modelChip, new LinearLayout.LayoutParams(0, ui.dp(32), 1));
@@ -1809,7 +1690,7 @@ public final class MainActivity extends Activity {
         meta.addView(persistChip, new LinearLayout.LayoutParams(ui.dp(42), ui.dp(32)));
         // Main-chat context ring + percent, like the desktop composer; tap for tokens and compaction.
         contextChip = ui.chip("—", null, this::contextSheet); contextChip.setTextColor(ui.dim);
-        contextRing = new Ring(ui.borderMedium, ui.dp(2)); contextRing.setBounds(0, 0, ui.dp(14), ui.dp(14)); contextChip.setCompoundDrawablesRelative(contextRing, null, null, null);
+        contextRing = new ContextRing(ui.borderMedium, ui.dp(2)); contextRing.setBounds(0, 0, ui.dp(14), ui.dp(14)); contextChip.setCompoundDrawablesRelative(contextRing, null, null, null);
         meta.addView(contextChip, new LinearLayout.LayoutParams(-2, ui.dp(32)));
         boolean folder = !workRoot(project).isEmpty();
         // Saved project permission mode; hidden for a directoryless direct chat. Never truncated (the row scrolls instead).
@@ -1828,43 +1709,27 @@ public final class MainActivity extends Activity {
         shell.addView(dock, new LinearLayout.LayoutParams(-1, -2));
         renderAttachments();
     }
-    private boolean nearBottom() { return timeline == null || timeline.getHeight() - messageScroll.getScrollY() - messageScroll.getHeight() < ui.dp(150); }
-    /**
-     * Jump (never animate) to the latest line. ScrollView.fullScroll is not used: it smooth-scrolls
-     * and moves focus into the transcript, which pulled the keyboard away from the composer.
-     */
-    private void pinBottom() {
-        if (messageScroll == null || timeline == null) return;
-        int end = Math.max(0, timeline.getHeight() + messageScroll.getPaddingTop() + messageScroll.getPaddingBottom() - messageScroll.getHeight());
-        if (messageScroll.getScrollY() != end) messageScroll.scrollTo(0, end);
-    }
-    /** Keep the bounded replay grace for scroll restoration; optional usage/inbox reads never gate text. */
-    private boolean transcriptReady() {
-        return chat != null && chat.loaded && chat.replayed;
-    }
+    /** The remembered position stays as it was while only summaries are shown: their rows are replaced. */
     private void saveSpot() {
-        if (shownScope.isEmpty() || messageScroll == null || timeline == null) return;
-        Spot spot = applySpot != null ? applySpot : new Spot();
-        if (applySpot == null && followBottom) spot.bottom = true;
-        else if (applySpot == null) {
-            int y = messageScroll.getScrollY(), best = Integer.MAX_VALUE;
-            for (Map.Entry<String, MessageRow> entry : messageRows.entrySet()) {
-                View row = entry.getValue().root; int top = timeline.getTop() + row.getTop();
-                if (row.getParent() != timeline || timeline.getTop() + row.getBottom() <= y || top >= best) continue;
-                best = top; spot.key = entry.getKey(); spot.offset = top - y;
-            }
-            if (spot.key.isEmpty()) spot.bottom = true;
+        if (!shownScope.isEmpty() && !previewing && messageScroll != null && timeline != null) readingSpots.put(shownScope, applySpot != null ? applySpot : currentSpot());
+    }
+    private Spot currentSpot() {
+        Spot spot = new Spot(); int y = messageScroll.getScrollY(), best = Integer.MAX_VALUE;
+        if (!messageScroll.following()) for (Map.Entry<String, MessageRow> entry : messageRows.entrySet()) {
+            View row = entry.getValue().root; int top = timeline.getTop() + row.getTop();
+            if (row.getParent() != timeline || timeline.getTop() + row.getBottom() <= y || top >= best) continue;
+            best = top; spot.key = entry.getKey(); spot.offset = top - y;
         }
-        readingSpots.put(shownScope, spot);
+        spot.bottom = spot.key.isEmpty();
+        return spot;
     }
     /** Called from the layout pass: scrolls to the remembered message before the frame is drawn. */
     private boolean applySpotNow() {
         Spot spot = applySpot; MessageRow row = messageRows.get(spot.key);
         if (row != null && row.root.getParent() == timeline && row.root.getHeight() == 0) return false;
         applySpot = null;
-        if (row == null || row.root.getParent() != timeline) { followBottom = true; pinBottom(); newMessages.setVisibility(View.GONE); return true; }
+        if (row == null || row.root.getParent() != timeline) { messageScroll.latest(); return true; }
         messageScroll.scrollTo(0, Math.max(0, timeline.getTop() + row.root.getTop() - spot.offset));
-        followBottom = nearBottom(); newMessages.setVisibility(followBottom ? View.GONE : View.VISIBLE);
         return true;
     }
     private void attachMenu() {
@@ -1878,9 +1743,9 @@ public final class MainActivity extends Activity {
     }
     private void chooseTarget() {
         LinearLayout content = ui.column(0); content.setPadding(0, ui.dp(4), 0, ui.dp(8)); Dialog[] holder = new Dialog[1];
-        if (direct) {
+        if (direct || !forkBot().isEmpty()) {
             content.addView(ui.sheetRow(avatar(botId, 30), name(botId), s(find(bots, botId), "model_id"), true, () -> holder[0].dismiss()));
-            TextView hint = ui.text(t("单聊固定为这个 Bot。要让团队协作，请在项目会话中发送。", "Direct chats stay with this Bot. Use a project conversation for team work."), 12.5f, ui.dim);
+            TextView hint = ui.text(!direct ? t("分叉会话固定为原来的 Bot。", "A forked chat stays with its original Bot.") : t("单聊固定为这个 Bot。要让团队协作，请在项目会话中发送。", "Direct chats stay with this Bot. Use a project conversation for team work."), 12.5f, ui.dim);
             hint.setPadding(ui.dp(26), ui.dp(6), ui.dp(26), ui.dp(4)); content.addView(hint);
         } else {
             String leader = s(project, "leader_employee_id");
@@ -1898,18 +1763,27 @@ public final class MainActivity extends Activity {
         holder[0] = ui.sheet(t("发送给", "Send to"), content, false); holder[0].show();
     }
     private void rememberTarget() {
+        updateStreamStatus();
         if (api != null && inChat && !direct) drafts.setLastView(api.origin(), object("project", s(project, "id"), "conversation", s(conversation, "id"), "bot", botId, "team", team));
     }
     /** Targets the user picked on this phone, per conversation (bounded): they win over the history default. */
     private final LinkedHashMap<String, String> explicitTargets = new LinkedHashMap<>();
+    private final Map<String, String> targetAnchors = new LinkedHashMap<>();
+    private int targetRevision;
     private void chooseExplicitTarget(String target) {
         String cid = s(conversation, "id");
         if (direct || cid.isEmpty()) return;
-        rememberExplicitTarget(cid, target);
+        targetRevision++; rememberExplicitTarget(cid, target);
+        if (chat != null && chat.loaded) targetAnchors.put(cid, s(latestRoot(), "id"));
+        else targetAnchors.remove(cid);
     }
+    /** A forked thread belongs to one Bot: the computer accepts no other target and no team turn there. */
+    private String forkBot() { return direct ? "" : s(conversation, "fork_employee_id"); }
     private void rememberExplicitTarget(String cid, String target) {
         explicitTargets.remove(cid); explicitTargets.put(cid, target);
-        if (explicitTargets.size() > 200) explicitTargets.remove(explicitTargets.keySet().iterator().next());
+        if (explicitTargets.size() > 200) {
+            String oldest = explicitTargets.keySet().iterator().next(); explicitTargets.remove(oldest); targetAnchors.remove(oldest);
+        }
     }
     /**
      * Follow the desktop's target for this conversation once its rounds are known: an explicit
@@ -1919,7 +1793,14 @@ public final class MainActivity extends Activity {
     private void followConversationTarget() {
         if (!inChat || direct || sending || chat == null || !chat.loaded) return;
         String cid = s(conversation, "id");
-        if (cid.isEmpty() || !cid.equals(chat.conversation)) return;
+        if (cid.isEmpty() || !cid.equals(chat.conversation) || !forkBot().isEmpty()) return;
+        if (explicitTargets.containsKey(cid) && chat.taskSyncGeneration == taskSyncGeneration) {
+            String latest = s(latestRoot(), "id");
+            boolean draft = composer != null && composer.length() > 0 || !draftsFor(draftKey).isEmpty();
+            if (!ConversationTarget.stillSelected(targetAnchors.get(cid), latest, draft)) {
+                explicitTargets.remove(cid); targetAnchors.remove(cid);
+            } else targetAnchors.putIfAbsent(cid, latest);
+        }
         String target = explicitTargets.containsKey(cid) ? explicitTargets.get(cid) : chat.latestRootTarget();
         if (target == null) return;
         boolean wantTeam = "team".equals(target);
@@ -1942,6 +1823,8 @@ public final class MainActivity extends Activity {
             content.addView(ui.sheetRow(ui.glyph("list", ui.muted, 20), t("最近一轮改动", "Latest turn changes"),
                     t("查看当时保留的差异，不读当前 Git", "Retained diffs, not the current Git state"), false,
                     () -> { holder[0].dismiss(); showTurnChanges(s(latest, "id")); }));
+        if (!workRoot(project).isEmpty()) content.addView(ui.sheetRow(ui.glyph("code", ui.muted, 20), t("Pull Request 与检查", "Pull request and checks"),
+                t("只读，打开时向 GitHub 查询", "Read-only, asks GitHub when opened"), false, () -> { holder[0].dismiss(); showPullRequest(); }));
         content.addView(ui.sheetRow(ui.glyph("download", ui.muted, 20), t("导出聊天 Markdown", "Export chat as Markdown"),
                 t("仅聊天文字，不含思考和工具输出", "Chat text only, no thinking or command logs"), false, () -> { holder[0].dismiss(); exportChat(); }));
         if (!workRoot(project).isEmpty()) content.addView(ui.sheetRow(ui.glyph("folder", ui.muted, 20), t("项目文件", "Project files"), s(project, "name"), false, () -> { holder[0].dismiss(); showPanel("files"); }));
@@ -1951,6 +1834,14 @@ public final class MainActivity extends Activity {
             content.addView(ui.sheetRow(ui.glyph("pencil", ui.muted, 20), t("重命名 / 归档", "Rename / archive"), null, false, () -> { holder[0].dismiss(); conversationActions(conversation); }));
         }
         holder[0] = ui.sheet(direct ? name(botId) : s(conversation, "title"), content, false); holder[0].show();
+    }
+    private void showPullRequest() {
+        if (api == null || project == null) return;
+        new PullRequestSheet(ui, zh(), api, PullRequestInfo.query(s(project, "id"), s(conversation, "id"), botId, direct), new PullRequestSheet.Host() {
+            @Override public void request(ExecutorService executor, Callable<JSONObject> request, Consumer<JSONObject> done, Consumer<Exception> failed) { callOn(executor, request, done, failed); }
+            @Override public void openLink(String url) { MainActivity.this.openLink(url); }
+            @Override public void signedOut(Exception error) { displayError(error, false); }
+        }).show();
     }
     private void attachProject() {
         LinearLayout content = ui.column(0); content.setPadding(0, ui.dp(4), 0, ui.dp(8)); Dialog[] holder = new Dialog[1];
@@ -1981,7 +1872,7 @@ public final class MainActivity extends Activity {
         call(() -> client.send("POST", "/api/direct/attach", object("employee_id", selectedBot, "project_id", s(target, "id"))), result -> {
             if (nav != navigation) return;
             JSONObject created = object("id", s(result, "conversation_id"), "project_id", s(target, "id"), "title", name(selectedBot));
-            chat = null; loadConversations(s(target, "id")); enterChat(target, created, false, selectedBot, false);
+            if (chat != null) chatViews.removeProject(chat.project); chat = null; loadConversations(s(target, "id")); enterChat(target, created, false, selectedBot, false);
         }, error -> { if (nav == navigation) displayError(error, true); });
     }
     private TaskCommands.Followup followup(JSONObject root) {
@@ -1990,7 +1881,6 @@ public final class MainActivity extends Activity {
                 "leader".equals(s(root, "mode")), teamTarget, s(root, "assigned_employee_id").equals(modelEmployee()));
     }
     private String queueNextScope = "";
-    private TextView queueToggle;
     private TextView persistChip;
     private final Map<String, Submission> uncertainSends = new LinkedHashMap<>();
     private static final class Submission {
@@ -2055,7 +1945,7 @@ public final class MainActivity extends Activity {
     }
 
     private void send() {
-        if (api == null || composer == null || sending || readOnlyChat() || !actionsReady()) return;
+        if (api == null || composer == null || sending || continueBusy || readOnlyChat() || !actionsReady()) return;
         String text = composer.getText().toString(); List<Draft> files = draftsFor(draftKey);
         if (text.trim().isEmpty() && files.isEmpty()) return;
         String goal = TaskCommands.persistentGoal(text);
@@ -2194,9 +2084,6 @@ public final class MainActivity extends Activity {
         boolean explicitQueue = steeringRoot != null && draftKey.equals(queueNextScope);
         boolean handover = !explicitQueue && action == TaskCommands.Followup.HANDOVER, queueACP = explicitQueue || action == TaskCommands.Followup.QUEUE,
                 keepDraft = !explicitQueue && action == TaskCommands.Followup.KEEP_DRAFT;
-        queueToggle.setVisibility(steeringRoot != null && !readOnlyChat() ? View.VISIBLE : View.GONE);
-        queueToggle.setText(explicitQueue ? t("✓ 下一轮", "✓ Next turn") : t("下一轮", "Next turn"));
-        queueToggle.setSelected(explicitQueue);
         persistChip.setVisibility(!readOnlyChat() && !loop && (steeringRoot == null || queueACP) ? View.VISIBLE : View.GONE);
         persistChip.setEnabled(!sending);
         persistChip.setSelected(TaskCommands.persistentGoal(composer.getText().toString()) != null);
@@ -2204,7 +2091,7 @@ public final class MainActivity extends Activity {
         boolean waitingTeam = action == TaskCommands.Followup.STEER && "leader".equals(s(steeringRoot, "mode")) && "waiting_children".equals(s(steeringRoot, "phase"));
         JSONObject targetBot = find(bots, modelEmployee());
         boolean unavailable = (steeringRoot == null || handover || queueACP) && !targetAvailable(targetBot, team && !direct);
-        boolean ready = !loop && !unavailable && !keepDraft && !sending && actionsReady() && (composer.length() > 0 || !draftsFor(draftKey).isEmpty()) && api != null;
+        boolean ready = !loop && !unavailable && !keepDraft && !sending && !continueBusy && actionsReady() && (composer.length() > 0 || !draftsFor(draftKey).isEmpty()) && api != null;
         composer.setEnabled(!loop); targetButton.setEnabled(!loop); targetButton.setAlpha(loop ? .5f : 1f);
         sendButton.setEnabled(ready);
         if (sendReady == null || sendReady != ready) {
@@ -2212,42 +2099,44 @@ public final class MainActivity extends Activity {
             sendButton.setImageAlpha(ready || !ui.dark ? 255 : 140);
         }
         String target = team && !direct ? t("团队", "Team") : name(botId);
-        targetButton.setText(unavailable ? target + " · " + (sshBlocksACP(targetBot) ? "SSH × ACP" : t("不可用", "Unavailable")) : target);
-        targetButton.setCompoundDrawablesRelative(avatarIcon(team && !direct ? s(project, "leader_employee_id") : botId), null, direct ? null : chevron(), null);
+        if (unavailable) target += " · " + (sshBlocksACP(targetBot) ? "SSH × ACP" : t("不可用", "Unavailable"));
+        if (!target.contentEquals(targetButton.getText())) targetButton.setText(target);
+        String face = role(team && !direct ? s(project, "leader_employee_id") : botId);
+        boolean selectable = !direct && forkBot().isEmpty();
+        if (targetFace.changed(face, selectable)) targetButton.setCompoundDrawablesRelative(avatarIcon(face), null, selectable ? chevron() : null, null);
         // The conversation override (desktop modelEmployee) wins over the global Bot model.
         JSONObject effective = effectiveBot(modelEmployee()); String model = s(effective, "model_id");
-        modelChip.setText(model.isEmpty() ? t("选择模型", "Choose model") : model); modelChip.setVisibility(View.VISIBLE);
+        String modelLabel = model.isEmpty() ? t("选择模型", "Choose model") : model;
+        if (!modelLabel.contentEquals(modelChip.getText())) modelChip.setText(modelLabel);
         modelChip.setContentDescription(t("模型与推理：", "Model and reasoning: ") + (model.isEmpty() ? t("未设置", "not set") : model + " · " + MobileFeatures.thinkingLabel(s(effective, "thinking_level"), zh()))
                 + (modelOverride(modelEmployee()) != null ? t("（仅本会话）", " (this conversation only)") : ""));
         updateMeta(); updateContext();
         String guide = waitingTeam ? t("补充当前团队任务", "Guide this team turn") : t("发送补充指令（Steer）", "Send steering instruction (Steer)");
-        String actionLabel = keepDraft ? t("请选择正在运行的团队或 Bot，草稿已保留", "Select the running team or Bot; draft kept") : handover ? t("交给团队", "Hand over to Team") : queueACP ? t("排队到下一轮", "Queue for the next turn") : guide;
-        sendButton.setContentDescription(steeringRoot == null ? t("发送", "Send") : actionLabel);
-        sendButton.setTooltipText(sendButton.getContentDescription());
-        composer.setHint(loop ? t("Loop 专属会话 · 由计划调度，不能发送消息", "Loop conversation · scheduled runs only") : unavailable ? getString(R.string.role_unavailable) : handover ? t("交给团队处理…", "Hand this over to Team…") : queueACP ? t("本轮完成后发送…", "Send after this turn…") : steeringRoot != null ? t("补充当前运行（Steer）…", "Guide the current run (Steer)…") : direct ? getString(R.string.message_member, name(botId)) : team ? t("回复团队", "Reply to the team") : getString(R.string.reply_member, name(botId)));
-        if (!actionsReady() && !loop) composer.setHint(t("正在核对电脑上的任务状态…", "Checking task state on the computer…"));
-        else if (keepDraft || waitingTeam) composer.setHint(actionLabel);
-        if (!loop && unavailable && sshBlocksACP(targetBot)) composer.setHint(acpSSHNotice());
-        else if (unavailable && available(targetBot) && team && !direct && "antigravity-acp".equals(s(targetBot, "provider_id"))) composer.setHint(t("ACP 团队任务需要协调员启用「统筹与派发」。", "ACP team turns require a coordinator with Planning & delegation enabled."));
-        else if (!loop && !unavailable && steeringRoot == null && sshACP(targetBot)) composer.setHint(sshMCPHint(targetBot));
+        String actionLabel = keepDraft ? t("目标已切换，点「下一轮」排队或等本轮结束", "Target changed. Tap Next turn to queue or wait for this turn") : handover ? t("交给团队", "Hand over to Team") : queueACP ? t("排队到下一轮", "Queue for the next turn") : guide;
+        String sendLabel = steeringRoot == null ? t("发送", "Send") : actionLabel;
+        if (!TextUtils.equals(sendLabel, sendButton.getTooltipText())) { sendButton.setContentDescription(sendLabel); sendButton.setTooltipText(sendLabel); }
+        String hint = loop ? t("Loop 专属会话 · 由计划调度，不能发送消息", "Loop conversation · scheduled runs only") : unavailable ? getString(R.string.role_unavailable) : handover ? t("交给团队处理…", "Hand this over to Team…") : queueACP ? t("本轮完成后发送…", "Send after this turn…") : steeringRoot != null ? t("补充当前运行（Steer）…", "Guide the current run (Steer)…") : direct ? getString(R.string.message_member, name(botId)) : team ? t("回复团队", "Reply to the team") : getString(R.string.reply_member, name(botId));
+        if (!actionsReady() && !loop) hint = t("正在核对电脑上的任务状态…", "Checking task state on the computer…");
+        else if (keepDraft || waitingTeam) hint = actionLabel;
+        if (!loop && unavailable && sshBlocksACP(targetBot)) hint = acpSSHNotice();
+        else if (unavailable && available(targetBot) && team && !direct && "antigravity-acp".equals(s(targetBot, "provider_id"))) hint = t("ACP 团队任务需要协调员启用「统筹与派发」。", "ACP team turns require a coordinator with Planning & delegation enabled.");
+        else if (!loop && !unavailable && steeringRoot == null && sshACP(targetBot)) hint = sshMCPHint(targetBot);
+        if (!TextUtils.equals(hint, composer.getHint())) composer.setHint(hint);
         List<JSONObject> active = chat == null ? new ArrayList<>() : chat.active(s(conversation, "id"), botId, direct);
-        teamStrip.setVisibility(active.isEmpty() ? View.GONE : View.VISIBLE); stopButton.setEnabled(actionsReady() && !pendingActions.contains("stop"));
-        stopButton.setAlpha(stopButton.isEnabled() ? 1f : .5f);
         if (statusCircle != null) statusCircle.setVisibility(active.isEmpty() ? View.GONE : View.VISIBLE);
-        if (!active.isEmpty()) {
-            String phase = "";
-            for (JSONObject task : active) if (s(task, "parent_id").isEmpty()) phase = phaseLabel(s(task, "phase"), s(task, "status"), chat.inspectionRun(task));
-            teamLabel.setText(direct || !team && active.size() == 1 ? name(botId) + " · " + (phase.isEmpty() ? t("执行中", "Working") : phase)
-                    : t("团队执行中 · ", "Team working · ") + active.size() + t(" 项", active.size() == 1 ? " task" : " tasks"));
-            boolean teamACP = !direct && team && active.stream().anyMatch(task -> !s(task, "parent_id").isEmpty() && task.optBoolean("steer_after_turn"));
-            if (steeringRoot != null) teamLabel.setText(getString(R.string.steer_status, action == TaskCommands.Followup.STEER && teamACP ? t("补充给团队，不打断 ACP", "Guide team; ACP continues") : actionLabel, teamLabel.getText()));
-            teamLabel.setContentDescription(teamLabel.getText() + t("，查看后台任务", ", view background tasks"));
-        }
+        stopButton.setEnabled(actionsReady() && !pendingActions.contains("stop")); stopButton.setAlpha(stopButton.isEnabled() ? 1f : .5f);
+        JSONObject running = steeringRoot != null ? steeringRoot : active.isEmpty() ? null : active.get(0);
+        String phase = running == null ? "" : phaseLabel(s(running, "phase"), s(running, "status"), chat.inspectionRun(running));
+        String owner = direct || "direct".equals(s(running, "mode")) ? name(s(running, "assigned_employee_id")) : t("团队", "Team");
+        boolean teamACP = !direct && team && !explicitQueue && action == TaskCommands.Followup.STEER && active.stream().anyMatch(task -> !s(task, "parent_id").isEmpty() && task.optBoolean("steer_after_turn"));
+        String mode = steeringRoot == null ? "" : keepDraft ? t("目标已切换", "Target changed") : handover ? actionLabel
+                : queueACP ? t("排到下一轮", "Queue next turn") : teamACP ? t("补充给团队，不打断 ACP", "Guide team; ACP continues") : t("补充本轮", "Guide this turn");
+        workStrip.update(active, owner, phase, mode, steeringRoot == null ? "" : teamACP ? mode : actionLabel, steeringRoot != null && !readOnlyChat(), explicitQueue);
     }
     /** A Loop plan owns this conversation: view, answer its questions and stop it, but never chat. */
     private boolean loopChat() { return !direct && conversation != null && !s(conversation, "loop_id").isEmpty(); }
-    private android.graphics.drawable.Drawable avatarIcon(String employee) {
-        BotAvatar view = new BotAvatar(this, role(employee)); int size = ui.dp(18);
+    private android.graphics.drawable.Drawable avatarIcon(String face) {
+        BotAvatar view = new BotAvatar(this, face); int size = ui.dp(18);
         view.layout(0, 0, size, size);
         android.graphics.drawable.Drawable drawable = new android.graphics.drawable.Drawable() {
             @Override public void draw(android.graphics.Canvas canvas) { canvas.save(); canvas.translate(getBounds().left, getBounds().top); view.draw(canvas); canvas.restore(); }
@@ -2258,21 +2147,7 @@ public final class MainActivity extends Activity {
         drawable.setBounds(0, 0, size, size); return drawable;
     }
     private android.graphics.drawable.Drawable chevron() { android.graphics.drawable.Drawable icon = ui.icon("chevron_down", ui.dim); icon.setBounds(0, 0, ui.dp(13), ui.dp(13)); return icon; }
-    private String phaseLabel(String phase, String status, ChatState.Run run) {
-        switch (phase) {
-            case "waiting_children": return t("等待成员交付", "Waiting for members");
-            case "resting": return t("休息中 · 等待下次检查", "Resting · awaiting next check");
-            case "run_slot_queue": return t("排队等待执行位", "Queued for a run slot");
-            case "cleanup_unknown": return t("远端清理未确认，请在电脑上核验", "Remote cleanup unconfirmed; check on the computer");
-            case "waiting_cleanup": return t("正在等待清理完成", "Waiting for cleanup");
-            case "saving_attachments": return t("正在把附件保存到工程", "Saving attachments to the project");
-            case "compacting": return t("正在压缩上下文，完成后自动继续", "Compacting context; continues automatically");
-            case "waiting_question": case "question": return t("等待你的回答", "Waiting for your answer");
-            case "waiting_approval": return t("等待授权", "Waiting for approval");
-            case "awaiting_confirmation": return t("方案待你确认", "Plan waiting for your approval");
-            default: return ChatState.startupLabel(run, zh(), status.equals("pending") ? t("等待执行", "Queued") : "");
-        }
-    }
+    private String phaseLabel(String phase, String status, ChatState.Run run) { return ChatPhase.label(phase, status, run, this::clock, zh()); }
     private AlertDialog stopConfirmation;
     private void requestChatStop() {
         if (!actionsReady() || pendingActions.contains("stop") || stopConfirmation != null) return;
@@ -2336,7 +2211,7 @@ public final class MainActivity extends Activity {
     // A cached snapshot is safe to display, not to route a mutation after changing networks.
 
     private boolean actionsReady() {
-        return foreground && chat != null && chat.loaded && !chat.tasksFailed
+        return foreground && chat != null && pendingEntry == null && chat.loaded && !chat.tasksFailed
                 && chat.taskSyncGeneration == taskSyncGeneration;
     }
 
@@ -2348,8 +2223,9 @@ public final class MainActivity extends Activity {
         updateComposer(); renderInbox(); refreshTasks(); refreshDetail();
     }
     private long pollDelay() {
-        long normal = connectionPolicy.pollDelay(scopeRunning());
-        return chat != null && (chat.tasksFailed || chat.permissions.failed || chat.questions.failed) ? Math.min(6000L, normal) : normal;
+        // Version 1 answers carry whole turns, and its stream reports every change of them.
+        long normal = chat != null && chat.summaryOnly ? 15_000 : chat != null && chat.sync != null && connectionPolicy.state() == ConnectionPolicy.State.LIVE ? 60_000 : connectionPolicy.pollDelay(scopeRunning());
+        return chat != null && (chat.tasksFailed && !chat.turnTooLarge || chat.permissions.failed || chat.questions.failed) ? Math.min(6000L, normal) : normal;
     }
     private void refreshScope(boolean force) {
         if (!foreground || destroyed || api == null || chat == null || !inChat) return;
@@ -2358,86 +2234,186 @@ public final class MainActivity extends Activity {
         readProjectExtras(force);
     }
     private void readProjectExtras(boolean force) {
-        chat.common.inboxAt = android.os.SystemClock.elapsedRealtime();
         readInbox(chat, true, force); readInbox(chat, false, force);
         if (sshProject() && chat.project.equals(s(project, "id"))) loadSsh();
     }
+    /** Another chat of the same project shares its approvals and questions: read only the list that is missing or old. */
+    private void joinInbox() {
+        long now = android.os.SystemClock.elapsedRealtime(); boolean permissions = chat.permissions.due(now), questions = chat.questions.due(now);
+        if (permissions) readInbox(chat, true, false);
+        if (questions) readInbox(chat, false, false);
+        if ((permissions || questions) && sshProject() && chat.project.equals(s(project, "id"))) loadSsh();
+    }
     private void readTaskSnapshot(boolean force) {
-        if (!foreground || destroyed || api == null || chat == null || !inChat) return;
+        if (!foreground || destroyed || api == null || chat == null || !inChat || restarting || chat.gone()) return;
+        if (chat.sync != null && chat.sync.reset()) { restartChat(chat, true); return; }
         if (refreshing) { refreshQueued |= force; return; }
         ApiClient client = api; ChatState selected = chat;
         refreshing = true; lastRefresh = android.os.SystemClock.elapsedRealtime(); selected.startupSnapshotPending = false;
+        if (selected.replayComplete) selected.replay.clear();
         schedulePoll();
         int epoch = scopeEpoch, generation = taskSyncGeneration;
         // Bounded history: the latest 20 turns, then the turns outside them that still have work
         // (or a search/notification target). An older computer answers with the full list.
-        String pageQuery = selected.pageQuery("", "", TaskPage.PAGE), focus = locateScope.equals(scopeKey()) ? locateTask : "";
-        TaskPage probe = selected.window.copy();
-        callOn(transcriptWorker, () -> chat == selected ? readTasks(client, selected, pageQuery, probe, focus) : null, read -> {
+        String focus = locateScope.equals(scopeKey()) ? locateTask : "";
+        TaskPage probe = selected.window.copy(); ChatSyncCoordinator sync = selected.sync; ChatSyncCoordinator.Plan plan = sync == null ? null : sync.plan(focus);
+        boolean summaries = selected.summaryOnly;
+        callOn(transcriptWorker, () -> chat == selected && epoch == scopeEpoch ? readTasks(client, selected, plan, probe, focus, epoch) : null, read -> {
             if (chat != selected || scopeEpoch != epoch || read == null) return;
             if (generation != taskSyncGeneration || !foreground) { finishTaskRead(selected); return; }
-            if (read.full != null) selected.legacy(read.full); else selected.pages(read.pages);
-            selected.tasksFailed = false; selected.lastRead = android.os.SystemClock.elapsedRealtime();
-            selected.taskSyncGeneration = generation;
+            if (sync != null) { if (!applySync(selected, sync.accept(read))) return; }
+            else if (read.full != null) selected.legacy(read.full); else selected.pages(read.pages);
+            chatViews.trim(selected);
+            selected.tasksFailed = selected.turnTooLarge = false;
+            // This phone's own copy is for reading only: the computer is asked next, and nothing can be sent before it answers.
+            if (read.restored != null) refreshQueued = true;
+            else { selected.lastRead = android.os.SystemClock.elapsedRealtime(); selected.taskSyncGeneration = generation; }
+            if (selected.summaryOnly && !summaries) showNotice(t("正在执行的轮次内容过大，手机暂时只显示任务和摘要；停止和审批仍可用，完整内容请在电脑上查看。", "The running turns are too large for the phone: only tasks and summaries are shown for now. Stop and approvals still work; see the computer for everything."), true);
+            refreshQueued |= selected.replayComplete && selected.replay.stale(selected.tasks);
             if (inChat) { followConversationTarget(); syncTotals(); renderMessages(false); renderInbox(); updateStreamStatus(); refreshDetail(); refreshTasks(); }
-            finishTaskRead(selected);
+            startStream(); finishTaskRead(selected);
         }, error -> {
             if (chat != selected || scopeEpoch != epoch) return;
             if (generation != taskSyncGeneration || !foreground) { finishTaskRead(selected); return; }
-            selected.tasksFailed = true;
+            if (syncFault(selected, error)) return;
+            selected.tasksFailed = true; selected.turnTooLarge = TaskPage.tooLarge(error);
             if (inChat) { renderMessages(false); renderInbox(); updateStreamStatus(); refreshTasks(); refreshDetail(); }
             if (force || !(error instanceof ApiClient.Failure) || !((ApiClient.Failure) error).transport) displayError(error, false);
             if (chat == selected) finishTaskRead(selected);
         });
     }
-    /** Answer of one task snapshot: an older computer's full list, or bounded pages in read order. */
-    private static final class TaskRead { JSONArray full; final List<JSONObject> pages = new ArrayList<>(); }
     /** Paging stays off for a computer that rejected the page parameters (until the next sign-in). */
     private volatile ApiClient pagingRejected;
-    private TaskRead readTasks(ApiClient client, ChatState selected, String pageQuery, TaskPage probe, String focus) throws Exception {
-        TaskRead out = new TaskRead();
-        if (pageQuery != null && pagingRejected != client) {
-            try {
-                Object value = client.get("/api/tasks?" + pageQuery);
-                if (value instanceof JSONArray) { out.full = (JSONArray) value; return out; } // older computer: ignores tail_roots
-                if (!TaskPage.isPage(value)) throw new ApiClient.Failure(0, "Invalid task page");
-                JSONObject tail = (JSONObject) value; out.pages.add(tail);
-                List<String> wanted = probe.needs(probe.apply(tail));
-                if (!focus.isEmpty() && !probe.has(focus)) wanted.add(0, "\u0000" + focus);
-                for (int i = 0; i < wanted.size() && i < 12; i++) {
-                    String anchor = wanted.get(i); boolean target = anchor.startsWith("\u0000");
-                    String query = selected.pageQuery(TaskPage.AROUND_TASK, target ? anchor.substring(1) : anchor, target ? TaskPage.AROUND : 1);
-                    try {
-                        Object extra = query == null ? null : client.get("/api/tasks?" + query);
-                        if (TaskPage.isPage(extra)) { out.pages.add((JSONObject) extra); probe.apply((JSONObject) extra); }
-                    } catch (ApiClient.Failure missing) { if (missing.status == 401) throw missing; /* keep the copy of that turn we had */ }
-                }
-                return out;
-            } catch (ApiClient.Failure failure) {
-                if (failure.status != 400) throw failure;
-                pagingRejected = client; // the full read below, as before
-            }
+    private TaskReads.Result readTasks(ApiClient client, ChatState selected, ChatSyncCoordinator.Plan plan, TaskPage probe, String focus, int epoch) throws Exception {
+        TaskReads.Source source = transcripts(client, selected, epoch); TaskReads.Result out = null;
+        if (plan != null) {
+            SyncCheckpoint kept = plan.cold && !selected.summaryOnly ? TranscriptCache.get(this).load(client.origin(), plan.scope, plan.host) : null;
+            if (kept == null) return TaskReads.sync(source, plan);
+            out = new TaskReads.Result(); out.restored = kept; return out;
         }
-        out.full = client.getArray("/api/tasks?" + chatQuery(selected));
-        return out;
+        if (selected.pageQuery("", "", TaskPage.PAGE) != null && pagingRejected != client) {
+            out = TaskReads.legacy(source, selected, probe, focus); if (out == null) pagingRejected = client; // the full read below, as before
+        }
+        return out != null ? out : TaskReads.full(source, chatQuery(selected));
+    }
+    private TaskReads.Source transcripts(ApiClient client, ChatState selected, int epoch) {
+        return path -> client.transcript(path, () -> chat != selected || epoch != scopeEpoch);
+    }
+
+    // ---------------------------------------------------------------- Version 1 sync (ChatSyncCoordinator decides, this class reads and draws)
+
+    private boolean restarting, transcriptDue;
+    private int syncRestarts;
+    private final Runnable saveTranscript = this::keepTranscript;
+    /** Copies the open chat to this phone's encrypted cache, if anything changed since the last copy. */
+    private void keepTranscript() {
+        main.removeCallbacks(saveTranscript); transcriptDue = false; TranscriptCache cache = TranscriptCache.get(this);
+        if (api != null && chat != null && chat.sync != null && cache.enabled()) cache.keep(api.origin(), chat.sync.checkpoint());
+    }
+    private void forgetTranscripts() { TranscriptCache cache = TranscriptCache.get(this); cache.revoke(); TranscriptCache.run(cache::forget); }
+    /** After the coordinator took in a read or a frame: reacts to its events and serves what it needs next. False when this view was replaced. */
+    private boolean applySync(ChatState selected, List<StreamEvent> events) {
+        ChatSyncCoordinator sync = selected.sync;
+        for (StreamEvent event : events) { if (chat != selected) return false; react(selected, event); }
+        if (chat != selected) return false;
+        if (sync.gone()) { chatGone(selected); return false; }
+        if (sync.reset() || sync.overflowed()) { restartChat(selected, sync.reset()); return false; }
+        String missing = sync.missing(); if (!missing.isEmpty()) fillTurn(selected, missing, 0);
+        if (sync.takeRefresh()) scheduleSettledRefresh(selected);
+        for (boolean permission : new boolean[]{true, false}) if (sync.takePrompt(permission)) readInbox(selected, permission, true);
+        if (!transcriptDue) { transcriptDue = true; main.postDelayed(saveTranscript, TranscriptCache.get(this).delay()); }
+        return true;
+    }
+    /** An event of a task this phone has not seen: read its whole turn, then let the stream go on. */
+    private void fillTurn(ChatState selected, String task, int attempt) {
+        ApiClient client = api; ChatSyncCoordinator sync = selected.sync; ChatSyncCoordinator.Plan plan = sync.plan(""); int epoch = scopeEpoch, stream = streamEpoch; long connection = sync.connection();
+        // A newer connection delivers the held events again and asks for itself.
+        java.util.function.BooleanSupplier stale = () -> chat != selected || scopeEpoch != epoch || streamEpoch != stream || sync.connection() != connection;
+        callOn(transcriptWorker, () -> TaskReads.turns(transcripts(client, selected, epoch), plan, TaskPage.AROUND_TASK, task, 1), read -> {
+            if (stale.getAsBoolean() || !applySync(selected, sync.filled(task, read)) || !inChat) return;
+            chatViews.trim(selected); followConversationTarget(); syncTotals(); renderMessages(false); renderInbox(); updateStreamStatus(); refreshTasks();
+        }, error -> {
+            if (stale.getAsBoolean() || syncFault(selected, error)) return;
+            int status = error instanceof ApiClient.Failure ? ((ApiClient.Failure) error).status : 0; long delay = ChatSyncCoordinator.fillDelay(error, attempt);
+            if (status == 401) displayError(error, false);
+            else if (delay >= 0) main.postDelayed(() -> { if (!stale.getAsBoolean() && foreground) fillTurn(selected, task, attempt + 1); }, delay);
+            else {
+                stopStream(); connectionPolicy.fail(); updateStreamStatus(); schedulePoll();
+                if (status == 403) displayError(error, false); else showNotice(t("有一轮新内容多次读取失败，实时更新已暂停。点标题可重新连接。", "A new turn could not be read after several tries. Live updates are paused; tap the title to reconnect."), true);
+            }
+        });
+    }
+    /** Failures that end this view of the chat; everything else keeps it and is retried in the same scope. */
+    private boolean syncFault(ChatState selected, Exception error) {
+        if (selected.sync == null || chat != selected || api == null) return false;
+        switch (MobileSyncProtocol.fault(error)) {
+            case UNSUPPORTED: api.refuseMobileSync(); restartChat(selected, false); return true;
+            case RESET: selected.sync.invalidate(); restartChat(selected, true); return true;
+            case GONE: chatGone(selected); return true;
+            default: return false;
+        }
+    }
+    /** Deleted on the computer: what is on screen stays readable, nothing asks for it again. Other chats and their copies are untouched. */
+    private void chatGone(ChatState selected) {
+        selected.sync.end(); selected.tasksFailed = true; stopStream(); connectionPolicy.reset(); cancelTranscriptReads();
+        main.removeCallbacks(poll); TranscriptCache.get(this).drop(api.origin(), selected.sync.scope, selected.sync.host);
+        if (inChat) { renderMessages(false); renderInbox(); updateStreamStatus(); updateComposer(); refreshTasks(); refreshDetail(); }
+        listRefresh.reset(); scheduleListSync(300); showNotice(t("这个会话已不在电脑上。", "This chat no longer exists on the computer."), true);
+    }
+    /** Starts the open chat over from nothing: its history changed on the computer (host = ask what it is now), or the held state is unusable. */
+    private void restartChat(ChatState selected, boolean host) {
+        if (restarting || chat != selected || api == null) return;
+        restarting = true; stopStream(); cancelTranscriptReads(); int epoch = scopeEpoch; closeDetail();
+        TranscriptCache.get(this).discard();
+        ApiClient client = api; long delay = syncRestarts++ == 0 ? 0 : connectionPolicy.disconnected();
+        java.util.function.BooleanSupplier current = () -> { if (scopeEpoch != epoch) return false; restarting = false; return chat == selected && api == client && foreground; };
+        Runnable open = () -> {
+            if (!current.getAsBoolean()) return;
+            saveSpot(); chatViews.clear(); chat = openView(selected.project, selected.conversation); chat.pageDirect = selected.pageDirect; chat.pageBot = selected.pageBot;
+            shownScope = ""; previewing = false; pendingSpot = readingSpots.get(scopeKey()); applySpot = null;
+            renderMessages(false); renderInbox(); readTaskSnapshot(true); readProjectExtras(false); startStream();
+        };
+        main.postDelayed(() -> {
+            if (!host) open.run();
+            else call(client::refreshSession, session -> open.run(), error -> { if (current.getAsBoolean()) { displayError(error, false); restartChat(selected, true); } });
+        }, delay);
+    }
+    private final ThinkingDetail thoughts = new ThinkingDetail(new ThinkingDetail.Host() {
+        @Override public void request(Callable<JSONObject> request, Consumer<JSONObject> done, Consumer<Exception> failed) { call(request, done, failed); }
+        @Override public JSONObject get(String path) throws Exception { ApiClient client = api; if (client == null) throw new java.io.IOException("signed out"); return client.getObject(path); }
+        @Override public void changed() { changeDetail(); }
+        @Override public boolean handled(Exception error) {
+            if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) { displayError(error, false); return true; }
+            return chat != null && error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 409 && syncFault(chat, error);
+        }
+        @Override public long now() { return android.os.SystemClock.elapsedRealtime(); }
+    });
+    /** Fence late callbacks before interrupting the old queue, even on a reconnect to the same chat. */
+    private void cancelTranscriptReads() {
+        scopeEpoch++; refreshing = refreshQueued = false;
+        transcriptWorker.shutdownNow(); transcriptWorker = Executors.newSingleThreadExecutor();
+        if (api != null) api.cancelTranscripts();
+        if (chat != null && "loading".equals(chat.window.earlier)) chat.window.earlier = "idle";
     }
     /** "Load earlier" (manual) or "load this stretch": 20 more turns, keeping what is on screen in place. */
     private void loadTurns(String anchor, String rootId) {
         ChatState selected = chat; ApiClient client = api;
         if (selected == null || client == null || !selected.paged || rootId.isEmpty() || "loading".equals(selected.window.earlier)) return;
-        String query = selected.pageQuery(anchor, rootId, TaskPage.PAGE);
+        ChatSyncCoordinator sync = selected.sync; ChatSyncCoordinator.Plan plan = sync != null && sync.started() ? sync.plan("") : null;
+        String query = sync == null ? selected.pageQuery(anchor, rootId, TaskPage.PAGE) : sync.scope.taskQuery(anchor, rootId, TaskPage.PAGE);
         if (query == null) return;
         selected.window.earlier = "loading"; renderMessages(false);
         int epoch = scopeEpoch;
-        callOn(transcriptWorker, () -> client.get("/api/tasks?" + query), value -> {
-            if (!TaskPage.isPage(value)) { selected.window.earlier = "error"; if (chat == selected) renderMessages(false); return; }
-            selected.window.earlier = "idle";
+        TaskReads.Source source = transcripts(client, selected, epoch);
+        callOn(transcriptWorker, () -> plan != null ? TaskReads.turns(source, plan, anchor, rootId, TaskPage.PAGE) : TaskReads.page(source, query), read -> {
             if (chat != selected || scopeEpoch != epoch) return;
-            selected.pages(java.util.Collections.singletonList((JSONObject) value));
-            keepReadingPosition = anchor.equals(TaskPage.BEFORE); renderMessages(false);
+            if (read == null) { selected.window.earlier = "error"; renderMessages(false); return; }
+            selected.window.earlier = "idle";
+            if (plan == null) selected.pages(read.pages); else if (!applySync(selected, sync.accept(read))) return;
+            chatViews.trim(selected); keepReadingPosition = anchor.equals(TaskPage.BEFORE); renderMessages(false);
         }, error -> {
-            selected.window.earlier = "error";
-            if (chat != selected) return;
+            if (chat != selected || scopeEpoch != epoch || plan != null && syncFault(selected, error)) return; // left meanwhile: cancelled, not failed
+            selected.window.earlier = TaskPage.tooLarge(error) ? "large" : "error";
             if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) displayError(error, false);
             renderMessages(false);
         });
@@ -2454,28 +2430,22 @@ public final class MainActivity extends Activity {
     private void readInbox(ChatState selected, boolean permission, boolean force) {
         if (!foreground || destroyed || chat != selected || api == null || !inChat) return;
         InboxSnapshot<JSONObject> snapshot = permission ? selected.permissions : selected.questions;
-        if (!snapshot.begin(force)) return;
+        if (!snapshot.begin(force, api.serverNow())) return;
         boolean skip = permission && selected.project.equals(s(project, "id")) && workRoot(project).isEmpty();
         ApiClient client = api;
-        call(() -> {
-            Map<String, JSONObject> result = new LinkedHashMap<>();
-            if (skip || !currentProject(selected)) return result;
-            JSONArray values = client.getArray((permission ? "/api/permissions" : "/api/questions") + "?project_id=" + q(selected.project));
-            for (int i = 0; i < values.length(); i++) {
-                JSONObject value = values.getJSONObject(i); String id = value.getString("id");
-                if (id.isEmpty() || s(value, "task_id").isEmpty() || s(value, "status").isEmpty()
-                        || !s(value, "project_id").isEmpty() && !selected.project.equals(s(value, "project_id"))
-                        || result.put(id, value) != null) throw new java.io.IOException("Invalid inbox response");
-            }
-            return result;
-        }, values -> finishInbox(selected, permission, values), error -> {
+        this.<Map<String, JSONObject>>call(() -> {
+            if (skip) return new LinkedHashMap<>();
+            if (!currentProject(selected)) return null; // left before it was asked: not an empty list
+            return ChatState.ProjectData.rows(client.getArray((permission ? "/api/permissions" : "/api/questions") + "?project_id=" + q(selected.project)), selected.project);
+        }, values -> finishInbox(selected, permission, values, values == null), error -> {
             if (error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status == 401) { displayError(error, false); return; }
-            finishInbox(selected, permission, null);
+            finishInbox(selected, permission, null, false);
         });
     }
-    private void finishInbox(ChatState selected, boolean permission, Map<String, JSONObject> values) {
-        if (!currentProject(selected)) return;
-        boolean again = (permission ? selected.permissions : selected.questions).finish(values);
+    private void finishInbox(ChatState selected, boolean permission, Map<String, JSONObject> values, boolean skipped) {
+        InboxSnapshot<JSONObject> snapshot = permission ? selected.permissions : selected.questions; boolean here = currentProject(selected);
+        if (skipped || !here) { snapshot.abort(); if (here) readInbox(chat, permission, false); return; }
+        boolean again = snapshot.finish(values, android.os.SystemClock.elapsedRealtime());
         renderInbox(); schedulePoll(); if (again) readInbox(chat, permission, false);
     }
     private Runnable settledRefresh;
@@ -2488,48 +2458,20 @@ public final class MainActivity extends Activity {
     private boolean scopeRunning() { return chat != null && !chat.active(s(conversation, "id"), botId, direct).isEmpty(); }
     private void schedulePoll() {
         main.removeCallbacks(poll);
-        if (foreground && !destroyed && api != null && inChat && chat != null)
+        if (foreground && !destroyed && api != null && inChat && chat != null && !chat.gone())
             main.postDelayed(poll, Math.max(1000, lastRefresh + pollDelay() - android.os.SystemClock.elapsedRealtime()));
     }
     private void stopStream() {
-        streamEpoch++; streamRunning = false; connectionPolicy.pause();
+        streamEpoch++; streamRunning = false; connectionPolicy.pause(); if (streamPump != null) { streamPump.close(); streamPump = null; }
         if (entryCatchup != null) { main.removeCallbacks(entryCatchup); entryCatchup = null; }
         if (settledRefresh != null) { main.removeCallbacks(settledRefresh); settledRefresh = null; }
         if (streamReconnect != null) { main.removeCallbacks(streamReconnect); streamReconnect = null; }
+        if (chat != null && chat.sync != null) chat.sync.disconnect();
         if (api != null) api.cancelStreams();
-    }
-    /**
-     * Foreground-only default-network watch (ACCESS_NETWORK_STATE, no background work): when the
-     * phone switches or regains a network, reconnect at once instead of waiting out the backoff.
-     */
-    private void watchNetwork() {
-        if (networkCallback != null) return;
-        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
-        if (manager == null) return;
-        networkKnown = false; currentNetwork = null;
-        android.net.ConnectivityManager.NetworkCallback callback = new android.net.ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(android.net.Network network) { if (networkCallback == this) networkAvailable(network); }
-            @Override public void onLost(android.net.Network network) { if (networkCallback == this && network.equals(currentNetwork)) currentNetwork = null; }
-        };
-        networkCallback = callback;
-        try { manager.registerDefaultNetworkCallback(callback, main); }
-        catch (RuntimeException unavailable) { networkCallback = null; /* Reconnect backoff still applies. */ }
-    }
-    private void unwatchNetwork() {
-        android.net.ConnectivityManager.NetworkCallback callback = networkCallback; networkCallback = null; currentNetwork = null;
-        if (callback == null) return;
-        android.net.ConnectivityManager manager = getSystemService(android.net.ConnectivityManager.class);
-        try { if (manager != null) manager.unregisterNetworkCallback(callback); } catch (RuntimeException ignored) { /* already gone */ }
-    }
-    private void networkAvailable(android.net.Network network) {
-        boolean first = !networkKnown, changed = !network.equals(currentNetwork);
-        networkKnown = true; currentNetwork = network;
-        // The registration's own first report is the current state, not a change.
-        if (first || !changed || !foreground || destroyed) return;
-        reconnectNow(true);
     }
     /** Explicit or network-triggered: restart sync now; never resends any write. */
     private void reconnectNow(boolean networkChanged) {
+        if (!foreground || destroyed) return;
         connectionPolicy.networkReturned();
         if (api == null) {
             if (restoreRetryPending && !connecting && !clearing && savedForm) { if (restoreRetry != null) { main.removeCallbacks(restoreRetry); restoreRetry = null; } connect(); }
@@ -2540,7 +2482,11 @@ public final class MainActivity extends Activity {
             if (connectionPolicy.state() == ConnectionPolicy.State.FAILED && !chat.streamLimited) connectionPolicy.reset();
             // A stream bound to the old network may hang until its read timeout: replace it.
             // (A /api/health probe opens a fresh connection, so it cannot prove the old stream is alive.)
-            if (networkChanged || streamReconnect != null || connectionPolicy.state() != ConnectionPolicy.State.LIVE) { stopStream(); startStream(); }
+            if (networkChanged || streamReconnect != null || connectionPolicy.state() != ConnectionPolicy.State.LIVE) {
+                stopStream();
+                if (!restarting) cancelTranscriptReads();
+                startStream();
+            }
             refreshScope(true);
         }
         scheduleListSync(300); scheduleNotifications(300);
@@ -2554,6 +2500,10 @@ public final class MainActivity extends Activity {
     private void updateStreamStatus() {
         if (!inChat || chatStatus == null) return;
         String scope = headerScope();
+        String filling = chat == null ? "" : ChatPhase.sync(chat, streamRunning, zh());
+        if (!filling.isEmpty()) {
+            chatStatus.setText(filling); chatStatus.setTextColor(ui.amber); chatStatus.setContentDescription(filling); chatStatus.setVisibility(View.VISIBLE); return;
+        }
         // Live stays quiet in the title pill; Syncing / Reconnecting / Failed are spelled out and tinted.
         switch (connectionPolicy.state()) {
             case LIVE:
@@ -2569,89 +2519,84 @@ public final class MainActivity extends Activity {
     }
     private void startStream() {
         if (api == null || chat == null || !foreground || destroyed || streamRunning || streamReconnect != null) return;
+        if (chat.sync != null && (restarting || chat.gone() || !chat.sync.started())) return; // starts at the snapshot's cursor, once there is one
         if (chat.streamLimited) { showStreamLimit(); return; }
         if (connectionPolicy.state() == ConnectionPolicy.State.FAILED) { updateStreamStatus(); return; }
         streamRunning = true; connectionPolicy.starting(); updateStreamStatus();
-        final int epoch = streamEpoch, session = sessionEpoch; ApiClient client = api; ChatState selected = chat; long after = selected.cursor;
+        final int epoch = streamEpoch, session = sessionEpoch; ApiClient client = api; ChatState selected = chat; ChatSyncCoordinator sync = selected.sync; long after = sync == null ? selected.cursor : sync.connect();
         // The known binding revision lets the computer send a missed project_path_changed once (older computers ignore it).
-        String binding = policyBinding != null && selected.project.equals(policyProject) ? "&binding_revision=" + policyBinding : "";
+        Long binding = selected.project.equals(policyProject) ? policyBinding : null;
+        String path = sync != null ? MobileSyncProtocol.events(sync.scope, sync.host, after, binding)
+                : "/api/events?mobile=1&" + chatQuery(selected) + (selected.conversation.isEmpty() ? "" : "&project_updates=1") + (binding == null ? "" : "&binding_revision=" + binding) + "&after_id=" + after;
+        // Parsed on the stream thread, applied in order here a short window at a time.
+        EventPump<StreamEvent> pump = new EventPump<>(main::postDelayed, event -> {
+            if (epoch == streamEpoch && session == sessionEpoch && !destroyed && foreground && chat == selected) { if (sync == null) react(selected, event); else applySync(selected, sync.offer(event)); }
+        }, android.os.SystemClock::uptimeMillis, EventPump.MAX_QUEUED, event -> 256L + 2L * event.payload.length());
+        streamPump = pump;
         Thread stream = new Thread(() -> {
             try {
-                boolean[] replayChanged = {false};
-                client.stream("/api/events?mobile=1&" + chatQuery(selected) + (selected.conversation.isEmpty() ? "" : "&project_updates=1") + binding + "&after_id=" + after, after, (id, type, data) -> {
-                    if (epoch != streamEpoch || session != sessionEpoch || destroyed) throw new java.io.InterruptedIOException("Stream replaced");
-                    if (type.equals("project_path_changed")) {
-                        // The project folder was re-bound on the computer: its permission policy binding changed too.
-                        JSONObject change; try { change = new JSONObject(data); } catch (org.json.JSONException malformed) { return; }
-                        if (!selected.project.equals(s(change, "project_id")) && !selected.project.equals(s(change, "absorbed_project_id"))) return;
-                        main.post(() -> {
-                            if (epoch != streamEpoch || chat != selected || destroyed) return;
-                            if (selected.project.equals(s(project, "id"))) loadPolicy();
-                            scheduleListSync(300);
-                        });
-                        return;
-                    }
-                    if (type.equals("project_update")) {
-                        main.post(() -> {
-                            if (epoch != streamEpoch || chat != selected || destroyed) return;
-                            if (drawerOpen) scheduleListSync(300);
-                        });
-                        return; // Named hint has no transcript ID.
-                    }
-                    if (type.equals("stream_ready")) {
-                        main.post(() -> {
-                            if (epoch != streamEpoch || session != sessionEpoch || destroyed || !foreground || chat != selected) return;
-                            connectionPolicy.ready(); selected.replayComplete = true; updateStreamStatus(); clearTransportNotice();
-                            if (selected.catchup != null && selected.catchup.matches(scopeKey())) {
-                                selected.catchup.replayed(selected.cursor);
-                                renderCatchup();
-                            }
-                            Submission pending = uncertainSends.get(draftKey); if (pending != null) checkSubmission(pending, false);
-                            if (!selected.replayed) { selected.replayed = true; if (inChat) renderMessages(false); }
-                            if (replayChanged[0] || selected.tasksFailed || (!refreshing && (!selected.loaded || android.os.SystemClock.elapsedRealtime() - selected.lastRead >= HOT_MS))) readTaskSnapshot(true);
-                            if (!selected.permissions.confirmed || !selected.questions.confirmed || android.os.SystemClock.elapsedRealtime() - selected.common.inboxAt >= HOT_MS) readProjectExtras(false);
-                            schedulePoll();
-                        }); return;
-                    }
-                    JSONObject event = new JSONObject(data);
-                    main.post(() -> {
-                        if (epoch != streamEpoch || chat != selected || destroyed) return;
-                        selected.event(event);
-                        if (s(event, "type").equals("plan_decision")) { PlanCard card = planCards.get(s(event, "task_id")); if (card != null) { card.fetched = ""; renderInbox(); } }
-                        if (s(event, "type").equals("mobile_event_omitted") && !selected.mobileGap) {
-                            selected.mobileGap = true; updateStreamStatus();
-                            showNotice(t("有一条过大的历史事件未展示；后续同步正常。完整记录可在电脑上查看。", "One oversized history event is not shown; newer events still sync. See the computer for the full record."), true);
-                        }
-                        if (s(event, "type").equals("context_usage")) ingestContext(s(event, "task_id"), ChatState.json(s(event, "payload")));
-                        if (inChat && !renderScheduled) { renderScheduled = true; main.postDelayed(renderQueued, 80); }
-                        String eventType = s(event, "type");
-                        String eventTask = s(event, "task_id"); boolean live = connectionPolicy.state() == ConnectionPolicy.State.LIVE;
-                        boolean unknownTask = !eventTask.isEmpty() && !selected.tasks.containsKey(eventTask);
-                        if (!live && (eventType.startsWith("task_") || unknownTask)) replayChanged[0] = true;
-                        if (eventType.startsWith("question_") || eventType.startsWith("permission_")) {
-                            if (live) {
-                                readInbox(selected, eventType.startsWith("permission_"), false);
-                                if (unknownTask) scheduleSettledRefresh(selected);
-                            }
-                        }
-                        // A settled task changes the round's status and usage: read it now, not on the next idle poll (60 s).
-                        else if (live && (ChatState.terminal(eventType.startsWith("task_") ? eventType.substring(5) : "")
-                                || unknownTask && (eventType.startsWith("task_") || eventType.equals("run_starting")))) scheduleSettledRefresh(selected);
-                        else if (live && eventType.startsWith("task_") && !refreshing && android.os.SystemClock.elapsedRealtime() - lastRefresh >= pollDelay()) readTaskSnapshot(false);
-                    });
-                }, () -> destroyed || !foreground || epoch != streamEpoch || session != sessionEpoch);
+                client.stream(path, after, (id, type, data) -> pump.add(StreamEvent.frame(type, data)), () -> destroyed || !foreground || epoch != streamEpoch || session != sessionEpoch);
                 reconnectStream(epoch, selected, null);
             } catch (Exception error) { reconnectStream(epoch, selected, error); }
         }, "BotsTeam-events"); stream.setDaemon(true); stream.start();
     }
+    private EventPump<StreamEvent> streamPump;
+    /** One frame, in order. A version 1 event is already in the transcript when it gets here. */
+    private void react(ChatState selected, StreamEvent event) {
+        boolean live = connectionPolicy.state() == ConnectionPolicy.State.LIVE;
+        switch (event.type) {
+            case StreamEvent.PROJECT_UPDATE: hintLists(); return;
+            case StreamEvent.PATH_CHANGED:
+                // The project folder was re-bound on the computer: its permission policy binding changed too.
+                if (!selected.project.equals(s(event.data, "project_id")) && !selected.project.equals(s(event.data, "absorbed_project_id"))) return;
+                if (selected.project.equals(s(project, "id"))) loadPolicy();
+                listRefresh.reset(); scheduleListSync(300); return;
+            case StreamEvent.READY: streamReady(selected, ChatState.through(event.data)); return;
+            default:
+        }
+        if (selected.sync == null) selected.event(event);
+        chatViews.streamed(selected, event);
+        if (event.type.equals("plan_decision")) { PlanCard card = planCards.get(event.task); if (card != null) { card.fetched = ""; renderInbox(); } }
+        if (event.type.equals("mobile_event_omitted") && (!selected.mobileGap || selected.sync != null)) {
+            selected.mobileGap = true; updateStreamStatus();
+            showNotice(t("有一条过大的历史事件未展示；后续同步正常。完整记录可在电脑上查看。", "One oversized history event is not shown; newer events still sync. See the computer for the full record."), true);
+        }
+        if (event.type.equals("context_usage")) ingestContext(event.task, event.data);
+        if (inChat && !renderScheduled) { renderScheduled = true; main.postDelayed(renderQueued, 80); }
+        if (!live) { selected.replay.add(event); return; }
+        if (event.listsChanged()) hintLists();
+        boolean unknownTask = !event.task.isEmpty() && !selected.tasks.containsKey(event.task), lifecycle = event.type.startsWith("task_");
+        if (event.inbox()) {
+            readInbox(selected, event.type.startsWith("permission_"), false);
+            if (unknownTask) scheduleSettledRefresh(selected);
+        }
+        // A settled task changes the round's status and usage: read it now, not on the next idle poll (60 s).
+        else if (lifecycle && ChatState.terminal(event.type.substring(5)) || unknownTask && (lifecycle || event.type.equals("run_starting"))) scheduleSettledRefresh(selected);
+        else if (lifecycle && !refreshing && android.os.SystemClock.elapsedRealtime() - lastRefresh >= pollDelay()) readTaskSnapshot(false);
+    }
+    /** The replay boundary: everything up to `through` was delivered; what follows is live. */
+    private void streamReady(ChatState selected, long through) {
+        boolean first = !selected.replayComplete, filling = !selected.replayed;
+        chatViews.trim(selected); connectionPolicy.ready(); selected.ready(through); syncRestarts = 0; updateStreamStatus(); clearTransportNotice(); verifyEntry();
+        if (selected.catchup != null && selected.catchup.matches(scopeKey())) { selected.catchup.replayed(selected.cursor); renderCatchup(); }
+        Submission pending = uncertainSends.get(draftKey); if (pending != null) checkSubmission(pending, false);
+        if (filling && inChat) renderMessages(false);
+        // A read still in flight is compared with the replay when it arrives. Only a reconnect also goes by age.
+        if (!refreshing && (selected.tasksFailed || !selected.loaded || !first && android.os.SystemClock.elapsedRealtime() - selected.lastRead >= HOT_MS || selected.replay.stale(selected.tasks))) readTaskSnapshot(true);
+        joinInbox();
+        schedulePoll();
+    }
     private void reconnectStream(int epoch, ChatState selected, Exception error) {
         main.post(() -> {
             if (destroyed || epoch != streamEpoch || chat != selected || !foreground || api == null) return;
+            if (streamPump != null) streamPump.flush(); // Its last events decide where the next stream resumes.
+            if (epoch != streamEpoch) return;
             streamRunning = false;
+            if (syncFault(selected, error)) return;
             if (error instanceof ApiClient.Failure && (((ApiClient.Failure) error).status == 401 || ((ApiClient.Failure) error).status == 403)) {
                 connectionPolicy.fail(); updateStreamStatus(); displayError(error, false); schedulePoll(); return;
             }
-            if (error instanceof SseReader.LimitException) { selected.streamLimited = true; connectionPolicy.fail(); showStreamLimit(); schedulePoll(); return; }
+            if (error instanceof SseReader.LimitException) { selected.streamLimited = selected.replayed = true; connectionPolicy.fail(); if (inChat) renderMessages(false); showStreamLimit(); schedulePoll(); return; }
             long delay = connectionPolicy.disconnected(); updateStreamStatus(); schedulePoll();
             streamReconnect = () -> { streamReconnect = null; if (epoch == streamEpoch && chat == selected && foreground && !destroyed) startStream(); };
             main.postDelayed(streamReconnect, delay);
@@ -2678,33 +2623,34 @@ public final class MainActivity extends Activity {
     private void renderMessages(boolean forceBottom) {
         if (!inChat || timeline == null || chat == null) return;
         renderCatchup();
-        if (forceBottom) followBottom = true;
+        if (forceBottom) messageScroll.latest();
         // Keep consuming SSE, task snapshots and inbox updates; only skip the expensive transcript paint.
-        if (drawerOpen || drawerMoving) { transcriptDirty = true; return; }
+        if (drawerOpen || drawerMoving && !shownScope.isEmpty()) { transcriptDirty = true; return; }
         transcriptDirty = false;
         // A search/notification target outside the loaded turns is being read around: wait for it rather than miss it.
-        boolean ready = transcriptReady() && !(shownScope.isEmpty() && refreshing && targetOutsideWindow()), entering = ready && shownScope.isEmpty();
-        List<ChatState.Message> messages = ready ? chat.messages(s(conversation, "id"), botId, direct, zh()) : new ArrayList<>();
-        if (entering) {
+        boolean ready = chat.loaded && !(shownScope.isEmpty() && refreshing && targetOutsideWindow()), entering = ready && shownScope.isEmpty();
+        // The snapshot is on screen while the replay fills in the text; then the full messages replace it once.
+        boolean preview = ready && !chat.replayed, completing = previewing && ready && !preview && !entering;
+        List<ChatState.Message> messages = !ready ? new ArrayList<>() : preview ? chat.preview(s(conversation, "id"), botId, direct, zh()) : chat.messages(s(conversation, "id"), botId, direct, zh());
+        if (entering || completing) {
             // First paint of this chat: a search/notification result, else where it was read, else the latest.
-            shownScope = scopeKey(); Spot spot = pendingSpot; pendingSpot = null;
+            // Chosen again for the full text, unless the reader has already scrolled the summaries.
+            boolean moved = completing && messageScroll.moved;
+            shownScope = scopeKey(); previewing = preview; messageScroll.moved = false;
+            Spot spot = moved ? carried(messages) : preview ? null : pendingSpot;
+            if (!preview) pendingSpot = null;
             if (!locateTask.isEmpty() && locateScope.equals(shownScope)) {
-                Spot found = locate(messages); locateTask = "";
+                Spot found = moved ? null : locate(messages); if (!preview) locateTask = "";
                 if (found != null) spot = found;
-                else showNotice(t("会话已打开，但未在已加载的历史中找到该条记录。", "Conversation opened, but the result is not in the loaded history."), true);
+                else if (!preview && !moved) showNotice(t("会话已打开，但未在已加载的历史中找到该条记录。", "Conversation opened, but the result is not in the loaded history."), true);
             }
-            if (spot != null && !spot.bottom) { applySpot = spot; followBottom = false; } else followBottom = true;
+            applySpot = spot != null && !spot.bottom ? spot : null;
+            if (applySpot == null) messageScroll.latest(); else messageScroll.requestLayout();
         }
-        boolean bottom = applySpot == null && (forceBottom || followBottom);
-        int oldY = messageScroll.getScrollY(), oldHeight = timeline.getHeight();
         Set<String> wanted = new HashSet<>(), lines = new HashSet<>(), gaps = new HashSet<>(); int index = 0; String round = "";
         boolean keep = keepReadingPosition; keepReadingPosition = false;
-        // Earlier turns go in above the reader: remember the first visible row and where it was.
-        View anchor = null; int anchorTop = 0;
-        if (keep) for (int i = 0; i < timeline.getChildCount(); i++) {
-            View child = timeline.getChildAt(i);
-            if (child != earlierView && child.getBottom() > oldY) { anchor = child; anchorTop = child.getTop(); break; }
-        }
+        if (keep) messageScroll.beforePrepend(earlierView);
+        boolean reading = ready && !preview && !entering && !completing && !keep && !messageScroll.following();
         // Bounded history: "N earlier turns · Load earlier" above the first loaded turn.
         if (ready && chat.paged && chat.window.before() > 0) index = place(earlierRow(), index);
         else if (earlierView != null && earlierView.getParent() != null) timeline.removeView(earlierView);
@@ -2723,8 +2669,18 @@ public final class MainActivity extends Activity {
                 round = message.task;
                 int[] gap = chat.paged ? chat.window.gapBefore(message.task) : null;
                 if (gap != null) { gaps.add(message.task); index = place(gapRow(message.task, gap), index); }
+                if (chat.sync != null && chat.sync.incomplete(message.task)) {
+                    String key = "incomplete:" + message.task; gaps.add(key); TextView note = historyPill(gapViews.get(key)); gapViews.put(key, note);
+                    note.setText(t("这一轮历史不完整 · 请在电脑上查看全文", "This turn’s history is incomplete · See the computer")); note.setClickable(false); index = place(note, index);
+                }
             }
             wanted.add(message.key); MessageRow row = messageRows.get(message.key);
+            if (reading && !message.user && !message.historical && !message.text.isEmpty()) {
+                boolean liveChange = row == null ? !ChatState.terminal(message.status) : !ChatState.terminal(row.message.status);
+                if ((liveChange || i == messages.size() - 1) && (row == null || !row.message.text.equals(message.text))) messageScroll.newReply();
+                if (row != null && !message.member && !ChatState.terminal(row.message.status) && ChatState.terminal(message.status)
+                        && row.root.getLocalVisibleRect(new android.graphics.Rect())) expandedMembers.add(message.key);
+            }
             if (row == null) { row = new MessageRow(message); messageRows.put(message.key, row); }
             row.update(message);
             index = place(row.root, index);
@@ -2742,29 +2698,18 @@ public final class MainActivity extends Activity {
         else if ((!messages.isEmpty() || !ready) && placeholder != null) timeline.removeView(placeholder);
         TextView waiting = timeline.findViewWithTag("waiting-for-history");
         if (ready && waiting != null) timeline.removeView(waiting);
-        else if (!ready && (chat.tasksFailed || System.currentTimeMillis() - entryAt >= 1200)) {
+        else if (!ready) {
             if (waiting == null) { waiting = ui.text("", 14, ui.muted); waiting.setTag("waiting-for-history"); waiting.setGravity(Gravity.CENTER); timeline.addView(waiting); }
-            waiting.setText(chat.tasksFailed ? t("未能读取聊天记录 · 点按重试", "Couldn’t load chat history · Tap to retry") : t("正在同步聊天记录…", "Loading chat history…"));
-            waiting.setOnClickListener(chat.tasksFailed ? v -> refreshScope(true) : null);
+            waiting.setText(chat.turnTooLarge ? t("这段会话有一轮内容超过 8 MB，手机无法加载\n请在电脑上查看", "One turn of this chat is over 8 MB and can’t be loaded here\nView it on the computer") : chat.gone() ? t("这个会话已不在电脑上", "This chat no longer exists on the computer") : chat.tasksFailed ? t("未能读取聊天记录 · 点按重试", "Couldn’t load chat history · Tap to retry") : t("正在同步聊天记录…", "Loading chat history…"));
+            waiting.setOnClickListener(chat.tasksFailed && !chat.gone() ? v -> refreshScope(true) : null);
         }
-        if (applySpot != null) newMessages.setVisibility(View.VISIBLE);
-        else if (anchor != null && anchor.getParent() == timeline) {
-            // After layout, before the frame is drawn: the row the reader saw stays exactly where it was.
-            View pinned = anchor; int before = anchorTop; ScrollView scroll = messageScroll;
-            scroll.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
-                @Override public boolean onPreDraw() {
-                    scroll.getViewTreeObserver().removeOnPreDrawListener(this);
-                    if (pinned.getParent() == timeline) scroll.scrollTo(0, oldY + pinned.getTop() - before);
-                    return true;
-                }
-            });
-        }
-        else if (bottom) { if (!touchingTranscript) pinBottom(); newMessages.setVisibility(View.GONE); }
-        else messageScroll.post(() -> {
-            if (!inChat || timeline == null) return;
-            messageScroll.scrollTo(0, oldY); if (timeline.getHeight() > oldHeight + ui.dp(8)) newMessages.setVisibility(View.VISIBLE);
-        });
         updateComposer();
+    }
+    /** Where the reader is among the summaries, on the full message that takes that row's place. */
+    private Spot carried(List<ChatState.Message> messages) {
+        Spot spot = currentSpot(); MessageRow row = messageRows.get(spot.key);
+        if (row != null) for (ChatState.Message message : messages) if (message.user == row.user && message.steer == null && message.task.equals(row.message.task)) { spot.key = message.key; break; }
+        return spot;
     }
     private boolean keepReadingPosition;
     private TextView earlierView;
@@ -2780,6 +2725,7 @@ public final class MainActivity extends Activity {
     }
     private String historyState(String idle) {
         String state = chat.window.earlier;
+        if ("large".equals(state)) return t("这一轮超过 8 MB · 请在电脑上查看", "This turn is over 8 MB · View it on the computer");
         return "loading".equals(state) ? t("正在加载…", "Loading…") : "error".equals(state) ? t("加载失败 · 点按重试", "Couldn’t load · Tap to retry") : idle;
     }
     private View earlierRow() {
@@ -2793,8 +2739,8 @@ public final class MainActivity extends Activity {
         TextView view = historyPill(gapViews.get(rootId)); gapViews.put(rootId, view);
         view.setText(historyState(getResources().getQuantityString(R.plurals.gap_turns, gap[0], gap[0])));
         view.setEnabled(!"loading".equals(chat.window.earlier)); view.setAlpha(view.isEnabled() ? 1f : .6f);
-        int previous = gap[1];
-        view.setOnClickListener(v -> { NativeHaptics.tick(v); if (chat != null) loadTurns(TaskPage.AFTER, chat.window.rootAt(previous)); });
+        String[] from = chat.window.gapAnchor(rootId);
+        view.setOnClickListener(v -> { NativeHaptics.tick(v); if (chat != null) loadTurns(from[0], from[1]); });
         return view;
     }
     private View emptyChat() {
@@ -2830,9 +2776,10 @@ public final class MainActivity extends Activity {
         TextView steerReceipt, steerRestore, runNotice, execution;
         boolean steerExpanded;
         ImageView copyButton;
-        LinearLayout artifactActions;
+        LinearLayout artifactActions, pictures;
+        final RowStamp stamp = new RowStamp(), speech = new RowStamp(), outputs = new RowStamp(), fold = new RowStamp();
         ChatState.Message message;
-        String previous = "\u0000", previousEmployee = ""; boolean previousSettled;
+        String previous = "\u0000", previousRole = "";
         MessageRow(ChatState.Message value) {
             user = value.user;
             root = ui.column(0); root.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
@@ -2894,6 +2841,7 @@ public final class MainActivity extends Activity {
                 if (!expandedMembers.remove(full)) expandedMembers.add(full);
                 update(message);
             }); content.addView(expand);
+            pictures = ui.column(0); pictures.setVisibility(View.GONE); content.addView(pictures);
             artifactActions = ui.column(0); content.addView(artifactActions);
             // Outside the clamped reply and the hidden direct-chat identity: diagnostics must wrap and stay visible.
             runNotice = ui.text("", 14.5f, ui.dim); runNotice.setPadding(0, ui.dp(6), 0, ui.dp(4));
@@ -2925,9 +2873,12 @@ public final class MainActivity extends Activity {
         void update(ChatState.Message value) {
             message = value;
             if (user) {
-                time.setText(clock(value.time));
-                if (!value.text.equals(previous)) { userText.setText(value.text); previous = value.text; }
-                userText.setContentDescription(t("你：", "You: ") + value.text + (clock(value.time).isEmpty() ? "" : " · " + clock(value.time)));
+                String sent = clock(value.time);
+                if (stamp.changed(value.text, sent)) {
+                    time.setText(sent);
+                    if (!value.text.equals(previous)) { userText.setText(value.text); previous = value.text; }
+                    userText.setContentDescription(t("你：", "You: ") + value.text + (sent.isEmpty() ? "" : " · " + sent));
+                }
                 if (value.steer == null && chat != null) bindUserAttachments(attachments, chat.tasks.get(value.task));
                 if (value.steer != null && steerReceipt != null) {
                     // Each line keeps its own colour: a delivered copy must not look like a failure
@@ -2940,65 +2891,56 @@ public final class MainActivity extends Activity {
                 }
                 return;
             }
-            if (!value.employee.equals(previousEmployee)) { face.setRole(role(value.employee)); previousEmployee = value.employee; }
-            author.setText(name(value.employee));
-            boolean live = !value.historical && !ChatState.terminal(value.status);
-            String taskPhase = value.run != null && !value.run.phase.isEmpty() ? value.run.phase : s(chat == null ? null : chat.tasks.get(value.task), "phase");
-            String phase = live ? phaseLabel(taskPhase, value.status, value.run) : "";
-            state.setText(value.historical ? "" : live ? (phase.isEmpty() ? statusLabel(value.status) : phase) : value.status.equals("completed") ? "" : statusLabel(value.status));
-            if (!value.historical && value.run != null && !value.run.persistRound.isEmpty()) {
-                state.setText("∞ Persist " + value.run.persistRound + (state.length() == 0 ? "" : " · " + state.getText()));
-            }
-            state.setTextColor(value.status.equals("failed") ? ui.rose : ui.dim);
-            time.setText(clock(value.time));
-            identity.setContentDescription(name(value.employee) + (state.getText().length() > 0 ? " · " + state.getText() : "") + (time.getText().length() > 0 ? " · " + time.getText() : ""));
-            String notice = value.notice(zh());
+            boolean live = !value.historical && !ChatState.terminal(value.status), failed = value.status.equals("failed");
+            JSONObject owner = chat == null ? null : chat.tasks.get(value.task);
+            String phase = live ? phaseLabel(value.run != null && !value.run.phase.isEmpty() ? value.run.phase : s(owner, "phase"), value.status, value.run) : "";
+            String standing = value.historical ? "" : live ? (phase.isEmpty() ? statusLabel(value.status) : phase) : value.status.equals("completed") ? "" : statusLabel(value.status);
+            if (!value.historical && value.run != null && !value.run.persistRound.isEmpty()) standing = "∞ Persist " + value.run.persistRound + (standing.isEmpty() ? "" : " · " + standing);
+            String who = name(value.employee), role = role(value.employee), at = clock(value.time), notice = value.notice(zh()), workspace = workRoot(project), projectId = s(project, "id");
+            List<String> blocks = speechBlocks(value);
+            boolean offline = !value.historical && failed && sshProject() && sshLink() != SshState.Link.CONNECTED && (SshState.offlineSummary(value.text)
+                    || (value.run != null && SshState.offlineSummary(value.run.summary)) || SshState.offlineSummary(s(owner, "result_summary")));
+            boolean details = hasDetails(), copyable = !live && !value.preview && !value.text.isEmpty(); String label = footerLabel(live, phase, notice.isEmpty(), details);
+            // Everything this row shows. The text itself counts only where the row uses more of it than its blocks.
+            if (!stamp.changed(value.status, value.historical, value.preview, standing, who, role, at, notice, blocks, value.images, live ? "" : value.text, value.conclusion,
+                    value.conclusion != null && value.text.equals(value.conclusion), workspace, projectId, offline, offline && sshBusy, details, copyable, label)) return;
+            if (!role.equals(previousRole)) { face.setRole(role); previousRole = role; }
+            author.setText(who); state.setText(standing); state.setTextColor(failed ? ui.rose : ui.dim); time.setText(at);
+            identity.setContentDescription(who + (standing.isEmpty() ? "" : " · " + standing) + (at.isEmpty() ? "" : " · " + at));
             if (!TextUtils.equals(runNotice.getText(), notice)) runNotice.setText(notice);
             runNotice.setVisibility(notice.isEmpty() ? View.GONE : View.VISIBLE);
-            runNotice.setTextColor(value.status.equals("failed") ? ui.rose : ui.dim);
-            List<String> blocks = speechBlocks(value);
-            String signature = signature(value, blocks) + (value.conclusion == null ? "" : "|delivery:" + value.text.equals(value.conclusion));
-            String workspace = workRoot(project), projectId = s(project, "id");
-            signature += "|outputs:" + projectId + ':' + workspace + ':' + (!live ? value.text.hashCode() : 0);
-            if (!signature.equals(previous)) {
-                body.removeAllViews();
-                for (String block : blocks) {
-                    LinearLayout text = MessageText.render(ui, block, ui.reading.chat(16.5f), ui.ink, MainActivity.this::openLink);
-                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = ui.dp(2); body.addView(text, params);
-                }
+            runNotice.setTextColor(failed ? ui.rose : ui.dim);
+            if (speech.changed(blocks)) MarkdownView.bind(body, blocks, ui, ui.reading.chat(16.5f), MainActivity.this::openLink);
+            images.bind(pictures, value.images);
+            if (outputs.changed(projectId, workspace, live || value.preview ? "" : value.text)) {
                 artifactActions.removeAllViews();
-                if (!live) for (String path : ReplyArtifacts.paths(value.text, workspace)) {
+                if (!live && !value.preview) for (String path : ReplyArtifacts.paths(value.text, workspace)) {
                     String action = t("下载到手机", "Download to phone");
                     LinearLayout output = ui.sheetRow(ui.glyph("download", ui.accent, 20), MobileFeatures.fileName(path), action + " · " + path, false, () -> {
                         if (projectId.equals(s(project, "id")) && workspace.equals(workRoot(project))) startDownload(projectId, path);
                     });
                     output.setContentDescription(action + ": " + path); artifactActions.addView(output);
                 }
-                previous = signature; previousSettled = !live;
-                applyClamp();
-            } else if (previousSettled != !live) { previousSettled = !live; applyClamp(); }
+            }
+            if (fold.changed(blocks, value.status, value.historical, value.conclusion, value.conclusion != null && value.text.equals(value.conclusion))) applyClamp();
             body.setVisibility(blocks.isEmpty() ? View.GONE : View.VISIBLE);
-            updateFooter(live, phase, notice.isEmpty());
-            boolean offline = !value.historical && value.status.equals("failed") && sshProject() && sshLink() != SshState.Link.CONNECTED && (SshState.offlineSummary(value.text)
-                    || (value.run != null && SshState.offlineSummary(value.run.summary)) || SshState.offlineSummary(s(chat == null ? null : chat.tasks.get(value.task), "result_summary")));
+            updateFooter(label, details, copyable, live);
             sshAction.setVisibility(offline ? View.VISIBLE : View.GONE);
             if (offline) { sshAction.setText(sshBusy ? t("正在重新连接…", "Reconnecting…") : t("重新连接 SSH · 继续", "Reconnect SSH · Continue")); lock(sshAction, sshBusy); }
         }
-        /** Tool events update this control in place without rebuilding the Markdown body. */
-        private void updateFooter(boolean live, String phase, boolean noNotice) {
+        private boolean hasDetails() { return !message.historical && message.run != null && (message.run.thinkingChars > 0 || !message.run.tools.isEmpty()); }
+        private String footerLabel(boolean live, String phase, boolean noNotice, boolean details) {
             ChatState.Run run = message.run;
-            boolean copyable = !live && !message.text.isEmpty();
-            boolean details = !message.historical && run != null && (run.thinkingChars > 0 || !run.tools.isEmpty());
-            String label = details ? t("执行详情", "Details") : "";
             if (live && noNotice && (run != null || direct)) {
                 ChatState.Segment tail = run == null || run.segments.isEmpty() ? null : run.segments.get(run.segments.size() - 1);
-                if (run != null && run.thinkingNow(tail)) label = t("思考中…", "Thinking…");
-                else if (message.text.isEmpty() || tail != null && tail.kind == ChatState.Kind.TOOLS) {
-                    if (!phase.isEmpty()) label = phase;
-                    else if (message.status.equals("pending")) label = t("等待执行", "Queued");
-                    else label = t("正在处理…", "Working…");
-                }
+                if (run != null && run.thinkingNow(tail)) return t("思考中…", "Thinking…");
+                if (message.text.isEmpty() || run != null && run.phase.equals(ChatState.QUOTA_PHASE) || tail != null && tail.kind == ChatState.Kind.TOOLS)
+                    return !phase.isEmpty() ? phase : message.status.equals("pending") ? t("等待执行", "Queued") : t("正在处理…", "Working…");
             }
+            return details ? t("执行详情", "Details") : "";
+        }
+        /** Tool events update this control in place without rebuilding the Markdown body. */
+        private void updateFooter(String label, boolean details, boolean copyable, boolean live) {
             if (!label.contentEquals(execution.getText())) execution.setText(label);
             if (execution.isClickable() != details) {
                 execution.setClickable(details); execution.setFocusable(details);
@@ -3043,13 +2985,9 @@ public final class MainActivity extends Activity {
         }
     }
     private void appendSteerLine(SpannableStringBuilder out, String who, String status) {
-        int start = out.length(); out.append(who).append(" · ").append(steerLabel(status));
+        int start = out.length(); out.append(who).append(" · ").append(SteerViews.receipt(status, zh()));
         int color = status.equals("failed") ? ui.rose : status.equals("delivered") ? ui.emerald : ui.dim;
         out.setSpan(new ForegroundColorSpan(color), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-    }
-    private String steerLabel(String status) {
-        return status.equals("delivered") ? t("已送达 Bot 上下文", "Delivered to Bot context") : status.equals("failed")
-                ? t("送达未确认 · 不会自动重发", "Delivery unconfirmed · not automatically resent") : t("已排队 · 尚未送达", "Queued · not yet delivered");
     }
     private List<String> speechBlocks(ChatState.Message value) {
         List<String> blocks = new ArrayList<>();
@@ -3060,11 +2998,6 @@ public final class MainActivity extends Activity {
             if (!speech.trim().isEmpty()) blocks.add(speech);
         }
         return blocks;
-    }
-    private String signature(ChatState.Message value, List<String> blocks) {
-        StringBuilder out = new StringBuilder(value.status).append('|').append(zh());
-        for (String block : blocks) out.append("|t").append(block.length()).append(':').append(block.hashCode());
-        return out.toString();
     }
     private ActivitySummary summarize(ChatState.Run run) {
         List<ActivitySummary.Tool> tools = new ArrayList<>();
@@ -3082,11 +3015,11 @@ public final class MainActivity extends Activity {
         LinearLayout row = ui.row(); row.setPadding(ui.dp(2), ui.dp(7), ui.dp(6), ui.dp(7)); row.setMinimumHeight(ui.dp(38));
         row.addView(ui.glyph("list", ui.dim, 17));
         String text = summary.text(zh()); if (text.isEmpty()) text = t("工具活动", "Tool activity");
-        TextView label = ui.text(text, 14.5f, ui.dim); label.setMaxLines(2); label.setEllipsize(TextUtils.TruncateAt.END); label.setPadding(ui.dp(10), 0, ui.dp(6), 0);
+        TextView label = ui.text(text, 13.5f, ui.muted); label.setPadding(ui.dp(10), 0, ui.dp(6), 0);
         row.addView(label, new LinearLayout.LayoutParams(-2, -2, 1));
         StringBuilder spoken = new StringBuilder(text);
         if (summary.running > 0) { View dot = ui.dot(ui.running, 7, false); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ui.dp(7), ui.dp(7)); p.rightMargin = ui.dp(8); row.addView(dot, p); spoken.append(t("，执行中", ", running")); }
-        if (summary.failed > 0) { TextView failed = ui.single("!" + summary.failed, 12, ui.rose); failed.setPadding(0, 0, ui.dp(6), 0); row.addView(failed); spoken.append(t("，失败 ", ", failed ")).append(summary.failed); }
+        if (summary.failed > 0) { TextView failed = ui.countChip(t("失败 " + summary.failed, summary.failed + " failed"), ui.rose); row.addView(failed); spoken.append(t("，失败 ", ", failed ")).append(summary.failed); }
         if (summary.lines) {
             row.addView(ui.countChip("+" + summary.added, ui.emerald));
             TextView removed = ui.countChip("−" + summary.removed, ui.rose); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2); p.leftMargin = ui.dp(4); row.addView(removed, p);
@@ -3109,6 +3042,7 @@ public final class MainActivity extends Activity {
     /** Rounds with a deferred look-again pending, so a paused read is followed up exactly once. */
     private final Set<String> usageWaiting = new HashSet<>();
     private final Map<String, Boolean> stageOpen = new HashMap<>();
+    private final Map<String, DispatchDiagramView.Place> diagramPlaces = new HashMap<>();
     /** Explicit choices override the newest card's default-open usage section. */
     private final Map<String, Boolean> usageOpen = new HashMap<>();
     /** Conversation totals of totalsScope for the round state totalsStamp; null until read or when unsupported. */
@@ -3125,7 +3059,7 @@ public final class MainActivity extends Activity {
     /** In-place updaters of running durations, so a live sheet is never rebuilt just to move a clock. */
     private final List<Runnable> liveClocks = new ArrayList<>();
     private final List<Runnable> progressRows = new ArrayList<>();
-    private long shownProgressVersion;
+    private long shownProgressVersion, shownPlanVersion;
     private final Map<String, TextView> usageLines = new HashMap<>();
     private final Runnable tasksClock = new Runnable() {
         @Override public void run() {
@@ -3156,6 +3090,13 @@ public final class MainActivity extends Activity {
     private void forgetTasks() { tasksSheet = null; tasksBody = null; liveClocks.clear(); progressRows.clear(); main.removeCallbacks(tasksClock); clockScheduled = false; }
     private void closeTasks() { if (tasksSheet != null) { Dialog sheet = tasksSheet; forgetTasks(); sheet.dismiss(); } }
     private void refreshTasks() { if (tasksSheet != null && tasksBody != null && chat != null && inChat) fillTasks(); }
+    private void streamTasks() {
+        if (tasksSheet == null || tasksBody == null || chat == null || !inChat) return;
+        if (shownPlanVersion != chat.planVersion) { refreshTasks(); return; }
+        if (shownProgressVersion == chat.progressVersion) return;
+        shownProgressVersion = chat.progressVersion;
+        for (Runnable update : progressRows) update.run();
+    }
     private static long epoch(String iso) {
         try { return OffsetDateTime.parse(iso).toEpochSecond(); } catch (Exception ignored) { return -1; }
     }
@@ -3171,9 +3112,7 @@ public final class MainActivity extends Activity {
     private String runTime(JSONObject task, boolean live) {
         if (chat == null) return elapsed(task, live);
         String id = s(task, "id"); long total = 0; boolean any = false, timed = false;
-        List<ChatState.Run> runs = new ArrayList<>();
-        for (ChatState.Run run : chat.runs.values()) if (run.task.equals(id)) runs.add(run);
-        runs.sort((x, y) -> Long.compare(x.firstId, y.firstId));
+        List<ChatState.Run> runs = chat.taskRuns(id);
         for (int i = 0; i < runs.size(); i++) {
             ChatState.Run run = runs.get(i); any = true;
             long from = epoch(run.started);
@@ -3203,26 +3142,21 @@ public final class MainActivity extends Activity {
         int focus = -1;
         if (!focusRound.isEmpty()) for (int i = 0; i < roots.size(); i++) if (s(roots.get(i), "id").equals(focusRound)) focus = i;
         if (focus >= tasksLimit) tasksLimit = focus + 1;
-        int shown = Math.min(roots.size(), tasksLimit), planned = 0;
-        for (List<JSONObject> list : chat.plans.values()) planned += list.size();
+        int shown = Math.min(roots.size(), tasksLimit);
+        shownPlanVersion = chat.planVersion;
         // Rebuild only when something visible changed. Streaming text re-renders the chat many times a
         // second, and replacing these rows under a finger drops the tap; running times tick in place.
         StringBuilder stamp = new StringBuilder().append(usageVersion).append('|').append(stageOpen).append('|').append(usageOpen).append('|')
-                .append(actionsReady()).append('|').append(pendingActions).append('|').append(roots.size()).append('/').append(shown).append('|').append(planned);
+                .append(actionsReady()).append('|').append(pendingActions).append('|').append(roots.size()).append('/').append(shown).append('|').append(rosterVersion);
         for (int i = 0; i < shown; i++) {
             JSONObject root = roots.get(i); String id = s(root, "id");
-            stamp.append('\n').append(id).append(':').append(s(root, "status")).append(':').append(s(root, "updated_at")).append(':').append(s(root, "run_id")).append(':').append(s(root, "phase")).append(':').append(liveRoots.contains(id));
+            stamp.append('\n').append(id).append(':').append(s(root, "status")).append(':').append(s(root, "updated_at")).append(':').append(s(root, "run_id")).append(':').append(s(root, "phase")).append(':').append(root.opt("control")).append(':').append(liveRoots.contains(id)).append(':').append(chat.plans.get(id));
             List<JSONObject> list = members.get(id);
-            if (list != null) for (JSONObject member : list) stamp.append(',').append(s(member, "id")).append(':').append(s(member, "status")).append(':').append(s(member, "updated_at")).append(':').append(s(member, "run_id"));
+            if (list != null) for (JSONObject member : list) stamp.append(',').append(s(member, "id")).append(':').append(s(member, "status")).append(':').append(s(member, "updated_at")).append(':').append(s(member, "run_id")).append(':').append(s(member, "phase")).append(':').append(member.opt("control"));
         }
-        if (stamp.toString().equals(tasksSignature) && body.getChildCount() > 0) {
-            if (shownProgressVersion != chat.progressVersion) {
-                shownProgressVersion = chat.progressVersion;
-                for (Runnable update : progressRows) update.run();
-            }
-            scheduleClock(); return;
-        }
-        tasksSignature = stamp.toString(); body.removeAllViews(); liveClocks.clear(); progressRows.clear();
+        String signature = stamp.toString();
+        if (signature.equals(tasksSignature) && body.getChildCount() > 0) { streamTasks(); scheduleClock(); return; }
+        tasksSignature = signature; body.removeAllViews(); liveClocks.clear(); progressRows.clear();
         shownProgressVersion = chat.progressVersion;
         if (roots.isEmpty()) {
             TextView none = ui.text(t("这个会话还没有任务。", "No tasks in this conversation yet."), 14.5f, ui.dim); none.setGravity(Gravity.CENTER);
@@ -3278,28 +3212,7 @@ public final class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- Token usage
 
-    /** Token counts of a usage payload, or null when absent or inconsistent (never a guessed zero). */
-    private static UsageModel.Tokens tokens(JSONObject value) {
-        if (value == null) return null;
-        for (String key : new String[]{"input", "output", "cache_read", "cache_write", "total"}) if (!(value.opt(key) instanceof Number)) return null;
-        return UsageModel.Tokens.of(value.optLong("input"), value.optLong("output"), value.optLong("cache_read"), value.optLong("cache_write"), value.optLong("total"));
-    }
     private String speedText(UsageModel.Speed speed) { return RunProgressViews.speedText(speed, zh()); }
-    /** Rounds of GET /api/tasks/{root}/conversation-usage; null unless the total equals the sum of its rounds. */
-    private static UsageModel.Conversation parseTotals(JSONObject value, String project) {
-        JSONArray turns = value.optJSONArray("turns");
-        if (turns == null || !project.equals(s(value, "project_id"))) return null;
-        List<UsageModel.Round> rounds = new ArrayList<>();
-        for (int i = 0; i < turns.length(); i++) {
-            JSONObject turn = turns.optJSONObject(i); if (turn == null || s(turn, "task_id").isEmpty()) return null;
-            rounds.add(new UsageModel.Round(s(turn, "task_id"), s(turn, "status"), turn.optBoolean("ready"), turn.optBoolean("complete"),
-                    tokens(turn.optJSONObject("tokens")), turn.optInt("bots"), turn.optInt("known_runs"), turn.optInt("missing_runs"), turn.optInt("partial_runs"), RunProgress.readSpeed(turn.optJSONObject("speed"))));
-        }
-        UsageModel.Conversation parsed = new UsageModel.Conversation(rounds);
-        UsageModel.Tokens reported = tokens(value.optJSONObject("tokens"));
-        if ((reported == null) != (parsed.tokens == null) || (reported != null && reported.total != parsed.tokens.total)) return null;
-        return parsed;
-    }
     private String scopeKey() { return chat == null ? "" : chat.project + "|" + (direct ? "d:" + botId : "c:" + s(conversation, "id")); }
     private void cancelTotalsRetry() { if (totalsRetry != null) { main.removeCallbacks(totalsRetry); totalsRetry = null; } }
     private ChatState totalsOwner;
@@ -3341,7 +3254,7 @@ public final class MainActivity extends Activity {
         call(() -> client.getObject("/api/tasks/" + q(root) + "/conversation-usage"), value -> {
             if (api != client || chat != selected || !scope.equals(totalsScope) || !stamp.equals(totalsLoading)) return;
             totalsLoading = "";
-            UsageModel.Conversation parsed = parseTotals(value, selected.project);
+            UsageModel.Conversation parsed = UsageAnswers.totals(value, selected.project);
             if (parsed == null) { totalsStamp = ""; return; } // Retry on the next task snapshot; never accept inconsistent numbers.
             totals = parsed; totalsStamp = stamp; usageVersion++; totalsCache.put(scope, new Object[]{stamp, parsed});
             // A round the phone already sees as settled can still be draining on the computer.
@@ -3463,7 +3376,7 @@ public final class MainActivity extends Activity {
             TextView loading = ui.text(totalsUnsupported || usageTries.getOrDefault(round == null ? "" : round.task, 0) >= 6 ? t("各 Bot 的明细暂不可用。", "Per-Bot details are unavailable right now.") : t("正在读取各 Bot 的用量…", "Loading per-Bot usage…"), 12.5f, ui.dim);
             loading.setPadding(0, ui.dp(10), 0, 0); box.addView(loading);
         } else {
-            UsageModel.Tokens total = tokens(used.optJSONObject("tokens"));
+            UsageModel.Tokens total = UsageAnswers.tokens(used.optJSONObject("tokens"));
             List<JSONObject> ranked = new ArrayList<>();
             for (int i = 0; i < bots.length(); i++) if (bots.optJSONObject(i) != null) ranked.add(bots.optJSONObject(i));
             ranked.sort((a, b) -> Long.compare(botAmount(b), botAmount(a)));
@@ -3503,7 +3416,7 @@ public final class MainActivity extends Activity {
         return box;
     }
     private static UsageModel.Tokens botTokens(JSONObject bot) {
-        return bot.optInt("known_runs") > 0 || bot.optInt("runs") == 0 ? tokens(bot.optJSONObject("tokens")) : null;
+        return bot.optInt("known_runs") > 0 || bot.optInt("runs") == 0 ? UsageAnswers.tokens(bot.optJSONObject("tokens")) : null;
     }
     private static long botAmount(JSONObject bot) { UsageModel.Tokens value = botTokens(bot); return value == null ? -1 : value.total; }
     @android.annotation.SuppressLint("WrongConstant") // Layout.BREAK_STRATEGY_SIMPLE == LineBreaker's; LineBreaker is API 29+, minSdk is 26.
@@ -3544,15 +3457,7 @@ public final class MainActivity extends Activity {
         List<String> names = new ArrayList<>(); List<List<JSONObject>> stageTasks = new ArrayList<>(); List<List<TeamStages.Work>> stageWorks = new ArrayList<>();
         Set<String> placed = new HashSet<>();
         for (int p = 0; p < plans.size(); p++) {
-            JSONArray items = plans.get(p).optJSONArray("tasks"); if (items == null) continue;
-            List<TeamStages.Work> works = new ArrayList<>();
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i); if (item == null) continue;
-                List<String> deps = new ArrayList<>(); JSONArray raw = item.optJSONArray("depends_on");
-                if (raw != null) for (int d = 0; d < raw.length(); d++) deps.add(raw.optString(d));
-                works.add(new TeamStages.Work(s(item, "key"), s(item, "task_id"), s(item, "assigned_employee_id"), s(item, "title"), s(item, "kind"), deps));
-            }
-            List<List<TeamStages.Work>> columns = TeamStages.stages(works);
+            List<List<TeamStages.Work>> columns = TeamStages.stages(TeamStages.works(plans.get(p).optJSONArray("tasks")));
             for (int c = 0; c < columns.size(); c++) {
                 boolean review = true; for (TeamStages.Work work : columns.get(c)) if (!work.review()) review = false;
                 String label = (plans.size() > 1 ? t("第 " + (p + 1) + " 批 · ", "Batch " + (p + 1) + " · ") : "") + (review ? t("审查", "Review") : t("第 " + (c + 1) + " 步", "Step " + (c + 1)));
@@ -3577,7 +3482,7 @@ public final class MainActivity extends Activity {
         if (chat != null && chat.turnNumber(rootId) > 0) number = chat.turnNumber(rootId) - 1; // absolute, whatever part of the chat is loaded
         UsageModel.Tokens spent = null; boolean settled = false, exact = false;
         if (!live && round != null) { settled = round.ready; spent = round.tokens; exact = round.complete; }
-        else if (ready) { settled = true; spent = used.has("tokens") ? tokens(used.optJSONObject("tokens")) : null; exact = spent != null && used.optBoolean("complete"); }
+        else if (ready) { settled = true; spent = used.has("tokens") ? UsageAnswers.tokens(used.optJSONObject("tokens")) : null; exact = spent != null && used.optBoolean("complete"); }
 
         LinearLayout card = ui.card(16); LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2); cardParams.bottomMargin = ui.dp(12); card.setLayoutParams(cardParams);
         LinearLayout head = ui.row();
@@ -3596,7 +3501,7 @@ public final class MainActivity extends Activity {
                 && (s(root, "phase").isEmpty() || s(root, "phase").equals("queued") || ChatState.QUEUE_PHASES.contains(s(root, "phase")));
         String duration = queued ? t("等待执行", "Queued") : elapsed(root, live);
         LinearLayout timeRow = factRow(kind, duration.isEmpty() ? "—" : duration); card.addView(timeRow);
-        if (live && !queued) { TextView clock = (TextView) timeRow.getChildAt(1); liveClocks.add(() -> { String now = elapsed(root, true); if (!now.isEmpty()) clock.setText(now); }); }
+        if (live && !queued) { TextView clock = (TextView) timeRow.getChildAt(1); liveClocks.add(() -> { String now = elapsed(root, true); if (!now.isEmpty() && !now.contentEquals(clock.getText())) clock.setText(now); }); }
         StringBuilder summary = new StringBuilder();
         for (JSONObject plan : plans) if (!s(plan, "summary").isEmpty()) { if (summary.length() > 0) summary.append('\n'); summary.append(s(plan, "summary")); }
         if (summary.length() == 0 && !title.equals(s(root, "description"))) summary.append(s(root, "description"));
@@ -3604,6 +3509,10 @@ public final class MainActivity extends Activity {
             TextView description = ui.text(summary.toString().trim(), 14, ui.muted); description.setLineSpacing(0, 1.45f); description.setMaxLines(6); description.setEllipsize(TextUtils.TruncateAt.END);
             description.setPadding(0, ui.dp(10), 0, ui.dp(2)); card.addView(description);
         }
+        ChatState selected = chat;
+        DispatchDiagramView.add(card, ui, zh(), DispatchDiagram.batches(root, plans, members, chat.tasks, this::name, zh()),
+                diagramPlaces.computeIfAbsent(rootId, key -> new DispatchDiagramView.Place()), live || first, this::role,
+                id -> chat == selected ? selected.inspectionRun(selected.tasks.get(id)) : null, this::activityDetails, progressRows);
         if (!stageTasks.isEmpty()) {
             card.addView(ui.sectionTitle(t("执行流程", "Execution pipeline")));
             for (int i = 0; i < stageTasks.size(); i++) card.addView(stageView(rootId + ":" + i, names.get(i), stageWorks.get(i), stageTasks.get(i), live || first, i + 1 < stageTasks.size()));
@@ -3667,7 +3576,7 @@ public final class MainActivity extends Activity {
             String stateLabel = status.isEmpty() ? t("待确认", "Unconfirmed") : status.equals("interrupted") || status.equals("cancelled") ? t("已停止", "Stopped") : statusLabel(status);
             String who = name(employee) + " · " + stateLabel;
             TextView meta = ui.text(who, 12, status.equals("failed") ? ui.rose : ui.muted); meta.setPadding(0, ui.dp(3), 0, 0); labels.addView(meta);
-            Runnable update = () -> { String time = runningTask || ChatState.terminal(status) ? runTime(task, runningTask) : ""; meta.setText(time.isEmpty() ? who : who + " · " + time); };
+            Runnable update = () -> { String time = runningTask || ChatState.terminal(status) ? runTime(task, runningTask) : ""; String label = time.isEmpty() ? who : who + " · " + time; if (!label.contentEquals(meta.getText())) meta.setText(label); };
             update.run(); if (runningTask) liveClocks.add(update);
             row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
             bindRunProgress(row, labels, task);
@@ -3689,13 +3598,7 @@ public final class MainActivity extends Activity {
         progressRows.add(RunProgressViews.bind(ui, zh(), row, labels, s(task, "status").equals("running"),
                 () -> chat == selected ? selected.inspectionRun(selected.tasks.get(id)) : null, this::activityDetails));
     }
-    private String statusLabel(String status) {
-        switch (status) {
-            case "completed": return t("已完成", "Completed"); case "failed": return t("执行失败", "Failed");
-            case "cancelled": case "interrupted": return t("已停止 · 未完成内容", "Stopped · Work in progress");
-            case "pending": return t("等待执行", "Queued"); default: return t("执行中", "Running");
-        }
-    }
+    private String statusLabel(String status) { return ChatPhase.status(status, zh()); }
     private void copy(String text) { if (text == null || text.isEmpty()) return; ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BotsTeam", text)); toast(t("已复制", "Copied")); }
     private void openLink(String url) {
         if (!url.matches("(?i)^https?://.*")) {
@@ -3722,71 +3625,70 @@ public final class MainActivity extends Activity {
             JSONObject owner = chat.tasks.get(run.task), root = chat.tasks.get(chat.root(run.task));
             if (owner == null || !chat.belongs(root, s(conversation, "id"), botId, direct)) return null;
             String status = run.status.isEmpty() ? s(owner, "status") : run.status;
-            return new ChatState.Message(key, run.task, run.id, false, run.reply.isEmpty() ? run.text.toString() : run.reply,
+            return new ChatState.Message(key, run.task, run.id, false, "",
                     s(owner, "assigned_employee_id"), status, run).member(!direct && owner != root).at(run.time);
         }
-        for (ChatState.Message message : chat.messages(s(conversation, "id"), botId, direct, zh())) if (message.key.equals(key)) return message;
         return null;
     }
     private void activityDetails(String key) {
         ChatState.Message message = findMessage(key); if (message == null) return;
         closeDetail();
-        detailKey = key; detailBody = ui.column(0); detailBody.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(24));
+        detailKey = key; detailBody = new ExecutionDetail(ui, zh());
         Dialog sheet = ui.sheet(t("执行详情", "Execution details"), detailBody, true);
         detailSheet = sheet;
-        sheet.setOnDismissListener(dialog -> { if (detailSheet == sheet) { detailSheet = null; detailBody = null; detailKey = ""; } });
+        sheet.setOnDismissListener(dialog -> { if (detailSheet == sheet) { detailSheet = null; detailBody = null; detailKey = ""; thoughts.clear(); } });
         fillDetail(message); detailSheet.show();
     }
-    private void closeDetail() { if (detailSheet != null) { Dialog sheet = detailSheet; detailSheet = null; detailBody = null; detailKey = ""; sheet.dismiss(); } }
+    private void closeDetail() { if (detailSheet != null) { Dialog sheet = detailSheet; detailSheet = null; detailBody = null; detailKey = ""; thoughts.clear(); sheet.dismiss(); } }
     private void refreshDetail() {
         if (detailSheet == null || detailBody == null || detailKey.isEmpty()) return;
-        ChatState.Message message = findMessage(detailKey); if (message != null) fillDetail(message);
+        ChatState.Message message = findMessage(detailKey); if (message != null) fillDetail(message); else closeDetail();
     }
+    private void changeDetail() { if (detailBody != null) { detailBody.changed(); refreshDetail(); } }
+    private final ExecutionDetail.Render detailRows = new ExecutionDetail.Render() {
+        public View summary(ChatState.Run run) { return activitySummary(run); }
+        public View thought(ChatState.Run run, ChatState.Segment segment, boolean live) { return thinkingRow(run, segment, live); }
+        public View tool(String task, String call, String key, JSONObject tool, String time) { return toolRow(task, call, key, tool, time); }
+    };
     private void fillDetail(ChatState.Message message) {
-        LinearLayout content = detailBody; content.removeAllViews();
+        ExecutionDetail body = detailBody; ChatState.Run run = message.run;
+        boolean live = !ChatState.terminal(message.status), stoppable = live && canStopRun(message.task, message.runId);
+        String brief = message.member ? s(chat.tasks.get(message.task), "title") : "";
+        if (body.heading.changed(message.employee, name(message.employee), role(message.employee), message.status, message.time, brief, stoppable)) {
+            body.header.removeAllViews(); detailHeader(body.header, message, brief, stoppable);
+        }
+        RunProgress progress = run.progress; String checklistKey = run.key + ":checklist";
+        boolean open = expandedCalls.contains(checklistKey);
+        if (body.metrics.changed(progress.steps, progress.tokens, progress.speed, live, open)) {
+            body.progress.removeAllViews();
+            RunProgressViews.detail(ui, zh(), body.progress, progress, live, open, () -> {
+                if (!expandedCalls.remove(checklistKey)) expandedCalls.add(checklistKey);
+                refreshDetail();
+            });
+        }
+        body.bind(run, live, expandedCalls, detailRows);
+    }
+    private void detailHeader(LinearLayout content, ChatState.Message message, String brief, boolean stoppable) {
         LinearLayout header = ui.row(); header.setPadding(ui.dp(2), 0, 0, 0); header.addView(avatar(message.employee, 36));
         LinearLayout labels = ui.column(0); labels.setPadding(ui.dp(10), 0, 0, 0);
         labels.addView(ui.strong(name(message.employee), 15));
-        TextView status = ui.single(statusLabel(message.status) + (clock(message.time).isEmpty() ? "" : " · " + clock(message.time)), 12, ChatState.terminal(message.status) ? ui.dim : ui.emerald);
+        int tone = message.status.equals("failed") ? ui.rose : ChatState.terminal(message.status) ? ui.dim : ui.emerald;
+        String at = clock(message.time);
+        TextView status = ui.single(statusLabel(message.status) + (at.isEmpty() ? "" : " · " + at), 12, tone);
         status.setPadding(0, ui.dp(2), 0, 0); labels.addView(status);
         header.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         if (!ChatState.terminal(message.status)) {
             TextView stop = ui.button(t("停止", "Stop"), NativeUi.Kind.DANGER, () -> stopRun(message.task, message.runId));
-            stop.setEnabled(canStopRun(message.task, message.runId)); stop.setAlpha(stop.isEnabled() ? 1f : .45f);
+            stop.setEnabled(stoppable); stop.setAlpha(stop.isEnabled() ? 1f : .45f);
             ui.setStartIcon(stop, "stop", ui.rose, 14); stop.setCompoundDrawablePadding(ui.dp(5)); stop.setMinHeight(ui.dp(36)); stop.setPadding(ui.dp(10), 0, ui.dp(12), 0);
             stop.setContentDescription(t("停止此任务", "Stop this task"));
             header.addView(stop, new LinearLayout.LayoutParams(-2, ui.dp(36)));
         }
         content.addView(header); ui.gap(content, 12);
-        JSONObject task = chat == null ? null : chat.tasks.get(message.task);
-        String brief = s(task, "title");
-        if (!brief.isEmpty() && message.member) {
+        if (!brief.isEmpty()) {
             TextView title = ui.text(brief, 13, ui.muted); title.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9)); title.setBackground(ui.shape(ui.dark ? ui.cardSubtle : ui.hover, 14)); title.setMaxLines(4); title.setEllipsize(TextUtils.TruncateAt.END);
             content.addView(title, new LinearLayout.LayoutParams(-1, -2)); ui.gap(content, 10);
         }
-        ChatState.Run run = chat == null ? message.run : chat.runs.get(message.task + ":" + message.runId);
-        if (run == null) run = message.run;
-        String checklistKey = message.task + ":" + message.runId + ":checklist";
-        boolean hasProgress = run != null && RunProgressViews.detail(ui, zh(), content, run.progress,
-                !ChatState.terminal(message.status), expandedCalls.contains(checklistKey), () -> {
-                    if (!expandedCalls.remove(checklistKey)) expandedCalls.add(checklistKey);
-                    refreshDetail();
-                });
-        if (run == null || (run.thinkingChars == 0 && run.tools.isEmpty())) {
-            if (hasProgress) return;
-            TextView none = ui.text(t("此任务暂无可用的执行记录。", "No execution records for this task yet."), 13.5f, ui.dim); none.setPadding(0, ui.dp(10), 0, 0); content.addView(none); return;
-        }
-        if (!run.tools.isEmpty()) content.addView(activitySummary(run));
-        // One timeline per Run: each thought and each tool call at its first recorded event, in event order.
-        for (ChatState.Segment segment : run.segments) {
-            if (segment.kind == ChatState.Kind.THOUGHT) content.addView(thinkingRow(run, segment,
-                    !ChatState.terminal(message.status) && run.thinkingNow(segment)));
-            else if (segment.calls != null) for (String call : segment.calls) {
-                String time = run.callTimes.get(call);
-                content.addView(toolRow(run.task, call, run.key + ":" + call, run.tools.get(call), time == null ? segment.time : time));
-            }
-        }
-        if (run.truncated) { TextView note = ui.text(t("预览超过手机端上限，已截断；完整记录请在电脑端查看。", "Preview exceeded the mobile limit; see the computer for the full record."), 12, ui.amber); note.setPadding(0, ui.dp(10), 0, 0); content.addView(note); }
     }
     private static String thoughtKey(ChatState.Run run, ChatState.Segment segment) { return run.key + ":thought:" + segment.order; }
     private View thinkingRow(ChatState.Run run, ChatState.Segment segment, boolean live) {
@@ -3796,15 +3698,16 @@ public final class MainActivity extends Activity {
         box.setBackground(detailCard()); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.bottomMargin = ui.dp(8); box.setLayoutParams(p);
         LinearLayout head = ui.row(); head.setMinimumHeight(ui.dp(40)); head.setPadding(ui.dp(12), 0, ui.dp(8), 0);
         head.addView(ui.glyph(open ? "chevron_down" : "chevron_right", ui.dim, 14));
-        String title = live ? t("思考中…", "Thinking…") : t("思考", "Thought");
+        String title = (live ? t("思考中…", "Thinking…") : t("思考", "Thought")) + (segment.ranges == null ? "" : " · " + segment.chars + t(" 字", " chars"));
         TextView label = ui.single(title, 14, ui.muted); label.setPadding(ui.dp(8), 0, ui.dp(10), 0); head.addView(label);
         String stamp = clock(segment.time, true);
         if (!stamp.isEmpty()) head.addView(ui.single(stamp, 12, ui.dim));
         head.setContentDescription(title + (stamp.isEmpty() ? "" : " · " + stamp) + (open ? t("，收起", ", collapse") : t("，展开", ", expand")));
-        ui.press(head, 0, 8); head.setOnClickListener(view -> { if (!expandedCalls.remove(key)) expandedCalls.add(key); refreshDetail(); });
+        ui.press(head, 0, 8); head.setOnClickListener(view -> { if (!expandedCalls.remove(key)) expandedCalls.add(key); changeDetail(); });
         box.addView(head);
         if (open) {
-            TextView body = ui.text(segment.text.toString().trim(), ui.reading.chat(14), ui.muted);
+            TextView body = ui.text(segment.ranges == null || chat == null || chat.sync == null ? segment.text.toString().trim() : thoughts.text(chat.sync, key, run, segment, live, zh()), ui.reading.chat(14), ui.muted);
+            if (segment.ranges != null) body.setOnClickListener(view -> { if (thoughts.retry(key)) changeDetail(); });
             body.setLineSpacing(0, 1.4f); body.setPadding(ui.dp(24), 0, ui.dp(8), ui.dp(8)); body.setTextIsSelectable(true); box.addView(body);
         }
         return box;
@@ -3812,16 +3715,25 @@ public final class MainActivity extends Activity {
     private View toolRow(String taskId, String callId, String key, JSONObject tool, String time) {
         boolean open = expandedCalls.contains(key), running = s(tool, "type").equals("tool_execution_start"), failed = tool.optBoolean("isError");
         boolean unconfirmed = !running && !failed && tool.optBoolean("outcomeUnconfirmed");
+        boolean issue = ExecutionDetail.issue(tool);
         JSONObject args = tool.optJSONObject("args"); String name = s(tool, "toolName");
         String target = s(args, "command"); if (target.isEmpty()) target = s(args, "path"); if (target.isEmpty()) target = s(args, "pattern");
         if (target.isEmpty()) target = s(args, "query"); if (target.isEmpty()) target = s(args, "title");
         if (target.isEmpty()) target = s(args, "url"); if (target.isEmpty()) target = s(args, "action"); // Browser rows: page address (origin+path), else the action
+        JSONArray items = tool.optJSONArray("toolItems");
+        if (target.isEmpty()) target = s(args, "operation");
+        if (target.isEmpty()) target = s(args, "include");
+        if (items != null && items.length() > 0) {
+            String path = s(items.optJSONObject(0), "path");
+            if (target.isEmpty()) target = path;
+            else if (!target.equals(path)) target += " · " + path;
+        } else if (name.equals("read_batch")) target = t("未记录文件明细", "File details not recorded");
         if (target.isEmpty() && (name.equals("read") || name.equals("write") || name.equals("edit"))) target = t("未知文件", "Unknown file");
         LinearLayout box = ui.column(0); box.setBackground(detailCard());
         LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, -2); boxParams.bottomMargin = ui.dp(8); box.setLayoutParams(boxParams);
         LinearLayout head = ui.row(); head.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         if (running) head.addView(ui.dot(ui.emerald, 7, true), new LinearLayout.LayoutParams(ui.dp(14), ui.dp(7)));
-        else head.addView(ui.glyph(failed || unconfirmed ? "warning" : "check", failed ? ui.rose : unconfirmed ? ui.dim : ui.emerald, 14));
+        else head.addView(ui.glyph(issue ? "warning" : "check", failed ? ui.rose : issue ? ui.amber : ui.emerald, 14));
         LinearLayout labels = ui.column(0); labels.setPadding(ui.dp(9), 0, ui.dp(6), 0);
         LinearLayout first = ui.row();
         String toolTitle = ActivitySummary.title(name, zh());
@@ -3830,24 +3742,42 @@ public final class MainActivity extends Activity {
         if (!stamp.isEmpty()) { TextView at = ui.single(stamp, 11.5f, ui.dim); at.setPadding(0, 0, ui.dp(8), 0); first.addView(at); }
         JSONObject changes = tool.optJSONObject("changes");
         String trailing = unconfirmed ? t("结果未确认", "Outcome unconfirmed") : changes != null ? "+" + changes.optLong("added") + " −" + changes.optLong("removed") : tool.has("exitCode") ? getString(R.string.tool_exit_code, tool.optInt("exitCode")) : "";
-        if (!trailing.isEmpty()) { TextView meta = ui.single(trailing, 11.5f, failed ? ui.rose : ui.dim); meta.setTypeface(android.graphics.Typeface.MONOSPACE); first.addView(meta); }
+        if (!running && !failed && !unconfirmed && tool.has("batchItems") && tool.has("batchComplete"))
+            trailing = tool.optInt("batchComplete") + "/" + tool.optInt("batchItems") + t(" 完整", " complete");
+        else if (!failed && !unconfirmed && tool.optBoolean("resultIncomplete")) trailing = t("不完整", "Incomplete");
         labels.addView(first);
+        if (!trailing.isEmpty()) {
+            TextView meta = ui.text(trailing, 12, failed ? ui.rose : issue ? ui.amber : ui.dim);
+            meta.setPadding(0, ui.dp(3), 0, 0); labels.addView(meta);
+        }
         if (!target.isEmpty()) {
             TextView detail = ui.mono(target.replace('\n', ' '), 11.5f, ui.dim); detail.setSingleLine(true);
             detail.setEllipsize(s(args, "command").isEmpty() ? TextUtils.TruncateAt.START : TextUtils.TruncateAt.END); detail.setPadding(0, ui.dp(2), 0, 0); labels.addView(detail);
         }
         head.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
         head.addView(ui.glyph(open ? "chevron_down" : "chevron_right", ui.dim, 13));
-        ui.press(head, 0, 16); head.setOnClickListener(view -> { if (!expandedCalls.remove(key)) expandedCalls.add(key); refreshDetail(); });
-        head.setContentDescription(toolTitle + (target.isEmpty() ? "" : " · " + target) + (open ? t(" · 已展开", " · expanded") : ""));
+        ui.press(head, 0, 16); head.setOnClickListener(view -> { if (!expandedCalls.remove(key)) expandedCalls.add(key); changeDetail(); });
+        String outcome = failed ? t("失败", "Failed") : running ? t("执行中", "Running") : issue && trailing.isEmpty() ? t("不完整", "Incomplete") : "";
+        head.setContentDescription(toolTitle + (target.isEmpty() ? "" : " · " + target) + (outcome.isEmpty() ? "" : " · " + outcome)
+                + (trailing.isEmpty() ? "" : " · " + trailing) + (open ? t(" · 已展开", " · expanded") : ""));
         box.addView(head);
         if (open) {
             LinearLayout more = ui.column(0); more.setPadding(ui.dp(33), 0, ui.dp(10), ui.dp(10));
-            if (args != null) for (String field : new String[]{"command", "path", "pattern", "glob", "query", "title", "action", "url", "assigned_employee_id", "offset", "limit"}) {
+            if (args != null) for (String field : new String[]{"command", "path", "pattern", "glob", "query", "title", "action", "url", "assigned_employee_id", "offset", "limit", "operation", "include"}) {
                 String valueText = s(args, field); if (valueText.isEmpty()) continue;
                 TextView k = ui.single(fieldLabel(field), 11, ui.dim); k.setPadding(0, ui.dp(4), 0, ui.dp(2)); more.addView(k);
                 TextView v = ui.mono(field.equals("assigned_employee_id") ? name(valueText) : valueText.replace("\n[bounded]", "\n…"), 12, ui.ink); v.setTextIsSelectable(true); more.addView(v);
             }
+            if (items != null) for (int i = 0; i < Math.min(32, items.length()); i++) {
+                JSONObject item = items.optJSONObject(i);
+                String status = ActivitySummary.itemStatus(s(item, "status"), zh()), path = s(item, "path"), lines = s(item, "lines");
+                if (status.isEmpty() || path.isEmpty()) continue;
+                TextView label = ui.single(status, 11, "error".equals(s(item, "status")) ? ui.rose : ui.dim);
+                label.setPadding(0, ui.dp(6), 0, ui.dp(2)); more.addView(label);
+                TextView value = ui.mono(path + (lines.isEmpty() ? "" : " · L" + lines), 12, ui.ink);
+                value.setTextIsSelectable(true); more.addView(value);
+            }
+            if (tool.optBoolean("itemsClipped")) more.addView(ui.text(t("仅保留了部分明细。", "Only some items were recorded."), 12, ui.dim));
             String summary = s(tool, "summary");
             if (!summary.isEmpty()) {
                 TextView k = ui.single(t("结果", "Result"), 11, ui.dim); k.setPadding(0, ui.dp(8), 0, ui.dp(3)); more.addView(k);
@@ -3858,7 +3788,7 @@ public final class MainActivity extends Activity {
             if (name.equals("bash") || name.equals("powershell")) {
                 TextView fetch = ui.button(running ? t("查看当前输出", "View current output") : t("查看命令输出", "View command output"), NativeUi.Kind.SUBTLE,
                         () -> loadCommandOutput(taskId, callId));
-                more.addView(fetch);
+                ui.gap(more, 8); more.addView(fetch);
             }
             if (more.getChildCount() == 0) { TextView none = ui.text(t("没有可展示的参数或结果。", "No parameters or result to show."), 12, ui.dim); more.addView(none); }
             box.addView(more);
@@ -3990,6 +3920,7 @@ public final class MainActivity extends Activity {
     private android.graphics.drawable.Drawable detailCard() { return ui.dark ? ui.outline(ui.cardSubtle, ui.borderSubtle, 16) : ui.shape(ui.cardSubtle, 16); }
     private String fieldLabel(String field) {
         switch (field) {
+            case "operation": return t("操作", "Operation"); case "include": return t("检查项", "Include");
             case "command": return t("命令", "Command"); case "path": return t("路径", "Path"); case "pattern": return t("模式", "Pattern");
             case "glob": return "Glob"; case "query": return t("查询", "Query"); case "title": return t("标题", "Title");
             case "assigned_employee_id": return t("成员", "Member"); case "offset": return t("起始行", "Offset"); case "limit": return t("行数", "Limit");
@@ -4197,30 +4128,8 @@ public final class MainActivity extends Activity {
             inbox.addView(retry);
         }
         for (JSONObject value : permissions) {
-            String id = s(value, "id"); LinearLayout card = inboxCard(ui.amber);
-            LinearLayout head = ui.row(); ImageView shield = ui.glyph("shield", ui.amber, 16); shield.setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(5));
-            shield.setBackground(ui.shape(NativeUi.alpha(ui.amber, .14f), 13)); head.addView(shield, new LinearLayout.LayoutParams(ui.dp(26), ui.dp(26)));
-            TextView title = ui.single(getString(R.string.member_needs_approval, name(s(value, "employee_id"))), 13.5f, ui.ink); title.setTypeface(NativeUi.medium()); title.setPadding(ui.dp(8), 0, 0, 0);
-            head.addView(title, new LinearLayout.LayoutParams(0, -2, 1)); card.addView(head); ui.gap(card, 6);
-            String capabilityLabel = PermissionModes.title(s(value, "capability"), zh());
-            TextView capability = ui.mono(capabilityLabel + " · " + s(value, "resource"), 12, ui.muted); capability.setTextIsSelectable(true); card.addView(capability);
-            if (!s(value, "reason").isEmpty()) { TextView reason = ui.text(s(value, "reason"), 13, ui.muted); reason.setPadding(0, ui.dp(4), 0, 0); card.addView(reason); }
-            TextView note = ui.text(t("操作以电脑当前账号执行，不是沙箱。", "Runs as the computer account; not a sandbox."), 11, ui.dim); note.setPadding(0, ui.dp(4), 0, 0); card.addView(note);
-            ui.gap(card, 10);
-            LinearLayout actions = ui.row();
-            TextView deny = ui.button(t("拒绝", "Deny"), NativeUi.Kind.SUBTLE, () -> resolvePermission(value, false, false));
-            // allowed_scopes ["once"] (e.g. a push or sudo approval) never offers a project-wide grant; older computers omit it.
-            boolean projectScope = PermissionModes.projectScopeAllowed(value);
-            if (!projectScope) { TextView once = ui.text(t("此项操作只能逐次批准。", "This can only be approved once at a time."), 11, ui.dim); once.setPadding(0, ui.dp(4), 0, 0); card.addView(once); ui.gap(card, 6); }
-            TextView always = !projectScope ? null : ui.button(t("本项目", "Project"), NativeUi.Kind.SUBTLE, () -> confirm(t("持续授权此项目？", "Allow for this project?"), capabilityLabel + "\n" + t("后续操作将按保存的项目策略自动放行，可在输入框下方的「项目权限」中撤销。", "Future operations use the saved project policy. Revoke it under Project permissions below the composer."), () -> resolvePermission(value, true, true)));
-            TextView allow = ui.button(t("允许一次", "Allow once"), NativeUi.Kind.PRIMARY, () -> resolvePermission(value, true, false));
-            TextView[] buttons = always == null ? new TextView[]{deny, allow} : new TextView[]{deny, always, allow};
-            for (int i = 0; i < buttons.length; i++) {
-                TextView action = buttons[i]; action.setEnabled(allowPermissions && !pendingActions.contains(id)); action.setAlpha(action.isEnabled() ? 1f : .5f); action.setTextSize(13);
-                action.setPadding(ui.dp(6), 0, ui.dp(6), 0); LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ui.dp(40), 1); if (i < buttons.length - 1) params.rightMargin = ui.dp(6);
-                actions.addView(action, params);
-            }
-            card.addView(actions); inbox.addView(card);
+            LinearLayout card = inboxCard(ui.amber); inbox.addView(card);
+            ApprovalCard.fill(card, ui, zh(), value, getString(R.string.member_needs_approval, name(s(value, "employee_id"))), allowPermissions && !pendingActions.contains(s(value, "id")), sshProject(), approvals);
         }
         for (JSONObject value : questions) {
             String id = s(value, "id"); LinearLayout card = inboxCard(ui.accent);
@@ -4253,6 +4162,17 @@ public final class MainActivity extends Activity {
         boolean banner = sshBanner();
         inboxScroll.setVisibility(permissions.isEmpty() && questions.isEmpty() && plans.isEmpty() && !degraded && !sudo && !banner ? View.GONE : View.VISIBLE); resizeInbox();
     }
+    private final Set<String> expiredApprovals = new HashSet<>();
+    private final ApprovalCard.Host approvals = new ApprovalCard.Host() {
+        @Override public void resolve(JSONObject request, boolean allow, boolean persistent) { resolvePermission(request, allow, persistent); }
+        @Override public void confirm(String title, String message, Runnable done) { MainActivity.this.confirm(title, message, done); }
+        // The computer alone expires a request: read its list once more, and the card goes when that says so.
+        @Override public void expired(JSONObject request) {
+            if (expiredApprovals.add(s(request, "id"))) main.postDelayed(() -> { if (chat != null) readInbox(chat, true, true); }, 1000);
+        }
+        @Override public void resized() { resizeInbox(); }
+        @Override public long now() { ApiClient client = api; return client == null ? System.currentTimeMillis() : client.serverNow(); }
+    };
     private LinearLayout inboxCard(int accent) {
         LinearLayout card = ui.column(0); card.setPadding(ui.dp(16), ui.dp(14), ui.dp(14), ui.dp(14));
         card.setBackground(ui.dark ? ui.outline(ui.card, NativeUi.alpha(accent, .45f), 20) : ui.shape(ui.pill, 20)); ui.floating(card, 2);
@@ -4280,6 +4200,7 @@ public final class MainActivity extends Activity {
     private void resolvePermission(JSONObject value, boolean allow, boolean persistent) {
         String id = s(value, "id"); if (pendingActions.contains(id) || api == null || !currentPrompt(value, true)) return;
         if (persistent && !PermissionModes.projectScopeAllowed(value)) return; // the computer accepts this approval only once
+        if (allow && ApprovalTimer.secondsLeft(s(value, "expires_at"), approvals.now()) == 0) { showNotice(t("授权已过期，未提交。", "This approval expired; nothing was sent."), true); return; }
         ApiClient client = api; ChatState selected = chat; pendingActions.add(id); renderInbox();
         call(() -> client.send("POST", "/api/permissions/" + q(id) + "/resolve", object("allow", allow, "scope", persistent ? "project" : "once")), result -> {
             pendingActions.remove(id); if (currentProject(selected)) { haptic(true); selected.permissions.changed(); selected.permissions.rows.remove(id); renderInbox(); readInbox(chat, true, true); if (allow && persistent) loadPolicy(); }
@@ -4296,12 +4217,7 @@ public final class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- Project permission mode (as desktop web/permissions.js)
 
-    /** Workspace root shown to the user: the local folder, or the canonical remote root of an SSH project. */
-    private static String workRoot(JSONObject value) {
-        if (value == null) return "";
-        JSONObject workspace = value.optJSONObject("workspace");
-        return workspace != null && SshState.remote(s(workspace, "kind")) ? s(workspace, "canonical_root") : s(value, "root_path");
-    }
+    private static String workRoot(JSONObject value) { return SshState.workRoot(value); }
     /** Loop-owned and archived conversations may look at the policy but not change it. */
     private boolean readOnlyChat() { return loopChat() || (!direct && conversation != null && conversation.optBoolean("archived")); }
     private static void lock(View view, boolean locked) { view.setEnabled(!locked); view.setAlpha(locked ? .5f : 1f); }
@@ -4871,10 +4787,10 @@ public final class MainActivity extends Activity {
     /** Floating header: a circle at the left, a centred white title pill, circles at the right. */
     private FrameLayout floatingHeader(View leading, String title, String subtitle, Runnable titleClick, View... actions) {
         FrameLayout header = new FrameLayout(this); header.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4)); header.setClipToPadding(false);
-        LinearLayout left = ui.row(); left.addView(leading); header.addView(left, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        LinearLayout left = ui.row(); left.addView(leading);
         LinearLayout right = ui.row(); for (View action : actions) right.addView(action);
-        header.addView(right, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
-        LinearLayout pill = ui.column(0); pill.setGravity(Gravity.CENTER); pill.setPadding(ui.dp(18), ui.dp(6), ui.dp(18), ui.dp(6));
+        int inset = ui.dp(titleClick == null ? 18 : 12);
+        LinearLayout pill = ui.column(0); pill.setGravity(Gravity.CENTER); pill.setPadding(inset, ui.dp(6), inset, ui.dp(6));
         pill.setMinimumHeight(ui.dp(44));
         TextView heading = ui.single(title, 15, ui.ink); heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); heading.setGravity(Gravity.CENTER);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
@@ -4886,7 +4802,17 @@ public final class MainActivity extends Activity {
         if (titleClick != null) { ui.press(pill, ui.pillBackground(22), 22); pill.setOnClickListener(view -> titleClick.run()); }
         else pill.setBackground(ui.pillBackground(22));
         ui.floating(pill, 3);
-        int side = Math.max(1, Math.max(actions.length, 1)) * ui.dp(50) + ui.dp(4);
+        if (titleClick != null) {
+            // The running ring only takes title space on its own side, and only while visible.
+            LinearLayout bar = ui.row(); bar.setClipChildren(false); bar.setTag(sub);
+            LinearLayout lane = ui.row(); lane.setGravity(Gravity.CENTER); lane.setClipChildren(false);
+            lane.setPadding(ui.dp(4), 0, ui.dp(4), 0); lane.setClipToPadding(false); lane.addView(pill);
+            bar.addView(left); bar.addView(lane, new LinearLayout.LayoutParams(0, -2, 1)); bar.addView(right);
+            header.addView(bar, new FrameLayout.LayoutParams(-1, -2)); return header;
+        }
+        header.addView(left, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        header.addView(right, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
+        int side = Math.max(actions.length, 1) * ui.dp(50) + ui.dp(4);
         FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
         pillParams.setMargins(side, ui.dp(4), side, ui.dp(6)); header.addView(pill, pillParams);
         return header;
@@ -5040,7 +4966,7 @@ public final class MainActivity extends Activity {
             detail.setTextColor(ui.rose);
             ConnectionPolicy.Problem problem = ConnectionPolicy.classify(error);
             detail.setText(problem == ConnectionPolicy.Problem.REJECTED && error instanceof ApiClient.Failure && ((ApiClient.Failure) error).status > 0
-                    ? t("服务器拒绝 (HTTP ", "Server rejected (HTTP ") + ((ApiClient.Failure) error).status + ")" : problemText(problem, SecurityRules.isLan(client.origin())));
+                    ? t("服务器拒绝 (HTTP ", "Server rejected (HTTP ") + ((ApiClient.Failure) error).status + ")" : ConnectionPolicy.text(problem, zh(), SecurityRules.isLan(client.origin())));
             detail.setSingleLine(false);
             haptic(false);
         });
@@ -5548,28 +5474,15 @@ public final class MainActivity extends Activity {
         }
     }
     private void previewAttachment(String projectId, JSONObject value) {
-        if (api == null) return; ApiClient client = api;
-        LinearLayout content = ui.column(0); content.setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(16));
-        TextView loading = ui.text(t("正在读取图片…", "Loading image…"), 14, ui.dim); content.addView(loading);
-        Dialog sheet = ui.sheet(s(value, "name"), content, true); sheet.show();
-        call(() -> {
-            byte[] data = client.bytes(MobileFeatures.readPath(s(value, "id"), projectId, false), (int) MobileFeatures.MAX_ATTACHMENT_BYTES + 1024);
-            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
-            android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-            android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options(); options.inSampleSize = 1;
-            while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 2048) options.inSampleSize *= 2;
-            android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, options);
-            if (bitmap == null) throw new java.io.IOException("undecodable");
-            return bitmap;
-        }, bitmap -> {
-            if (!sheet.isShowing()) return;
-            content.removeAllViews();
-            ImageView image = new ImageView(this); image.setImageBitmap(bitmap); image.setAdjustViewBounds(true); image.setContentDescription(s(value, "name"));
-            content.addView(image, new LinearLayout.LayoutParams(-1, -2));
-            TextView save = ui.button(t("保存到手机", "Save to phone"), NativeUi.Kind.SUBTLE, () -> { sheet.dismiss(); downloadAttachment(projectId, value); });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = ui.dp(12); content.addView(save, params);
-        }, error -> { if (sheet.isShowing()) loading.setText(t("图片无法读取或已不在此项目中。", "The image could not be read or is no longer in this project.")); });
+        images.open(s(value, "name"), MobileFeatures.readPath(s(value, "id"), projectId, false), MobileFeatures.MAX_ATTACHMENT_BYTES + 1024, () -> downloadAttachment(projectId, value));
     }
+    private final ImageLoader images = new ImageLoader(new ImageLoader.Host() {
+        @Override public NativeUi ui() { return ui; }
+        @Override public boolean zh() { return MainActivity.this.zh(); }
+        @Override public ApiClient api() { return api; }
+        @Override public void run(ExecutorService executor, Callable<android.graphics.Bitmap> work, Consumer<android.graphics.Bitmap> done, Consumer<Exception> failed) { callOn(executor, work, done, failed); }
+        @Override public void save(GeneratedImage image) { beginSave(new String[]{s(project, "id"), image.path, "image", image.fileName, "-1"}); }
+    });
     private void downloadAttachment(String projectId, JSONObject value) {
         beginSave(new String[]{projectId, s(value, "id"), "attachment", MobileFeatures.cleanName(s(value, "name")), String.valueOf(value.optLong("size"))});
     }
@@ -5616,27 +5529,42 @@ public final class MainActivity extends Activity {
         if (current == null || !s(current, "id").equals(s(rootTask, "id")) || !s(current.optJSONObject("control"), "revision").equals(s(rootTask.optJSONObject("control"), "revision"))) {
             showNotice(t("任务状态已变化，请按最新状态操作。", "Task state changed. Check its current status."), true); refreshScope(true); return;
         }
-        String assignee = s(rootTask, "assigned_employee_id");
-        if (!newTaskAllowed(employee.isEmpty() ? assignee : employee, "leader".equals(s(rootTask, "mode")) && (employee.isEmpty() || employee.equals(assignee)))) return;
+        if (!actionsReady() || sending) { showNotice(t("正在核对会话，请稍后再继续。", "Checking this chat. Try again shortly."), false); return; }
+        String assignee = s(current, "assigned_employee_id"), cid = s(conversation, "id");
+        String chosen = ConversationTarget.continuation(assignee, employee.isEmpty() ? explicitTargets.get(cid) : employee, direct, forkBot());
+        if (!newTaskAllowed(chosen, "leader".equals(s(current, "mode")) && chosen.equals(assignee))) return;
+        int choiceRevision = targetRevision;
         JSONObject control = rootTask.optJSONObject("control");
         TaskCommands.Request command;
-        try { command = TaskCommands.retry(s(rootTask, "id"), control == null ? 0 : control.optInt("revision"), employee.isEmpty() ? s(rootTask, "assigned_employee_id") : employee, instructions); }
+        try { command = TaskCommands.retry(s(rootTask, "id"), control == null ? 0 : control.optInt("revision"), chosen, instructions); }
         catch (IllegalArgumentException invalid) { showNotice(t("补充说明最多 12000 字符。", "Instructions are limited to 12000 characters."), true); return; }
         ApiClient client = api; ChatState selected = chat; continueBusy = true; renderMessages(false); NativeHaptics.tick(root);
         call(() -> executeTaskCommand(client, command), task -> {
             continueBusy = false;
-            if (chat == selected) { haptic(true); if (!s(task, "id").isEmpty()) selected.tasks.put(s(task, "id"), task); renderMessages(true); refreshScope(true); }
-        }, error -> { continueBusy = false; if (chat == selected) { displayError(error, true); renderMessages(false); refreshScope(true); } });
+            if (chat != selected || !cid.equals(s(conversation, "id"))) { updateComposer(); return; }
+            String actual = s(task, "assigned_employee_id");
+            if (s(task, "id").isEmpty() || !selected.project.equals(s(task, "project_id")) || !selected.belongs(task, cid, botId, direct) || actual.isEmpty()) {
+                showNotice(t("续跑回执与会话不符，正在重新核对。", "Unexpected continuation receipt. Refreshing."), true); refreshScope(true); return;
+            }
+            haptic(true); selected.tasks.put(s(task, "id"), task);
+            if (!direct && forkBot().isEmpty() && targetRevision == choiceRevision && s(task, "id").equals(s(latestRoot(), "id"))) {
+                team = "leader".equals(s(task, "mode")); botId = actual;
+                chooseExplicitTarget(team ? ConversationTarget.TEAM : actual); rememberTarget(); updateComposer();
+            }
+            if (!actual.equals(chosen)) showNotice(t("该任务已由其他 Bot 继续：", "Already continued by: ") + name(actual), false);
+            renderMessages(true); refreshScope(true);
+        }, error -> { continueBusy = false; updateComposer(); if (chat == selected) { displayError(error, true); renderMessages(false); refreshScope(true); } });
     }
     private void adjustContinue(JSONObject rootTask) {
         LinearLayout content = ui.column(0); content.setPadding(ui.dp(20), ui.dp(4), ui.dp(20), ui.dp(16));
-        String[] chosen = {s(rootTask, "assigned_employee_id")}; Dialog[] holder = new Dialog[1];
+        String[] chosen = {ConversationTarget.continuation(s(rootTask, "assigned_employee_id"), explicitTargets.get(s(conversation, "id")), direct, forkBot())}; Dialog[] holder = new Dialog[1];
         TextView who = ui.sectionTitle(t("由谁继续", "Continue with")); who.setPadding(0, 0, 0, ui.dp(6)); content.addView(who);
         LinearLayout people = ui.column(0); content.addView(people);
         Runnable fillPeople = new Runnable() { @Override public void run() {
             people.removeAllViews();
             for (int i = 0; i < bots.length(); i++) {
                 JSONObject bot = bots.optJSONObject(i); String id = s(bot, "id");
+                if ((direct || !forkBot().isEmpty()) && !id.equals(s(rootTask, "assigned_employee_id"))) continue;
                 if (!targetAvailable(bot, "leader".equals(s(rootTask, "mode")) && id.equals(s(rootTask, "assigned_employee_id")))) continue;
                 LinearLayout row = ui.sheetRow(avatar(id, 28), name(id), s(bot, "model_id"), id.equals(chosen[0]), () -> { chosen[0] = id; run(); });
                 ((LinearLayout.LayoutParams) row.getLayoutParams()).setMargins(0, 0, 0, ui.dp(2)); people.addView(row);
@@ -5648,7 +5576,7 @@ public final class MainActivity extends Activity {
         instructions.setSingleLine(false); instructions.setMinLines(3); instructions.setMaxLines(8); instructions.setGravity(Gravity.TOP | Gravity.START);
         instructions.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         content.addView(instructions, new LinearLayout.LayoutParams(-1, -2));
-        TextView note = ui.text(t("换成其他 Bot 时以单 Bot 方式继续；会重新核对当前文件，之前的未完成内容未经验证。", "Another Bot continues directly as a single Bot. Current files are re-checked; earlier partial work is unverified."), 12.5f, ui.dim);
+        TextView note = ui.text(direct || !forkBot().isEmpty() ? t("此会话只能由原 Bot 继续。", "Only the original Bot can continue this chat.") : t("换成其他 Bot 时以单 Bot 方式继续；会重新核对当前文件，之前的未完成内容未经验证。", "Another Bot continues directly as a single Bot. Current files are re-checked; earlier partial work is unverified."), 12.5f, ui.dim);
         note.setPadding(0, ui.dp(10), 0, ui.dp(12)); content.addView(note);
         content.addView(ui.button(t("继续", "Continue"), NativeUi.Kind.PRIMARY, () -> { holder[0].dismiss(); continueRoot(rootTask, chosen[0], instructions.getText().toString()); }), new LinearLayout.LayoutParams(-1, -2));
         holder[0] = ui.sheet(t("调整后继续", "Adjust and continue"), content, true); holder[0].show();
@@ -5684,7 +5612,8 @@ public final class MainActivity extends Activity {
         MobileFeatures.Context usage = currentContext(roots);
         String prefix = usage.estimated ? "~" : "";
         contextChip.setVisibility(loopChat() ? View.GONE : View.VISIBLE);
-        contextChip.setText(usage.known() ? prefix + usage.percent + "%" : "—");
+        String label = usage.known() ? prefix + usage.percent + "%" : "—";
+        if (!label.contentEquals(contextChip.getText())) contextChip.setText(label);
         contextRing.set(usage.percent, usage.percent >= 80 ? ui.rose : usage.percent >= 60 ? ui.amber : ui.muted);
         contextChip.setContentDescription(t("主会话 Context ", "Main chat context ") + (usage.known() ? prefix + usage.percent + "% · " + prefix + MobileFeatures.tokens(usage.used) + " / " + MobileFeatures.tokens(usage.size) : t("用量未知", "unknown")));
         String signature = scope + ":" + (latest == null ? "" : s(latest, "id") + ":" + s(latest, "run_id") + ":" + s(latest, "status") + ":" + s(latest, "updated_at"));
@@ -5762,24 +5691,6 @@ public final class MainActivity extends Activity {
             if (contextBody != null) fillContextSheet();
         });
     }
-    /** Small progress ring for the context chip (desktop conic ring). */
-    private static final class Ring extends android.graphics.drawable.Drawable {
-        private final android.graphics.Paint track = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG), arc = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.RectF box = new android.graphics.RectF();
-        private int percent = -1;
-        Ring(int trackColor, float stroke) {
-            for (android.graphics.Paint paint : new android.graphics.Paint[]{track, arc}) { paint.setStyle(android.graphics.Paint.Style.STROKE); paint.setStrokeWidth(stroke); paint.setStrokeCap(android.graphics.Paint.Cap.ROUND); }
-            track.setColor(trackColor);
-        }
-        void set(int value, int color) { percent = value; arc.setColor(color); invalidateSelf(); }
-        @Override public void draw(android.graphics.Canvas canvas) {
-            float inset = track.getStrokeWidth() / 2 + 1; box.set(getBounds()); box.inset(inset, inset);
-            canvas.drawOval(box, track); if (percent > 0) canvas.drawArc(box, -90, percent * 3.6f, false, arc);
-        }
-        @Override public void setAlpha(int alpha) {}
-        @Override public void setColorFilter(android.graphics.ColorFilter filter) {}
-        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
-    }
 
     // ---------------------------------------------------------------- File links and downloads
 
@@ -5840,7 +5751,7 @@ public final class MainActivity extends Activity {
         String[] request = pendingDownload; pendingDownload = null;
         if (request == null || api == null) return;
         ApiClient client = api; String name = request[3];
-        String path = request[2].equals("attachment") ? MobileFeatures.readPath(request[1], request[0], true)
+        String path = request[2].equals("image") ? GeneratedImage.download(request[1]) : request[2].equals("attachment") ? MobileFeatures.readPath(request[1], request[0], true)
                 : "/api/files/download?project_id=" + q(request[0]) + "&path=" + q(request[1]) + (request[2].equals("folder") ? "&folder=1" : "");
         long[] shown = {0};
         boolean[] reported = {false}; // the failure was already reported as a system notification
@@ -6131,6 +6042,7 @@ public final class MainActivity extends Activity {
         else { deliverNotifications(round); AppNotifications.reconcile(this, round.state.serverId, stillUnread(round.state)); }
         updateNotificationBadge();
         String signature = round.state.signature() + "|" + notificationSync;
+        if (!signature.equals(inboxSeen)) { if (!inboxSeen.isEmpty()) hintLists(); inboxSeen = signature; }
         if (panel.equals("notifications") && !signature.equals(notificationSignature)) notificationsPanel();
     }
     /** A receipt the server acknowledged (already committed on the executor). */
@@ -6314,10 +6226,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateNotificationBadge() {
-        if (notificationBadge == null) return;
-        int unread = notificationState == null ? 0 : notificationState.unreadCount();
-        notificationBadge.setText(unread > 99 ? "99+" : String.valueOf(unread)); notificationBadge.setVisibility(unread > 0 ? View.VISIBLE : View.GONE);
-        if (notificationNav != null) notificationNav.setContentDescription(getString(R.string.nav_notifications) + (unread > 0 ? t("，" + unread + " 条未读", ", " + unread + " unread") : ""));
+        if (drawer != null) drawer.unread(notificationState == null ? 0 : notificationState.unreadCount());
     }
     private String notificationSubtitle() {
         String base = t("全部项目 · 前台时同步", "All projects · while open");
@@ -6478,7 +6387,7 @@ public final class MainActivity extends Activity {
         switch (record.kind) {
             case "file": startDownload(record.project, record.source); break;
             case "folder": startFolderDownload(record.project, record.source); break;
-            case "attachment": beginSave(record.request()); break;
+            case "attachment": case "image": beginSave(record.request()); break;
             default: showNotice(t("无法重试这次下载。", "This download cannot be retried."), true);
         }
     }
@@ -6627,8 +6536,9 @@ public final class MainActivity extends Activity {
         LinearLayout head = ui.row();
         TextView title = ui.text(s(job, "title").isEmpty() ? s(job, "goal") : s(job, "title"), 15, ui.ink); title.setTypeface(NativeUi.medium()); title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        int tone = status.equals("active") ? (running ? ui.running : ui.emerald) : status.equals("paused") ? ui.amber : ui.dim;
-        String label = LoopViews.status(status, running, endsAt, now, zh());
+        LoopViews.QuotaWait wait = LoopViews.planWait(s(job, "last_error")); boolean resetting = wait != null && status.equals("active") && !running;
+        int tone = resetting ? ui.amber : status.equals("active") ? (running ? ui.running : ui.emerald) : status.equals("paused") ? ui.amber : ui.dim;
+        String label = resetting ? t("等待额度重置", "Waiting for quota reset") : LoopViews.status(status, running, endsAt, now, zh());
         TextView badge = ui.countChip(label, tone); head.addView(badge);
         card.addView(head);
         List<String[]> facts = new ArrayList<>();
@@ -6653,7 +6563,8 @@ public final class MainActivity extends Activity {
             task.setOnClickListener(view -> { boolean open = task.getMaxLines() == Integer.MAX_VALUE; task.setMaxLines(open ? 4 : Integer.MAX_VALUE); });
             card.addView(task);
         }
-        if (!s(job, "last_error").isEmpty()) { TextView error = ui.text(LoopViews.pauseReason(s(job, "last_error"), zh()), 12.5f, ui.rose); error.setPadding(0, ui.dp(8), 0, 0); card.addView(error); }
+        if (resetting) { TextView hint = ui.text(LoopViews.quotaLabel(wait, clock(wait.at.toString()), zh()), 12.5f, ui.muted); hint.setPadding(0, ui.dp(8), 0, 0); card.addView(hint); }
+        else if (wait == null && !s(job, "last_error").isEmpty()) { TextView error = ui.text(LoopViews.pauseReason(s(job, "last_error"), zh()), 12.5f, ui.rose); error.setPadding(0, ui.dp(8), 0, 0); card.addView(error); }
         if (status.equals("paused") && running) { TextView stopping = ui.text(t("未来运行已暂停，当前会话正在停止。", "Future runs paused; the current conversation is stopping."), 12.5f, ui.dim); stopping.setPadding(0, ui.dp(6), 0, 0); card.addView(stopping); }
         LinearLayout actions = ui.row(); actions.setPadding(0, ui.dp(10), 0, 0);
         TextView view = ui.button(t("查看专属会话", "View conversation"), NativeUi.Kind.SUBTLE, () -> openLoopConversation(job));

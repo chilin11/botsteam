@@ -9,7 +9,7 @@ import (
 )
 
 const hostShellHint = `Use the native shell for everyday commands. Only use botsteam-host-shell HostShell when account isolation blocks keychain codesign, disk images or nested sandbox tests.
-HostShell runs outside isolation and requires explicit user approval every time. Never include secrets or retry a denial.`
+HostShell runs outside isolation and follows the normal shell permission policy. Never include secrets or retry a denial.`
 
 func (b *bridge) memberHint() string {
 	if b.cfg.Env["BOTSTEAM_REVIEW_ONLY"] == "1" {
@@ -30,6 +30,8 @@ const memberToolsHint = `The BotsTeam knowledge tools named in the memory, histo
 // applied by this binary's exec helper: agy itself runs with the isolated
 // account HOME and inside the account sandbox, which the servers inherit.
 const (
+	mcpLazyCommand  = "mcp-lazy-stdio"
+	mcpCatalogEnv   = "BOTSTEAM_MCP_CATALOG"
 	mcpExecCommand  = "mcp-exec"
 	mcpHTTPCommand  = "mcp-http-stdio"
 	mcpHTTPURLEnv   = "BOTSTEAM_MCP_URL"
@@ -55,7 +57,8 @@ func projectMCPServers(snapshot json.RawMessage) []stdioMCPServer {
 		return nil
 	}
 	var s struct {
-		Servers map[string]projectMCPEntry `json:"mcpServers"`
+		Servers  map[string]projectMCPEntry `json:"mcpServers"`
+		Catalogs map[string]json.RawMessage `json:"botsteamCatalogs"`
 	}
 	if json.Unmarshal(snapshot, &s) != nil || len(s.Servers) == 0 {
 		return nil
@@ -91,6 +94,10 @@ func projectMCPServers(snapshot json.RawMessage) []stdioMCPServer {
 				env = append(env, mcpEnv{Name: "PATH", Value: os.Getenv("PATH")})
 			}
 			args := append([]string{mcpExecCommand, e.Cwd, e.Command}, e.Args...)
+			if catalog := s.Catalogs[id]; len(catalog) > 0 {
+				args[0] = mcpLazyCommand
+				env = append(env, mcpEnv{Name: mcpCatalogEnv, Value: string(catalog)})
+			}
 			out = append(out, stdioMCPServer{Name: id, Command: helper, Args: args, Env: env})
 		case "http":
 			if e.URL == "" {

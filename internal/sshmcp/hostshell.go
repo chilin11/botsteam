@@ -26,7 +26,7 @@ type hostShellCatalog struct{}
 func (hostShellCatalog) serverName() string { return HostShellServerName }
 func (hostShellCatalog) tools() any {
 	return json.RawMessage(`[
- {"name":"HostShell","description":"Run one explicitly user-approved macOS host command outside account isolation. Only for sandbox blockers; never include secrets.","inputSchema":{"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string","minLength":1,"maxLength":4096},"cwd":{"type":"string","description":"Existing project directory, relative to the project root or absolute within it"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":120}}}}
+ {"name":"HostShell","description":"Run one macOS host command outside account isolation under the normal shell permission policy. Only for sandbox blockers; never include secrets.","inputSchema":{"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string","minLength":1,"maxLength":4096},"cwd":{"type":"string","description":"Existing project directory, relative to the project root or absolute within it"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":600,"default":120}}}}
 ]`)
 }
 

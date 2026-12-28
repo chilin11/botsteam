@@ -93,6 +93,28 @@ if (process.isMainFrame) {
       args: [{ foreground: value?.foreground === true, recent_input: value?.recent_input === true, supported: value?.supported === true }],
     });
   });
+  // macOS menu bar status: a yes/no setting, one bounded snapshot at a time, and menu
+  // clicks coming back as references the page verifies before it navigates.
+  if (process.platform === 'darwin') {
+    contextBridge.exposeInMainWorld('botsteamTray', Object.freeze({
+      getSetting: () => ipcRenderer.invoke('tray:setting'),
+      setSetting: enabled => ipcRenderer.invoke('tray:setting', { enabled }),
+      snapshot: value => ipcRenderer.invoke('tray:snapshot', value),
+    }));
+    const targets = { pending: ['id'], conversation: ['project_id', 'channel', 'conversation_id', 'employee_id'], filter: ['filter'], home: [] };
+    ipcRenderer.on('tray:open', (_event, value) => {
+      if (!Object.hasOwn(targets, value?.kind)) return;
+      const detail = { kind: value.kind };
+      for (const key of targets[value.kind]) {
+        if (typeof value[key] !== 'string') return;
+        detail[key] = value[key];
+      }
+      contextBridge.executeInMainWorld({
+        func: detail => window.dispatchEvent(new CustomEvent('botsteam-tray-open', { detail })),
+        args: [detail],
+      });
+    });
+  }
   const commands = new Set(['new-conversation', 'open-project', 'settings', 'quick-jump', 'search', 'next-attention', 'toggle-sidebar', 'toggle-workbench', 'stop', 'focus-composer']);
   ipcRenderer.on('botsteam:command', (_event, name) => {
     if (!commands.has(name)) return;

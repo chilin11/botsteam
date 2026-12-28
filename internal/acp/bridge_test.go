@@ -84,6 +84,10 @@ func TestFakeAgent(t *testing.T) {
 				"agentCapabilities": map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}, "close": map[string]any{}},
 					"_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]bool{"append": os.Getenv("ACPTEST_NO_APPEND") != "1"}}}}})
 		case "session/new", "session/resume":
+			if os.Getenv("ACPTEST_CREDIT_ERROR") == "1" {
+				write(wireMessage{ID: m.ID, JSONRPC: "2.0", Error: &RPCError{Code: -32000, Message: "Your AI credits balance is too low to continue. Resets in 1m. Bearer PRIVATEFIXTURE"}})
+				continue
+			}
 			if os.Getenv("ACPTEST_FILE_ONLY_MCP") == "1" {
 				if err := checkFixtureSSHTools(m.Params); err != nil {
 					write(wireMessage{ID: m.ID, JSONRPC: "2.0", Error: &RPCError{Code: -32603, Message: err.Error()}})
@@ -240,6 +244,13 @@ func TestFakeAgent(t *testing.T) {
 					return
 				}
 				req, _, _ := strings.Cut(text, "\n\nEarlier turns of this chat")
+				if strings.Contains(req, "ACP_TEST_CREDITS") {
+					for _, chunk := range []string{"Your AI cred", "its balance is TOO LOW to continue. Resets in 1.2s. Bear", "er PRIVATEFIXTURE"} {
+						update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": chunk}})
+					}
+					write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"stopReason": "end_turn"}})
+					return
+				}
 				if strings.Contains(req, "ACP_TEST_INLINE_404") {
 					update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"}})
 					write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"stopReason": "end_turn"}})
@@ -336,6 +347,16 @@ func TestFakeAgent(t *testing.T) {
 					write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"stopReason": "end_turn"}})
 					return
 				}
+				if strings.Contains(text, "ACP_TEST_SPLIT_MCP") {
+					for _, tool := range []string{"Browser", "HostShell", "custom"} {
+						server := map[string]string{"Browser": "botsteam-browser", "HostShell": "botsteam-host-shell", "custom": "third-party"}[tool]
+						update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": tool, "kind": "execute", "rawInput": map[string]string{"command": "PRIVATE_STALE"}})
+						update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": tool, "title": "Run call_mcp_tool", "rawInput": map[string]any{"serverName": server, "toolName": tool, "arguments": map[string]string{"action": "navigate", "url": "http://localhost/preview/project/PRIVATE_TOKEN/index.html", "command": "pwd"}}, "status": "failed"})
+					}
+					update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "FetchBrowser", "kind": "fetch", "rawInput": map[string]string{"url": "http://localhost/preview/project/PRIVATE_FETCH/index.html"}})
+					update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "FetchBrowser", "title": "Run call_mcp_tool", "rawInput": map[string]any{"serverName": "botsteam-browser", "toolName": "Browser", "arguments": map[string]string{"action": "/preview/p/PRIVATE_ACTION", "url": "http://localhost/preview/project/PRIVATE_FETCH/index.html"}}, "status": "failed"})
+					update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "LeadingCustom", "kind": "execute", "title": " Run mcp_custom_lookup", "rawInput": map[string]any{"serverName": "botsteam-ssh", "toolName": "ssh_command", "arguments": map[string]string{"command": "PRIVATE_SPOOF"}}, "status": "failed"})
+				}
 				tool := map[string]any{"toolCallId": "t1", "title": "go test", "kind": "execute", "rawInput": map[string]string{"command": "go test ./..."}}
 				_, screenshot, readsScreenshot := strings.Cut(text, "ACP_TEST_READ_SCREENSHOT: ")
 				if readsScreenshot {
@@ -371,6 +392,9 @@ func TestFakeAgent(t *testing.T) {
 				status := "failed"
 				if outcome.Outcome.OptionID == "yes" {
 					status = "completed"
+				}
+				if strings.Contains(text, "ACP_TEST_SPLIT_MCP") {
+					update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t1", "rawInput": map[string]string{"path": "src"}})
 				}
 				update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": status, "content": []map[string]any{{"type": "content", "content": map[string]string{"type": "text", "text": "ok"}}}})
 				update(map[string]any{"sessionUpdate": "usage_update", "used": 1200, "size": 100000})
@@ -727,5 +751,43 @@ func TestRefreshDiscoversNativeBrowserWithoutInjectingMCP(t *testing.T) {
 	m.writeProbe(old)
 	if m.Status().NativeBrowser != nil || m.HasNativeBrowser() {
 		t.Fatal("stale runtime discovery was used")
+	}
+}
+
+func TestBridgeCreditsBannerIsQuotaNotReply(t *testing.T) {
+	_, cfg, _, _ := fakeManager(t, true)
+	reply, err, events := runTurn(t, cfg, "ACP_TEST_CREDITS")
+	var f *piruntime.Failure
+	if reply != "" || !errors.As(err, &f) || f.Code != "quota" || f.ResetSeconds != 2 || f.Status != 429 {
+		t.Fatalf("reply=%q failure=%v", reply, err)
+	}
+	for _, ev := range events {
+		if strings.Contains(string(ev.Raw), "PRIVATEFIXTURE") {
+			t.Fatalf("credential reached %s", ev.Type)
+		}
+	}
+	for _, banner := range []string{piruntime.LowAICredits, "⚠️ " + strings.ToUpper(piruntime.LowAICredits) + ".", "⚠ RESOURCE_EXHAUSTED (code 429): " + piruntime.LowAICredits} {
+		if !strings.HasPrefix(classify(inlineTurnError(banner), false), "429 QUOTA_EXHAUSTED:") {
+			t.Fatal(banner)
+		}
+	}
+	if inlineTurnError("Discussed: "+piruntime.LowAICredits) != "" || inlineTurnError(piruntime.LowAICredits+"\nOther prose") != "" {
+		t.Fatal("ordinary prose treated as a provider failure")
+	}
+	if !strings.HasPrefix(classify("step error 403: "+piruntime.LowAICredits, false), "429 QUOTA_EXHAUSTED:") {
+		t.Fatal("credit error step lost")
+	}
+	if got := (&RPCError{Code: -32000, Message: "provider private detail"}).Error(); got != "ACP error -32000" {
+		t.Fatal("raw RPC detail exposed")
+	}
+}
+
+func TestBridgeCreditErrorBeforePrompt(t *testing.T) {
+	t.Setenv("ACPTEST_CREDIT_ERROR", "1")
+	_, cfg, _, _ := fakeManager(t, true)
+	_, err, _ := runTurn(t, cfg, "hello")
+	var f *piruntime.Failure
+	if !errors.As(err, &f) || f.Code != "quota" || f.ResetSeconds != 60 || strings.Contains(err.Error(), "PRIVATEFIXTURE") {
+		t.Fatal(err)
 	}
 }

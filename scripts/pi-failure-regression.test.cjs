@@ -93,6 +93,67 @@ test('only a runless failure projects allowlisted startup diagnostics, in either
   assert.match(render('task_failed','',null,true),/original summary/);
 });
 
+const startupCases=[
+  ['session','handover_failed','无法核验此前的对话历史，请新建对话，以免丢失上下文。','Could not verify the previous conversation history. Start a new conversation to avoid losing context.','cannot verify the previous conversation history; start a new conversation to avoid losing context'],
+  ['session','busy','对话正忙，请等待清理完成后重试。','The conversation is busy. Wait for cleanup to finish, then retry.','conversation is busy; wait for cleanup and retry'],
+  ['runtime','check_failed','运行环境检查未通过，请检查所选 Bot 和工作区。','Runtime checks failed. Check the selected Bot and workspace.','runtime checks failed; check the selected Bot and workspace'],
+  ['prompt','prepare_failed','无法准备任务提示词，请检查对话输入后重试。','Could not prepare the task prompt. Check the conversation inputs and retry.','could not prepare the task prompt; check conversation inputs and retry'],
+];
+const renderStartup=(cause,english)=>{
+  const p=new Projection();p.ingest({...event(1,'task_failed',{summary:'PRIVATE_SUMMARY',pre_run_failure:cause}),run_id:''});
+  const container=new Element('div');Projection.renderSpeech(container,p.project([task]).find(x=>x.kind==='reply').speech,{english});return text(container);
+};
+
+test('session, runtime and prompt startup failures have fixed copy in both languages',()=>{
+  for(const [stage,reason,zh,en] of startupCases){
+    const cause={stage,reason,detail:'PRIVATE_TOKEN'},shown=[renderStartup(cause,false),renderStartup(cause,true)];
+    assert.ok(shown[0].includes(`任务未启动：${zh}`),shown[0]);
+    assert.ok(shown[1].includes(`Task did not start: ${en}`),shown[1]);
+    for(const line of shown)assert.doesNotMatch(line,/PRIVATE|原因未知|Cause unknown/);
+  }
+  for(const [stage,reason] of [['session','PRIVATE_TOKEN'],['PRIVATE_TOKEN','busy'],['session','check_failed'],['runtime','busy'],['prompt','handover_failed'],['session',''],['session',['busy']],['session:busy',undefined]]){
+    const zh=renderStartup({stage,reason},false),en=renderStartup({stage,reason},true);
+    assert.match(zh,/任务未启动：原因未知。/);assert.match(en,/Task did not start: Cause unknown\./);
+    assert.doesNotMatch(zh+en,/PRIVATE/);
+  }
+});
+
+test('startup failure summaries without an event are localized by exact match only',()=>{
+  const render=(summary,english)=>{
+    const container=new Element('div');Projection.renderSpeech(container,new Projection().project([{...task,result_summary:summary}]).find(x=>x.kind==='reply').speech,{english});return text(container);
+  };
+  for(const [,,zh,,message] of startupCases){
+    const summary=`Task did not start: ${message}`;
+    assert.ok(render(summary,false).includes(`任务未启动：${zh}`),summary);
+    assert.ok(render(summary,true).includes(summary),summary);
+    assert.ok(render(`${summary}, model said`,false).includes(`${summary}, model said`),summary);
+  }
+});
+
+test('a preparation failure after an earlier Run never claims the task did not start',()=>{
+  for(const [,,zh,,message] of startupCases){
+    const summary=`Could not continue the task: ${message}`,p=new Projection(),container=new Element('div');
+    p.ingest(event(1,'run_starting',{}));p.ingest({...event(2,'task_failed',{summary}),run_id:''});
+    const reply=p.project([{...task,result_summary:summary}]).filter(x=>x.kind==='reply').at(-1);
+    Projection.renderSpeech(container,reply.speech,{english:false});
+    assert.ok(text(container).includes(`无法继续任务：${zh}`),text(container));assert.doesNotMatch(text(container),/任务未启动/);
+    Projection.renderSpeech(container,reply.speech,{english:true});assert.ok(text(container).includes(summary),summary);
+    const own=new Projection(),ownContainer=new Element('div');own.ingest(event(1,'run_starting',{}));own.ingest(event(2,'task_failed',{summary,reply:summary}));
+    Projection.renderSpeech(ownContainer,own.project([{...task,result_summary:summary}]).find(x=>x.kind==='reply').speech,{english:false});
+    assert.ok(text(ownContainer).includes(summary),'a Run’s own reply is never rewritten');
+  }
+});
+
+test('startup copy covers every pair and summary the Go engine emits',()=>{
+  const read=path=>fs.readFileSync(require('node:path').join(__dirname,'..',path),'utf8');
+  const pairs=[...read('internal/store/tasks.go').matchAll(/^\s*PreRun\w+:\s*\{"(\w+)", "(\w+)"\},/gm)].map(m=>[m[1],m[2]]);
+  for(const [stage,reason] of startupCases)assert.ok(pairs.some(p=>p[0]===stage&&p[1]===reason),`${stage}/${reason}`);
+  for(const [stage,reason] of pairs)if(stage!=='unknown')assert.doesNotMatch(renderStartup({stage,reason},true),/Cause unknown/,`${stage}/${reason}`);
+  const go=['finish_execution','main_handover','attempt'].map(name=>read(`internal/engine/${name}.go`)).join('\n');
+  for(const [,,,,message] of startupCases)assert.ok(go.includes(message),message);
+  for(const prefix of ['Task did not start: ','Could not continue the task: '])assert.ok(read('internal/store/tasks.go').includes(`"${prefix}"`),prefix);
+});
+
 test('a same-Bot model fallback is visible on the failed Run, localized and allowlisted',()=>{
   const running={...task,status:'running'},ev=(id,type,run,payload)=>({id,type,task_id:task.id,run_id:run,payload:JSON.stringify(payload),created_at:'2026-01-01T00:00:00Z'});
   const p=new Projection();

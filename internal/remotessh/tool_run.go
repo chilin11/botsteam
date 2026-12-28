@@ -163,7 +163,7 @@ func (r *helperToolRun) startShell(req ShellRequest) error {
 	}
 	job := &shellJob{done: make(chan struct{}), cancel: make(chan struct{})}
 	if req.Capture {
-		job.output.capture(req.Sudo)
+		job.output.capture(req.Sudo, req.Command)
 	}
 	cmd := exec.Command("/bin/bash", "-c", req.Command)
 	var input *os.File

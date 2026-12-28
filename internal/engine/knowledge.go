@@ -212,7 +212,7 @@ func (e *Engine) proposeMemory(ctx context.Context, t *core.Task, args json.RawM
 		return nil, store.ErrMemoryInput
 	}
 	if req.ReplacesID == "" && req.ExpectedRevision != 0 || req.ReplacesID != "" && req.ExpectedRevision < 1 {
-		return nil, store.ErrMemoryInput
+		return nil, &store.MemoryInputError{Reason: "revision_pair_required", Field: "expected_revision", Message: "For new records omit replaces_id and expected_revision; edits require both and a positive revision."}
 	}
 	if req.Scope == "" {
 		req.Scope = core.ScopeEmployee

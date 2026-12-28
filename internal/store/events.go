@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -129,6 +130,36 @@ func (s *Store) ListConversationEvents(ctx context.Context, projectID, conversat
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// Checklist updates replace the whole list. A coordinator can resume the same
+// task in another Run, so read by task, never by conversation or employee.
+func (s *Store) OpenChecklist(ctx context.Context, taskID string, afterFallback bool) ([]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	query := `SELECT payload FROM events WHERE task_id=?1 AND type='todo_update'`
+	if afterFallback {
+		// ACP plans share the UI event but are not Pi's todo_write contract.
+		query += ` AND id > (SELECT max(id) FROM events WHERE task_id=?1 AND type='model_fallback')`
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce((`+query+` ORDER BY id DESC LIMIT 1),'')`, taskID).Scan(&raw)
+	if err != nil || raw == "" {
+		return nil, err
+	}
+	var list struct {
+		Todos []struct{ Status string } `json:"todos"`
+	}
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, err
+	}
+	var open []int
+	for i, item := range list.Todos {
+		if item.Status == "pending" || item.Status == "in_progress" {
+			open = append(open, i+1)
+		}
+	}
+	return open, nil
 }
 
 // LatestEventIDForProject fixes a replay boundary while new events keep arriving.

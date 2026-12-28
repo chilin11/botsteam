@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,13 @@ func TestBundledPiStartupConfirmsNativeCapabilitiesAndCompaction(t *testing.T) {
 			effective, err := c.ConfirmStartup(ctx)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if effective.ContextWindow != 128000 {
+				t.Fatalf("missing confirmed context window: %+v", effective)
+			}
+			raw, err := json.Marshal(effective)
+			if err != nil || strings.Contains(string(raw), "128000") {
+				t.Fatalf("internal capacity exposed: %s %v", raw, err)
 			}
 			want := "high"
 			if requested == "medium" {

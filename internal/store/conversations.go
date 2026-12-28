@@ -18,13 +18,16 @@ import (
 
 var ErrConversationNotFound = errors.New("conversation not found")
 
-const conversationColumns = `c.id,c.project_id,c.title,c.title_source,c.archived,c.created_at,c.updated_at,COALESCE((SELECT j.id FROM loop_jobs j WHERE j.conversation_id=c.id),''),COALESCE((SELECT m.models_json FROM conversation_model_settings m WHERE m.conversation_id=c.id),'{}'),COALESCE((SELECT m.revision FROM conversation_model_settings m WHERE m.conversation_id=c.id),0)`
+const conversationColumns = `c.id,c.project_id,c.title,c.title_source,c.archived,c.created_at,c.updated_at,COALESCE((SELECT j.id FROM loop_jobs j WHERE j.conversation_id=c.id),''),COALESCE((SELECT m.models_json FROM conversation_model_settings m WHERE m.conversation_id=c.id),'{}'),COALESCE((SELECT m.revision FROM conversation_model_settings m WHERE m.conversation_id=c.id),0),
+ (SELECT f.employee_id FROM conversation_forks f WHERE f.conversation_id=c.id)`
 
 func scanConversation(row scanner) (*core.Conversation, error) {
 	var c core.Conversation
 	var archived int
 	var models string
-	err := row.Scan(&c.ID, &c.ProjectID, &c.Title, &c.TitleSource, &archived, &c.CreatedAt, &c.UpdatedAt, &c.LoopID, &models, &c.ModelRevision, &c.TurnCount, &c.ActiveCount)
+	var forkEmployee sql.NullString
+	err := row.Scan(&c.ID, &c.ProjectID, &c.Title, &c.TitleSource, &archived, &c.CreatedAt, &c.UpdatedAt, &c.LoopID, &models, &c.ModelRevision, &forkEmployee, &c.TurnCount, &c.ActiveCount)
+	c.Forked, c.ForkEmployeeID = forkEmployee.Valid, forkEmployee.String
 	if err == nil {
 		err = json.Unmarshal([]byte(models), &c.ModelOverrides)
 	}
@@ -36,10 +39,9 @@ const conversationStats = `,(SELECT count(*) FROM tasks t WHERE t.conversation_i
 
 // Sidebar activity is derived from durable work, not settings/rename timestamps,
 // telemetry or list reads. Members inherit the same conversation as their root.
-// Both lists use the same task clock and the existing task/run/steer scope indexes.
-const taskActivity = `max(t.created_at, t.updated_at,
-	coalesce((SELECT max(coalesce(r.finished_at,r.started_at)) FROM runs r WHERE r.task_id=t.id), ''),
-	coalesce((SELECT max(m.created_at) FROM steer_messages m WHERE m.task_id=t.id), ''))`
+const taskActivity = `t.activity_at`
+const projectActivity = `(SELECT max(t.activity_at) FROM tasks t WHERE t.conversation_id=c.id AND t.project_id=c.project_id AND t.channel='project')`
+const hasProjectRoot = `EXISTS(SELECT 1 FROM tasks t WHERE t.project_id=c.project_id AND t.conversation_id=c.id AND t.channel='project' AND t.parent_id='')`
 
 const conversationOrder = `max(c.created_at, coalesce((SELECT max(` + taskActivity + `) FROM tasks t WHERE t.conversation_id=c.id), '')) DESC, c.created_at DESC, c.id`
 
@@ -220,17 +222,17 @@ func (s *Store) RecentConversations(ctx context.Context) ([]RecentConversation, 
 }
 func (s *Store) recentConversationsLocked(ctx context.Context, status bool, limit int, sidebar string) ([]RecentConversation, error) {
 	query := `WITH recent(project_id,conversation_id,employee_id,title,channel,activity) AS (
-		SELECT c.project_id,c.id,coalesce(f.employee_id,''),c.title,'project',max(` + taskActivity + `)
-		FROM conversations c JOIN tasks t ON t.conversation_id=c.id AND t.project_id=c.project_id
+		SELECT c.project_id,c.id,coalesce(f.employee_id,''),c.title,'project',` + projectActivity + `
+		FROM conversations c
 		LEFT JOIN conversation_forks f ON f.conversation_id=c.id
-		WHERE c.archived=0 AND t.channel='project' AND (c.project_id NOT GLOB 'direct_*' OR f.conversation_id IS NOT NULL)
+		WHERE c.archived=0 AND (c.project_id NOT GLOB 'direct_*' OR f.conversation_id IS NOT NULL)
 		AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id AND NOT (? AND (j.current_task_id<>'' OR j.attention_task_id<>'')))
-		GROUP BY c.id HAVING max(t.parent_id='')=1
+		AND ` + hasProjectRoot + `
 		UNION ALL
 		SELECT t.project_id,'',e.id,e.name,'direct',max(` + taskActivity + `)
 		FROM tasks t JOIN employees e ON e.id=t.assigned_employee_id
 		WHERE t.channel='direct' AND t.parent_id='' AND t.conversation_id='' AND t.mode='direct'
-		GROUP BY t.project_id,e.id
+		GROUP BY t.project_id,t.assigned_employee_id
 	)
 	SELECT p.id,p.name,r.conversation_id,r.employee_id,r.title,r.channel,r.activity
 	FROM recent r JOIN projects p ON p.id=r.project_id
@@ -240,15 +242,14 @@ func (s *Store) recentConversationsLocked(ctx context.Context, status bool, limi
 	if sidebar != "" {
 		query = `WITH first_page AS (` + query + `)
  SELECT * FROM first_page UNION ALL
- SELECT p.id,p.name,c.id,coalesce(f.employee_id,''),c.title,'project',max(` + taskActivity + `)
+ SELECT p.id,p.name,c.id,coalesce(f.employee_id,''),c.title,'project',` + projectActivity + `
  FROM conversations c JOIN projects p ON p.id=c.project_id
- JOIN tasks t ON t.conversation_id=c.id AND t.project_id=c.project_id
  LEFT JOIN conversation_forks f ON f.conversation_id=c.id
- WHERE c.project_id=? AND c.archived=0 AND t.channel='project'
+ WHERE c.project_id=? AND c.archived=0
  AND (p.id NOT GLOB 'direct_*' OR p.default_employee_id=f.employee_id)
  AND NOT EXISTS (SELECT 1 FROM loop_jobs j WHERE j.conversation_id=c.id)
  AND NOT EXISTS (SELECT 1 FROM first_page a WHERE a.id=p.id AND a.conversation_id=c.id AND a.channel='project')
- GROUP BY c.id HAVING max(t.parent_id='')=1
+ AND ` + hasProjectRoot + `
  ORDER BY 7 DESC,1,6,3,4`
 		args = append(args, sidebar)
 	}

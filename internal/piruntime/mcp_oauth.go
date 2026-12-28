@@ -98,6 +98,7 @@ func signInFailure(text string, entry map[string]any) string {
 			last = strings.ReplaceAll(last, s, "[redacted]")
 		}
 	}
+	last = RedactDiagnostic(last)
 	if r := []rune(last); len(r) > 400 {
 		last = string(r[:400]) + "…"
 	}

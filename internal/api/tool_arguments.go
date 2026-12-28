@@ -114,7 +114,7 @@ func decodeToolEnvelope(w http.ResponseWriter, r *http.Request, dest any) bool {
 
 type aliasField struct {
 	canonical string
-	kind      byte // s = string, b = boolean, i = integer
+	kind      byte // s/b/i: scalars; S: strings; F/V: read files / expected versions
 	aliases   []string
 }
 
@@ -128,10 +128,16 @@ var editFields = []aliasField{
 // Only these tool-specific aliases are accepted. In particular grep.pattern
 // and grep.glob have different meanings and are never merged.
 var toolAliasFields = map[string][]aliasField{
+	"read_batch":     {{"files", 'F', nil}, {"force", 'b', nil}},
+	"apply_patch":    {{"patch", 's', nil}, {"expected_versions", 'V', nil}},
+	"test_impact":    {{"files", 'S', nil}, {"symbols", 'S', nil}, {"scope", 's', nil}},
+	"code_context":   {{"query", 's', nil}, filePathField, {"include", 'S', nil}, {"budget_tokens", 'i', nil}},
+	"git_inspect":    {{"include", 'S', nil}, {"limit", 'i', nil}},
+	"web_fetch":      {{"url", 's', nil}, {"urls", 'S', nil}, {"prompt", 's', nil}, {"max_chars", 'i', nil}, {"max_age_hours", 'i', nil}},
 	"read":           {filePathField, {"offset", 'i', nil}, {"limit", 'i', nil}},
 	"write":          {filePathField, versionField, {"content", 's', nil}},
 	"edit":           {filePathField, versionField, {"content", 's', nil}},
-	"grep":           {filePathField, {"pattern", 's', nil}, {"glob", 's', nil}, {"ignore_case", 'b', []string{"ignoreCase"}}, {"literal", 'b', nil}, {"context", 'i', nil}, {"limit", 'i', nil}},
+	"grep":           {filePathField, {"offset", 'i', nil}, {"pattern", 's', nil}, {"glob", 's', nil}, {"ignore_case", 'b', []string{"ignoreCase"}}, {"literal", 'b', nil}, {"context", 'i', nil}, {"limit", 'i', nil}},
 	"find":           {filePathField, {"pattern", 's', []string{"glob"}}, {"limit", 'i', nil}},
 	"ls":             {filePathField},
 	"preview_file":   {filePathField},
@@ -140,11 +146,57 @@ var toolAliasFields = map[string][]aliasField{
 	"powershell":     {{"command", 's', []string{"cmd"}}, {"timeout", 'i', []string{"timeout_seconds"}}},
 }
 
-func argumentScalar(raw json.RawMessage, kind byte) (any, bool) {
+func validArgumentArray(raw json.RawMessage, kind byte) bool {
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil || len(items) == 0 ||
+		(kind == 'S' && len(items) > 32) ||
+		(kind == 'F' && len(items) > 16) ||
+		(kind == 'V' && len(items) > 8) {
+		return false
+	}
+	for _, item := range items {
+		if kind == 'S' {
+			if _, ok := argumentValue(item, 's'); !ok {
+				return false
+			}
+			continue
+		}
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(item, &obj) != nil || len(obj) > 2 {
+			return false
+		}
+		if _, ok := argumentValue(obj["path"], 's'); !ok {
+			return false
+		}
+		if kind == 'V' {
+			if _, ok := argumentValue(obj["version"], 's'); !ok {
+				return false
+			}
+			continue
+		}
+		if len(obj) == 1 {
+			continue
+		}
+		var ranges [][]int
+		if json.Unmarshal(obj["ranges"], &ranges) != nil || len(ranges) == 0 || len(ranges) > 16 {
+			return false
+		}
+		for _, pair := range ranges {
+			if len(pair) != 2 || pair[0] < 1 || pair[1] < pair[0] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func argumentValue(raw json.RawMessage, kind byte) (any, bool) {
 	if bytes.Equal(raw, []byte("null")) {
 		return nil, false
 	}
 	switch kind {
+	case 'S', 'F', 'V':
+		return string(raw), validArgumentArray(raw, kind)
 	case 's':
 		var s string
 		err := json.Unmarshal(raw, &s)
@@ -172,7 +224,7 @@ func mergeArgumentAliases(args map[string]json.RawMessage, fields []aliasField, 
 			if !exists {
 				continue
 			}
-			value, valid := argumentScalar(raw, group.kind)
+			value, valid := argumentValue(raw, group.kind)
 			if !valid {
 				return &argumentFailure{Code: "invalid_type", Fields: []string{name}}
 			}
@@ -194,6 +246,9 @@ func normalizeToolArguments(name string, raw json.RawMessage) (json.RawMessage, 
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
+	if f := checkArgumentJSON(raw, false); f != nil {
+		return nil, f
+	}
 	var args map[string]json.RawMessage
 	if json.Unmarshal(raw, &args) != nil || args == nil {
 		return nil, &argumentFailure{Code: "invalid_type"}
@@ -205,6 +260,17 @@ func normalizeToolArguments(name string, raw json.RawMessage) (json.RawMessage, 
 	allowed := map[string]bool{}
 	if f := mergeArgumentAliases(args, fields, allowed); f != nil {
 		return nil, f
+	}
+	if name == "web_fetch" && (args["url"] == nil) == (args["urls"] == nil) {
+		return nil, &argumentFailure{Code: "exclusive_fields", Fields: []string{"url", "urls"}}
+	}
+	if name == "grep" && args["offset"] != nil {
+		// The first line is also the implicit start of every file search.
+		// Only the separate authenticated run-log endpoint supports paging.
+		if string(args["offset"]) != "1" {
+			return nil, &argumentFailure{Code: "offset_only_for_logs", Fields: []string{"offset"}}
+		}
+		delete(args, "offset")
 	}
 	if name == "write" || name == "edit" {
 		allowed["changes"] = true
@@ -275,13 +341,54 @@ func normalizeEditArguments(args map[string]json.RawMessage, allowed map[string]
 // canonical aliases before any local or remote path cleaning or lease request.
 func reservedLogPath(name string, raw json.RawMessage) bool {
 	switch name {
-	case "read", "write", "edit", "find", "ls", "grep", "repo_map", "preview_file", "BrowserPreview", "code_query":
+	case "read", "write", "edit", "find", "ls", "grep", "repo_map", "preview_file", "BrowserPreview", "code_query", "code_context":
 		var args struct {
 			Path string `json:"path"`
 			File string `json:"file"`
 		}
 		if json.Unmarshal(raw, &args) == nil {
 			return strings.HasPrefix(args.Path, runlog.Prefix) || strings.HasPrefix(args.File, runlog.Prefix)
+		}
+	case "read_batch":
+		var args struct {
+			Files []struct {
+				Path string `json:"path"`
+			} `json:"files"`
+		}
+		if json.Unmarshal(raw, &args) == nil {
+			for _, f := range args.Files {
+				if strings.HasPrefix(f.Path, runlog.Prefix) {
+					return true
+				}
+			}
+		}
+	case "apply_patch":
+		var args struct {
+			Patch            string `json:"patch"`
+			ExpectedVersions []struct {
+				Path string `json:"path"`
+			} `json:"expected_versions"`
+		}
+		if json.Unmarshal(raw, &args) == nil {
+			if strings.Contains(args.Patch, runlog.Prefix) {
+				return true
+			}
+			for _, v := range args.ExpectedVersions {
+				if strings.HasPrefix(v.Path, runlog.Prefix) {
+					return true
+				}
+			}
+		}
+	case "test_impact":
+		var args struct {
+			Files []string `json:"files"`
+		}
+		if json.Unmarshal(raw, &args) == nil {
+			for _, p := range args.Files {
+				if strings.HasPrefix(p, runlog.Prefix) {
+					return true
+				}
+			}
 		}
 	}
 	return false

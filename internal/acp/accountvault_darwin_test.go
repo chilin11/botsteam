@@ -3,12 +3,17 @@ package acp
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 type vaultTestStatus int
@@ -335,30 +340,55 @@ printf '%s' "$message"`
 	}
 }
 
-func TestAccountVaultRecoverAfterBusyDetach(t *testing.T) {
+// A daemon started by a Run can outlive its process group with files open in
+// the vault. Neither that nor a crash may block the account.
+func TestAccountVaultClosesDespiteLeftoverDaemon(t *testing.T) {
 	if os.Getenv("BOTSTEAM_TEST_ACCOUNT_VAULT") != "1" {
 		t.Skip("requires scratch DiskImages")
 	}
-	dir := filepath.Join(t.TempDir(), "account")
 	key := func(string, bool) ([]byte, error) { return []byte("synthetic-vault-recovery-test"), nil }
+	const childDir = "BOTSTEAM_TEST_CRASHED_VAULT"
+	if d := os.Getenv(childDir); d != "" {
+		if _, _, err := openVaultWithKey(d, key); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0) // crash: the volume stays attached
+	}
+	dir := filepath.Join(t.TempDir(), "account")
+	hold := func(home, name string) {
+		t.Helper()
+		log, err := os.Create(filepath.Join(home, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer log.Close()
+		daemon := exec.Command("/bin/sleep", "300")
+		daemon.Stdout = log
+		if err := daemon.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := daemon.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Error("closing the vault ended an unrelated process:", err)
+			}
+			_ = daemon.Process.Kill()
+			_ = daemon.Wait()
+		})
+	}
 	home, release, err := openVaultWithKey(dir, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Create(filepath.Join(home, "busy"))
-	if err != nil {
-		t.Fatal(errors.Join(err, release()))
+	hold(home, "first")
+	if err := release(); err != nil {
+		t.Fatal("a leftover daemon kept the vault open:", err)
 	}
-	defer file.Close()
-	if err := release(); err == nil {
-		t.Fatal("detached a busy volume")
+	child := exec.Command(os.Args[0], "-test.run=^TestAccountVaultClosesDespiteLeftoverDaemon$")
+	child.Env = append(os.Environ(), childDir+"="+dir)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v: %s", err, out)
 	}
-	if _, closeAgain, err := openVaultWithKey(dir, key); err == nil {
-		t.Fatal("reused a busy volume", closeAgain())
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	hold(home, "second")
 	called := false
 	reopened, closeAgain, err := openVaultWithKey(dir, func(path string, fresh bool) ([]byte, error) {
 		called = !fresh
@@ -370,11 +400,163 @@ func TestAccountVaultRecoverAfterBusyDetach(t *testing.T) {
 	if !called || reopened != home {
 		t.Error("expected a newly authenticated lease at the original HOME")
 	}
-	if _, err := os.Stat(filepath.Join(reopened, "busy")); err != nil {
-		t.Error(err)
+	for _, name := range []string{"first", "second"} {
+		if _, err := os.Stat(filepath.Join(reopened, name)); err != nil {
+			t.Error(err)
+		}
+	}
+	// Ejected by the user meanwhile: already closed, not an error.
+	if _, err := runVaultTool(nil, hdiutil, "detach", filepath.Dir(reopened)); err != nil {
+		t.Fatal(err)
 	}
 	if err := closeAgain(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An interrupted eject can unmount the volume yet leave its device attached.
+func TestAccountVaultClosesUnmountedDevice(t *testing.T) {
+	if os.Getenv("BOTSTEAM_TEST_ACCOUNT_VAULT") != "1" {
+		t.Skip("requires scratch DiskImages")
+	}
+	key := func(string, bool) ([]byte, error) { return []byte("synthetic-vault-recovery-test"), nil }
+	unmount := func(home string) {
+		t.Helper()
+		if out, err := exec.Command("/sbin/umount", filepath.Dir(home)).CombinedOutput(); err != nil {
+			t.Fatalf("umount: %v: %s", err, out)
+		}
+	}
+	const childDir = "BOTSTEAM_TEST_UNMOUNTED_VAULT"
+	if d := os.Getenv(childDir); d != "" {
+		home, _, err := openVaultWithKey(d, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unmount(home)
+		os.Exit(0)
+	}
+	dir := filepath.Join(t.TempDir(), "account")
+	home, release, err := openVaultWithKey(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unmount(home)
+	if err := release(); err != nil {
+		t.Fatal("an unmounted vault stayed attached:", err)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestAccountVaultClosesUnmountedDevice$")
+	child.Env = append(os.Environ(), childDir+"="+dir)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v: %s", err, out)
+	}
+	_, release, err = openVaultWithKey(dir, key)
+	if err != nil {
+		t.Fatal("a leftover device blocked the account after a restart:", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Several projects share or switch accounts at once, and every Run leaves a
+// daemon behind. No Run may lose its vault and no later Run may be blocked.
+func TestAccountVaultParallelProjectsWithLeftoverDaemons(t *testing.T) {
+	if os.Getenv("BOTSTEAM_TEST_ACCOUNT_VAULT") != "1" {
+		t.Skip("requires scratch DiskImages")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(root)
+	var opens atomic.Int32
+	m.pool.openVault = func(dir string) (string, func() error, error) {
+		opens.Add(1)
+		return openVaultWithKey(dir, func(string, bool) ([]byte, error) { return []byte("synthetic-vault-parallel-test"), nil })
+	}
+	var ids []string
+	for _, name := range []string{"One", "Two"} {
+		a, err := m.CreateAccount(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	if err := m.SelectAccount(ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var daemons []*exec.Cmd
+	t.Cleanup(func() {
+		for _, d := range daemons {
+			if err := d.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Error("closing a vault ended a leftover daemon:", err)
+			}
+			_ = d.Process.Kill()
+			_ = d.Wait()
+		}
+	})
+	run := func(project, round int) error {
+		h, release, err := m.leaseAccount(t.Context(), false)
+		if err != nil {
+			return err
+		}
+		defer release()
+		tmp := filepath.Join(h.tempRoot(), fmt.Sprintf("run-%d-%d", project, round))
+		if err := os.MkdirAll(tmp, 0o700); err != nil {
+			return err
+		}
+		log, err := os.Create(filepath.Join(tmp, "daemon.log"))
+		if err != nil {
+			return err
+		}
+		defer log.Close()
+		daemon := exec.Command("/bin/sleep", "600")
+		daemon.Stdout = log
+		if err := daemon.Start(); err != nil {
+			return err
+		}
+		mu.Lock()
+		daemons = append(daemons, daemon)
+		mu.Unlock()
+		for i := range 5 + project*3 {
+			time.Sleep(50 * time.Millisecond)
+			if _, err := fmt.Fprintln(log, i); err != nil {
+				return fmt.Errorf("lost the vault mid-run: %w", err)
+			}
+			if err := isolateAccountCommand(exec.Command("/bin/true"), h.privateRoot()); err != nil {
+				return fmt.Errorf("lost the lease mid-run: %w", err)
+			}
+		}
+		h.retireTemp(tmp)
+		return nil
+	}
+	var wg sync.WaitGroup
+	for project := range 6 {
+		wg.Go(func() {
+			for round := range 4 {
+				if err := run(project, round); err != nil {
+					t.Errorf("project %d round %d: %v", project, round, err)
+				}
+				if err := m.SelectAccount(ids[(project+round)%2]); err != nil {
+					t.Errorf("project %d switch: %v", project, err)
+				}
+				time.Sleep(time.Duration(project*100) * time.Millisecond)
+			}
+		})
+	}
+	wg.Wait()
+	t.Logf("%d runs, %d vault opens", len(daemons), opens.Load())
+	for _, id := range ids {
+		if err := m.SelectAccount(id); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(9, 0); err != nil {
+			t.Fatal("blocked after parallel runs:", err)
+		}
+		if d, err := (&accountLease{image: filepath.Join(root, "accounts", id, vaultImageName)}).disk(); err != nil || d != nil {
+			t.Fatal("vault stayed attached", err)
+		}
 	}
 }
 

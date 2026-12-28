@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"time"
 
+	"botsteam/internal/codeindex"
 	"botsteam/internal/codequery"
 )
 
@@ -57,7 +60,33 @@ func (s *helperServer) handleCodeQuery(ctx context.Context, f frame) (json.RawMe
 		if req.Token != "" || !validQuery(req.Query) {
 			return nil, errors.New("invalid bounded code query")
 		}
-		token, err := r.startQuery(*req.Query, codequery.RunPrepared)
+		execFn := func(qctx context.Context, root string, q codequery.Request) (codequery.Result, error) {
+			if q.Operation == "read_symbol" {
+				rootDir, err := os.OpenRoot(root)
+				if err != nil {
+					return codequery.Result{}, err
+				}
+				defer rootDir.Close()
+				ws := codeindex.Workspace{
+					FS:              codeindex.RootFS(rootDir),
+					Identity:        fmt.Sprintf("ssh:%d:%s", s.epoch, r.request.Workspace.RootIdentity),
+					PermissionScope: "ssh:" + r.request.RunHandle,
+				}
+				return codequery.RunBuiltinSymbol(qctx, &s.codeIndex, ws, q.Args)
+			}
+			if s.codeQueryPool != nil {
+				scope := codequery.PoolScope{
+					ProjectID:       r.request.Workspace.AuthorityID,
+					CanonicalRoot:   root,
+					FSIdentity:      r.request.Workspace.RootIdentity,
+					AuthorityEpoch:  fmt.Sprintf("ssh:%d", s.epoch),
+					PermissionScope: "ssh:" + r.request.RunHandle,
+				}
+				return s.codeQueryPool.RunPrepared(qctx, scope, root, q)
+			}
+			return codequery.RunPrepared(qctx, root, q)
+		}
+		token, err := r.startQuery(*req.Query, execFn)
 		if err != nil {
 			return nil, err
 		}

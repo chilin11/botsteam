@@ -1,7 +1,7 @@
 'use strict';
 // Real index.html + notification modules in Electron against a fixture backend
 // that serves the frozen /api/notifications contract. Checks rendering, the
-// badge, mark-all request body and the settings pane; saves screenshots.
+// per-chat dots, scoped receipt body and the settings pane; saves screenshots.
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const assert = require('node:assert/strict');
 if (!process.versions.electron) {
@@ -18,7 +18,7 @@ const SERVER = 'a'.repeat(32), E = 'e'.repeat(32);
 app.whenReady().then(async () => {
   let win, server;
   try {
-    const modules = new Set(['theme.js', 'typography.js', 'dom.js', 'appearance.js', 'choices.js', 'provider-presets.js', 'settings.js', 'localize.js', 'i18n.js', 'notification-sync.js', 'notifications.js']);
+    const modules = new Set(['theme.js', 'typography.js', 'dom.js', 'appearance.js', 'choices.js', 'provider-presets.js', 'settings.js', 'localize.js', 'i18n.js', 'notification-sync.js', 'notifications.js', 'conversations.js', 'sidebar-recent.js']);
     const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace(/<script src="([^"]+)"><\/script>/g, (tag, name) => modules.has(name) ? tag : '');
     const receipts = [], failures = [];
     const inbox = { version: 1, server_id: SERVER, cursor: `${E}:7`, retained_from: `${E}:1`, more: false, reset: true, gap: false, items: [], read_ids: [], ignored_ids: [],
@@ -55,29 +55,37 @@ app.whenReady().then(async () => {
     await run(`(() => {
       window.BotsTeamAppearance.initStatic(document); window.BotsTeamLocalize?.apply(document, 'zh');
       const api = (url, init = {}) => fetch(url, {...init, headers: {'Content-Type': 'application/json'}, body: init.body ? JSON.stringify(init.body) : undefined});
-      const modal = id => { document.getElementById(id).classList.add('active'); }, hide = id => document.getElementById(id).classList.remove('active');
       window.notices = [];
-      window.BotsTeamNotifications.init({api, language: () => 'zh', notice: (m, e) => notices.push([m, e]), showModal: modal, hideModal: hide,
-        projectName: id => ({proj_a: 'botsteam'})[id] || '', employeeName: id => id === 'bot_x' ? '前端' : '', viewing: () => null});
-      return true;
+      window.view = null;
+      const project = {id:'proj_a'}, list=document.getElementById('sidebar-project-list');
+      const rail = new BotsTeamConversations({project:()=>project, language:()=> 'zh', icon(){}, onSelect:id=>{
+        window.view={project_id:project.id,conversation_id:id,employee_id:''}; paint(); BotsTeamNotifications.viewed();
+      }});
+      rail.reset(); rail.list = ['a','b','c'].map((k,i)=>({id:'conv_'+k,title:['登录流程修复','构建新版应用','发布说明'][i],project_id:project.id}));
+      const paint=()=>rail.render(list);
+      Object.defineProperty(document,'visibilityState',{get:()=> 'visible'});
+      document.hasFocus=()=>true;
+      window.BotsTeamNotifications.init({api, language: () => 'zh', notice: (m, e) => notices.push([m, e]),
+        viewing: () => window.view, onUnreadChange:paint});
+      paint(); return true;
     })()`);
     const wait = async (expr, label) => { for (let i = 0; i < 60; i++) { if (await run(expr)) return; await new Promise(r => setTimeout(r, 100)); } throw new Error(`timeout: ${label}`); };
-    await wait(`!document.getElementById('inbox-badge').hidden`, 'baseline badge');
-    assert.equal(await run(`document.getElementById('inbox-badge').textContent`), '1', 'unread L1 counts; read L1 does not');
-    await run(`document.getElementById('btn-sidebar-inbox').click()`);
-    await wait(`document.querySelectorAll('.notification-row').length === 3`, 'results after next poll');
+    const dots = `Array.from(document.querySelectorAll('.conversation-main.has-unread'), el=>el.parentElement.dataset.conversationId)`;
+    assert.equal(await run(`!!document.querySelector('#btn-sidebar-inbox,#inbox-badge,#notifications-modal')`),false);
+    await wait(`${dots}.length === 1`, 'unread pending only');
+    assert.deepEqual(await run(dots),['conv_a']);
+    await run('BotsTeamNotifications.sync().poll()');
+    await wait(`${dots}.length === 2`, 'results after next poll');
+    assert.deepEqual(await run(dots),['conv_a','conv_c']);
+    assert.equal(await run(`(()=>{const style=getComputedStyle(document.querySelector('.has-unread .conversation-dot')); const [r,g,b]=style.backgroundColor.match(/\\d+/g).map(Number);return r>g && r>b && style.width==='7px';})()`),true);
+    await run(`document.querySelector('[data-conversation-id="conv_a"] .conversation-main').click()`);
+    await wait(`${dots}.length === 1`, 'read one conversation');
+    assert.deepEqual(await run(dots),['conv_c']);
+    assert.equal(await run('BotsTeamNotifications.sync().view().pendingCount'),2);
+    assert.deepEqual(receipts.at(-1), { server_id: SERVER, result_ids: [`${E}:5`], action_ids: ['p:perm1'], state: 'read' });
     await new Promise(r => setTimeout(r, 300));
-    const state = await run(`({badge: document.getElementById('inbox-badge').textContent, urgent: document.getElementById('inbox-badge').classList.contains('is-urgent'),
-      cards: [...document.querySelectorAll('.notification-card')].map(c => c.textContent), rows: [...document.querySelectorAll('.notification-row')].map(r => [r.className, r.querySelector('.notification-status').textContent, r.querySelector('.notification-where').textContent])})`);
-    assert.equal(state.badge, '3'); assert.equal(state.urgent, true);
-    assert.match(state.cards[0], /需要你授权/); assert.match(state.cards[1], /已读 · 仍待处理/);
-    assert.deepEqual(state.rows.map(r => r[1]), ['已完成', '已中断', '失败']);
-    assert.equal(state.rows[0][2], '单聊 · 前端'); assert.match(state.rows[2][2], /^botsteam · Fix login flow$/); assert.match(state.rows[1][2], /已归档/);
-    await win.webContents.capturePage().then(image => fs.writeFileSync(path.join(output, 'inbox.png'), image.toPNG()));
-    await run(`document.getElementById('btn-notifications-read-all').click()`);
-    await wait(`document.getElementById('inbox-badge').hidden`, 'mark all');
-    assert.deepEqual(receipts.at(-1), { server_id: SERVER, through_cursor: `${E}:7`, action_ids: ['p:perm1'], state: 'read' });
-    await run(`document.getElementById('notifications-modal').classList.remove('active'); document.getElementById('bot-config-modal').classList.add('active');
+    await win.webContents.capturePage().then(image => fs.writeFileSync(path.join(output, 'unread.png'), image.toPNG()));
+    await run(`document.getElementById('bot-config-modal').classList.add('active');
       document.querySelectorAll('.settings-tab-pane').forEach(p => p.style.display = 'none'); document.getElementById('pane-notifications').style.display = 'block';
       window.BotsTeamNotifications.renderSettings(document.getElementById('notification-settings'));`);
     const prefs = await run(`[...document.querySelectorAll('#notification-settings input')].map(i => [i.id, i.checked, i.disabled])`);

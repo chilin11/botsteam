@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS command_jobs (
 );
 CREATE INDEX IF NOT EXISTS ix_command_jobs_output ON command_jobs(task_id,tool_call_id);
 CREATE INDEX IF NOT EXISTS ix_command_jobs_project ON command_jobs(project_id,state);
+CREATE INDEX IF NOT EXISTS ix_command_jobs_active ON command_jobs(task_id) WHERE state IN ('foreground','background');
 CREATE TABLE IF NOT EXISTS command_job_cleanup_acks (
  job_id TEXT PRIMARY KEY REFERENCES command_jobs(id) ON DELETE CASCADE,
  acknowledged_at DATETIME NOT NULL

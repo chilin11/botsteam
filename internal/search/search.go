@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"path"
 	"regexp"
 	"slices"
@@ -197,38 +198,16 @@ func Grep(ctx context.Context, fsys fs.FS, req GrepRequest, hide Hide) (GrepResu
 		return out, err
 	}
 
-	// Each worker streams one stripe of the sorted paths. Unbuffered slots
-	// bound speculation and let the merge consume files in exact path order.
 	type result struct {
 		matches []Match
 		ok      bool
 	}
-	slots := make([]chan result, min(4, len(paths)))
-	workerCtx, cancel := context.WithCancel(ctx)
-	var pool sync.WaitGroup
-	defer pool.Wait()
-	defer cancel()
-	for i := range slots {
-		slots[i] = make(chan result)
-		pool.Go(func() {
-			for j := i; j < len(paths) && workerCtx.Err() == nil; j += len(slots) {
-				matches, ok := scanFile(workerCtx, fsys, paths[j], re, around, limit)
-				select {
-				case slots[i] <- result{matches, ok}:
-				case <-workerCtx.Done():
-					return
-				}
-			}
-		})
+	scan := func(ctx context.Context, p string) result {
+		matches, ok := scanFile(ctx, fsys, p, re, around, limit)
+		return result{matches, ok}
 	}
 	budget := MaxOutputBytes
-	for i := range paths {
-		var file result
-		select {
-		case <-ctx.Done():
-			return out, ctx.Err()
-		case file = <-slots[i%len(slots)]:
-		}
+	for file := range ScanPaths(ctx, paths, scan) {
 		if !file.ok {
 			out.SkippedFiles++
 			continue
@@ -243,6 +222,41 @@ func Grep(ctx context.Context, fsys fs.FS, req GrepRequest, hide Hide) (GrepResu
 		}
 	}
 	return out, ctx.Err()
+}
+
+// ScanPaths reads up to four paths concurrently and yields in input order.
+// Unbuffered slots bound speculation; early exit joins workers before the FS closes.
+func ScanPaths[T any](ctx context.Context, paths []string, scan func(context.Context, string) T) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		slots := make([]chan T, min(4, len(paths)))
+		workerCtx, cancel := context.WithCancel(ctx)
+		var pool sync.WaitGroup
+		defer pool.Wait()
+		defer cancel()
+		for i := range slots {
+			slots[i] = make(chan T)
+			pool.Go(func() {
+				for j := i; j < len(paths) && workerCtx.Err() == nil; j += len(slots) {
+					v := scan(workerCtx, paths[j])
+					select {
+					case slots[i] <- v:
+					case <-workerCtx.Done():
+						return
+					}
+				}
+			})
+		}
+		for i := range paths {
+			select {
+			case <-ctx.Done():
+				return
+			case v := <-slots[i%len(slots)]:
+				if !yield(v) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func scanFile(ctx context.Context, fsys fs.FS, rel string, re *regexp.Regexp, around, limit int) ([]Match, bool) {
@@ -287,7 +301,16 @@ func Find(ctx context.Context, fsys fs.FS, req FindRequest, hide Hide) (FindResu
 	if err != nil {
 		return out, err
 	}
-	limit, budget := bound(req.Limit, DefaultPaths, MaxPaths), MaxOutputBytes
+	return findPaths(ctx, fsys, start, hide, glob, bound(req.Limit, DefaultPaths, MaxPaths), MaxOutputBytes)
+}
+
+// IndexPaths enumerates internal scan inputs, not model-visible Find output.
+func IndexPaths(ctx context.Context, fsys fs.FS, hide Hide) (FindResult, error) {
+	return findPaths(ctx, fsys, ".", hide, nil, 4096, 256<<10)
+}
+
+func findPaths(ctx context.Context, fsys fs.FS, start string, hide Hide, glob *Glob, limit, budget int) (FindResult, error) {
+	out := FindResult{Paths: []string{}}
 	paths, truncated, err := candidates(ctx, fsys, start, hide, glob)
 	out.Truncated = truncated
 	for _, rel := range paths {

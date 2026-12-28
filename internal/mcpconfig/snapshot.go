@@ -71,7 +71,11 @@ func (m *Manager) Snapshot(project, root, testID string, revision int) (json.Raw
 	if len(selection.Skipped) != 0 {
 		slog.Warn("MCP servers skipped in Run snapshot", "project_id", project, "selected_ids", selection.SelectedIDs, "skipped", selection.Skipped)
 	}
-	return m.build(selected, selection, nil, root)
+	raw, ids, err := m.build(selected, selection, nil, root)
+	if err == nil && len(raw) > 0 {
+		raw = m.withCatalogs(project, c, raw)
+	}
+	return raw, ids, err
 }
 
 func selectForRun(c, global Config) ([]Server, RunSelection) {

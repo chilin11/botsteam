@@ -22,6 +22,7 @@ type MCPProbeServer struct {
 	NeedsSignIn bool   `json:"needs_sign_in,omitempty"`
 }
 type MCPProbeResult struct {
+	Catalog json.RawMessage  `json:"-"`
 	Servers []MCPProbeServer `json:"servers"`
 	mcpconfig.RunSelection
 	ProjectRunSelection *mcpconfig.RunSelection `json:"run_selection,omitempty"`
@@ -60,7 +61,12 @@ func ProbeMCP(ctx context.Context, piPath, extension string, snapshot json.RawMe
 				continue
 			}
 			var result MCPProbeResult
-			if len(payload) > 128*1024 || json.Unmarshal(payload, &result) != nil || len(result.Servers) == 0 {
+			var report struct {
+				*MCPProbeResult
+				Catalog json.RawMessage `json:"catalog"`
+			}
+			report.MCPProbeResult = &result
+			if len(payload) > 128*1024 || json.Unmarshal(payload, &report) != nil || len(result.Servers) == 0 {
 				return nil, errors.New("invalid native MCP discovery result")
 			}
 			if err := client.Close(); err != nil {
@@ -76,6 +82,9 @@ func ProbeMCP(ctx context.Context, piPath, extension string, snapshot json.RawMe
 				} else {
 					s.Reason, s.NeedsSignIn = "", false
 				}
+			}
+			if len(result.Servers) == 1 && result.Servers[0].State == "connected" {
+				result.Catalog = report.Catalog
 			}
 			return &result, nil
 		}

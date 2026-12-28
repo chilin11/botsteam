@@ -17,10 +17,31 @@ type questionDecision struct {
 	RunID      string         `json:"run_id"`
 	Question   string         `json:"question"`
 	Answer     QuestionAnswer `json:"answer"`
+	Detail     string         `json:"selected_description,omitempty"`
 }
 type questionDecisionPage struct {
 	Decisions []questionDecision `json:"user_decisions"`
 	Next      int64              `json:"next_question_event_id,omitempty"`
+}
+
+func answeredQuestion(taskID string, event core.Event) (*questionDecision, error) {
+	var q UserQuestion
+	if json.Unmarshal([]byte(event.Payload), &q) != nil || q.ID == "" || q.TaskID != taskID || q.RunID != event.RunID || q.Status != "answered" || q.Answer == nil {
+		return nil, errors.New("cannot restore a persisted user decision")
+	}
+	a := q.Answer
+	decision := &questionDecision{EventID: event.ID, QuestionID: q.ID, RunID: q.RunID, Question: q.Question, Answer: *a}
+	if i := a.ChoiceIndex; i != nil {
+		if a.Cancelled || a.Text != "" || *i < 0 || *i >= len(q.Options) || a.Label == "" || q.Options[*i].Label != a.Label {
+			return nil, errors.New("cannot safely restore a mismatched task choice")
+		}
+		decision.Detail = q.Options[*i].Description
+	} else if a.Label != "" || a.Cancelled == (a.Text != "") {
+		return nil, errors.New("cannot restore an ambiguous task answer")
+	} else if a.Text == autoAnswer {
+		return nil, nil
+	}
+	return decision, nil
 }
 
 func (e *Engine) questionDecisions(ctx context.Context, taskID string, afterID int64) (questionDecisionPage, error) {
@@ -31,41 +52,56 @@ func (e *Engine) questionDecisions(ctx context.Context, taskID string, afterID i
 	}
 	used := 2
 	for i, event := range events {
-		var q UserQuestion
-		if json.Unmarshal([]byte(event.Payload), &q) != nil || q.ID == "" || q.TaskID != taskID || q.RunID != event.RunID || q.Status != "answered" || q.Answer == nil {
-			return page, errors.New("cannot restore a persisted user decision")
-		}
-		decision := questionDecision{EventID: event.ID, QuestionID: q.ID, RunID: q.RunID, Question: q.Question, Answer: *q.Answer}
-		raw, _ := json.Marshal(decision)
-		if len(raw)+2 > 32*1024 {
-			return page, errors.New("persisted user decision exceeds the retrieval budget")
-		}
-		if i == 32 || used+len(raw)+1 > 32*1024 {
-			page.Next = page.Decisions[len(page.Decisions)-1].EventID
+		if i == 32 {
+			page.Next = events[i-1].ID
 			break
 		}
-		used += len(raw) + 1
-		page.Decisions = append(page.Decisions, decision)
+		decision, err := answeredQuestion(taskID, event)
+		if err != nil {
+			return page, err
+		}
+		if decision == nil {
+			continue
+		}
+		raw, _ := json.Marshal(decision)
+		cost := len(raw)
+		if len(page.Decisions) > 0 {
+			cost++
+		}
+		if used+cost > 32*1024 {
+			if len(page.Decisions) == 0 {
+				return page, errors.New("persisted user decision exceeds the retrieval budget")
+			}
+			page.Next = events[i-1].ID
+			break
+		}
+		used += cost
+		page.Decisions = append(page.Decisions, *decision)
 	}
 	return page, nil
 }
 
 func (e *Engine) takeoverPacket(ctx context.Context, rows []core.Task, control *core.TaskControl) ([]leaderTakeover, []string, error) {
-	decisions, partial := map[string]questionDecisionPage{}, map[string]int{}
+	decisions, outputs := map[string]questionDecisionPage{}, map[string]takeoverOutput{}
 	for _, child := range leaderTakeoverCandidates(rows, control) {
 		page, err := e.questionDecisions(ctx, child.ID, 0)
 		if err != nil {
 			return nil, nil, err
 		}
 		decisions[child.ID] = page
-		streamed, err := e.store.GetTaskStreamedText(ctx, child.ID)
+		if page.Next != 0 {
+			continue
+		}
+		reply, streamed, err := e.store.FailedTaskOutput(ctx, child.ID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if streamed != nil {
-			partial[child.ID] = utf8.RuneCountInString(streamed.Text)
+		if reply {
+			outputs[child.ID] = takeoverOutput{ReplyAvailable: true}
+		} else if streamed != nil {
+			outputs[child.ID] = takeoverOutput{PartialOutputChars: utf8.RuneCountInString(streamed.Text)}
 		}
 	}
-	work, omitted := leaderTakeoverPacket(rows, control, decisions, partial)
+	work, omitted := leaderTakeoverPacket(rows, control, decisions, outputs)
 	return work, omitted, nil
 }

@@ -151,7 +151,7 @@ func stuckHash(v any) [32]byte { b, _ := json.Marshal(v); return sha256.Sum256(b
 
 func stuckReadOnly(tool string) bool {
 	switch tool {
-	case "read", "ls", "find", "grep", "code_query", "memory_search", "memory_list", "skill_read", "skill_list", "team_list", "task_result", "task_history", "web_search":
+	case "read", "ls", "find", "grep", "code_query", "memory_search", "memory_list", "skill_read", "skill_list", "team_list", "task_result", "task_history", "web_search", "web_fetch":
 		return true
 	}
 	return false

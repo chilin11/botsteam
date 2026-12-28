@@ -405,6 +405,20 @@ func TestRotateAfterLimitMovesToNextSignedInAccount(t *testing.T) {
 	if _, active, _ := m.AccountSummaries(); active != ids[0] {
 		t.Fatal("a refused rotation must keep the current account")
 	}
+	m.pool.mu.Lock()
+	c := m.handleLocked(ids[2])
+	m.pool.mu.Unlock()
+	c.noteLimit(classify("Your AI credits balance is too low to continue. Resets in 5m.", false))
+	c.noteLimit(classify("quota_exhausted", false))
+	if r, err = m.RotateAfterLimit("", "", nil); err != nil || r.ToID != ids[3] {
+		t.Fatalf("didn't skip cooling account: %+v %v", r, err)
+	}
+	m.pool.mu.Lock()
+	c.rotationAfter = time.Now().Add(-time.Second)
+	m.pool.mu.Unlock()
+	if r, err = m.RotateAfterLimit("", "", []string{ids[0]}); err != nil || r.ToID != ids[2] {
+		t.Fatalf("expired cooldown blocked account: %+v %v", r, err)
+	}
 }
 
 // Concurrent sessions on one account: a shared Run lease does not block the

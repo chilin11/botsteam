@@ -171,7 +171,7 @@ func TestACPCoordinatorLazyRebuildSkippedOnResumeAndUsedOnColdStart(t *testing.T
 	plan := sessionPlan{kind: sessionDelegated, marker: sessionMarker{ACPSessionID: "native-1"}}
 	prompt := promptPayload{full: "queued steer tail"}
 	effective := piruntime.EffectiveSettings{ACPResumed: true, SessionID: "native-1"}
-	if err := e.restoreACPRootWith(ctx, root, &plan, &prompt, &effective, "", rebuild); err != nil {
+	if err := e.restoreACPRootWith(ctx, root, &plan, &prompt, &effective, "", rebuild, 0); err != nil {
 		t.Fatal(err)
 	}
 	if rebuilds != 0 {
@@ -185,7 +185,7 @@ func TestACPCoordinatorLazyRebuildSkippedOnResumeAndUsedOnColdStart(t *testing.T
 	plan2 := sessionPlan{kind: sessionDelegated, marker: sessionMarker{ACPSessionID: "native-1"}}
 	prompt2 := promptPayload{full: "queued steer tail"}
 	effective2 := piruntime.EffectiveSettings{ACPResumed: false, SessionID: "native-2"}
-	if err := e.restoreACPRootWith(ctx, root, &plan2, &prompt2, &effective2, "", rebuild); err != nil {
+	if err := e.restoreACPRootWith(ctx, root, &plan2, &prompt2, &effective2, "", rebuild, 0); err != nil {
 		t.Fatal(err)
 	}
 	if rebuilds != 1 {
@@ -193,6 +193,9 @@ func TestACPCoordinatorLazyRebuildSkippedOnResumeAndUsedOnColdStart(t *testing.T
 	}
 	if !strings.Contains(prompt2.full, "REBUILT_FULL_CONTEXT") || !strings.Contains(prompt2.full, correction) || !strings.Contains(prompt2.full, "queued steer tail") {
 		t.Fatalf("unexpected cold-start prompt: %s", prompt2.full)
+	}
+	if strings.Index(prompt2.full, correction) < strings.Index(prompt2.full, "REBUILT_FULL_CONTEXT") || !strings.HasSuffix(prompt2.full, "queued steer tail") {
+		t.Fatal("cold recovery reordered user input", prompt2.full)
 	}
 	if prompt2.deliveryCursor["child_1"] != "completed:1" || len(prompt2.instructions) != 1 {
 		t.Fatalf("lazy rebuild metadata not preserved: cursor=%v instructions=%v", prompt2.deliveryCursor, prompt2.instructions)

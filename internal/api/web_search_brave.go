@@ -8,9 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
-
-	"botsteam/internal/store"
 )
 
 const braveSearchURL = "https://api.search.brave.com/res/v1/web/search"
@@ -31,7 +28,7 @@ func braveSearch(ctx context.Context, client *http.Client, key, query string, li
 	req.Header.Set("X-Subscription-Token", key)
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, errBraveFailed
+		return nil, searchTransportError("Brave Search", err)
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
@@ -45,33 +42,17 @@ func braveSearch(ctx context.Context, client *http.Client, key, query string, li
 	}
 	const maxJSON = 512 << 10
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxJSON+1))
+	if err != nil {
+		return nil, searchTransportError("Brave Search", err)
+	}
 	var page struct {
 		Type string `json:"type"`
 		Web  struct {
-			Results []struct {
-				Title       string `json:"title"`
-				URL         string `json:"url"`
-				Description string `json:"description"`
-			} `json:"results"`
+			Results []searchRow `json:"results"`
 		} `json:"web"`
 	}
-	if err != nil || len(raw) > maxJSON || json.Unmarshal(raw, &page) != nil || page.Type != "search" {
+	if len(raw) > maxJSON || json.Unmarshal(raw, &page) != nil || page.Type != "search" {
 		return nil, errBraveFailed
 	}
-	out := make([]webSearchResult, 0, limit)
-	seen := make(map[string]bool)
-	for _, row := range page.Web.Results {
-		u, err := url.Parse(row.URL)
-		link := searchResultURL(u, err)
-		title := strings.TrimSpace(row.Title)
-		if link == "" || title == "" || seen[link] {
-			continue
-		}
-		seen[link] = true
-		out = append(out, webSearchResult{Title: store.BoundText(title, 240), URL: link, Snippet: store.BoundText(strings.TrimSpace(row.Description), 360)})
-		if len(out) == limit {
-			break
-		}
-	}
-	return out, nil
+	return searchResults(page.Web.Results, limit), nil
 }

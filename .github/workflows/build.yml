@@ -56,7 +56,7 @@ jobs:
           BOTSTEAM_SIDEBAR_SCROLL_TEST: '1'
         run: |
           for f in web/*.js desktop/*.cjs scripts/*.cjs; do node --check "$f"; done
-          node --test scripts/*.test.cjs desktop/*.test.cjs
+          npm run test:node
 
       - name: Run Go Unit & Concurrency Race Tests
         run: |
@@ -232,7 +232,7 @@ jobs:
           if ($errors.Count -gt 0) { throw ($errors | Out-String) }
 
       - name: Native desktop shell and owned-pipe lifecycle regressions
-        run: node --test scripts/windows-runtime.test.cjs scripts/quick-entry.test.cjs desktop/lifecycle.test.cjs desktop/browser-host-mute.test.cjs desktop/unresponsive.test.cjs desktop/browser-picker.test.cjs desktop/browser-host-idle.test.cjs
+        run: node --test --require ./scripts/test-network-guard.cjs scripts/test-network-guard.test.cjs scripts/windows-runtime.test.cjs scripts/quick-entry.test.cjs desktop/lifecycle.test.cjs desktop/browser-host-mute.test.cjs desktop/unresponsive.test.cjs desktop/browser-picker.test.cjs desktop/browser-host-idle.test.cjs
 
       - name: Native SQLite, official tools, plugin process, lifecycle, ACL, SSH, MCP, Git and worktree tests (CGO enabled)
         run: go test -count=1 -v ./internal/store ./internal/plugins ./internal/officialplugins/... ./internal/pluginkit ./internal/process ./internal/safefile ./internal/remotessh ./internal/mcpconfig ./internal/remoteaccess ./internal/sshmcp ./internal/gitref ./internal/worktree ./internal/runlog

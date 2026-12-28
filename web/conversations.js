@@ -220,10 +220,11 @@
     running(state, live, cleanup) {
       return state?.state !== "needs_attention" && (live || (!cleanup && state?.state === "running"));
     }
+    unread(id) { return !!window.BotsTeamNotifications?.hasUnread?.(this.scope, id); }
     railSignature(live, cleanup) {
       const tag = item => { const value = this.o.workspaceTag?.(item); return value ? [value.kind, value.text, value.title] : null; };
       const state = item => { const value = this.status(item); return value ? [value.state, value.label] : null; };
-      const flags = id => [live.has(id), cleanup.has(id)], row = item => [item.id, this.title(item), item.title ?? "", item.archived, item.active_count, item.running_count, item.cleanup_count, ...flags(item.id), tag(item), state(item)];
+      const flags = id => [live.has(id), cleanup.has(id), this.unread(id)], row = item => [item.id, this.title(item), item.title ?? "", item.archived, item.active_count, item.running_count, item.cleanup_count, ...flags(item.id), tag(item), state(item)];
       const loops = (this.loops?.current(this.scope) || []).map(job => [job.id, job.conversation_id, job.title, job.goal, job.status, job.current_task_id, this.loops.waiting(job), this.loops.status(job), ...flags(job.conversation_id)]);
       return JSON.stringify([this.o.language(), this.scope, this.selected, this.editing, this.busy, !!this.showOlder, !!this.showArchived, !!this.archiveError, this.list.map(row), this.archived.map(row), loops]);
     }
@@ -244,7 +245,7 @@
       if (running.size) head.appendChild(node("span", "conversation-live-count", this.text(`${running.size} 个运行中`, `${running.size} running`)));
       head.appendChild(add); container.appendChild(head);
       const list = node("div", "conversation-list"); list.id = "project-conversation-rows"; list.setAttribute("role", "list");
-      const recent = this.list.filter((item, index) => index < 5 || item.id === this.selected || item.id === this.editing || running.has(item.id) || PINNED.has(this.status(item)?.state));
+      const recent = this.list.filter((item, index) => index < 5 || this.unread(item.id) || item.id === this.selected || item.id === this.editing || running.has(item.id) || PINNED.has(this.status(item)?.state));
       const hiddenCount = this.list.length - recent.length;
       const paintRows = () => {
         list.replaceChildren();
@@ -298,6 +299,7 @@
         const status = node("span", "conversation-loop-status", this.loops.status(job)), name = node("span", "conversation-title", job.title || job.goal || "Loop");
         main.title = `${job.title || job.goal || "Loop"} · ${status.textContent}`;
         main.append(icon, name, status);
+        if (this.unread(job.conversation_id)) window.BotsTeamNotifications.appendDot(main, main);
         main.addEventListener("click", () => { if (job.conversation_id !== this.selected && this.selectLoop(job)) this.o.onLoopOpen?.(); });
         row.appendChild(main); list.appendChild(row);
       }
@@ -331,6 +333,10 @@
       const dot = node("span", "conversation-dot"); dot.setAttribute("aria-hidden", "true");
       const name = node("span", "conversation-title", this.title(item)); main.title = this.title(item) + (cleanupOnly ? this.text(" · 清理待核验", " · Cleanup unconfirmed") : "");
       main.append(dot, name);
+      if (this.unread(item.id)) {
+        main.className += " has-unread";
+        main.setAttribute("aria-description", this.text("未读", "Unread"));
+      }
       if (running) {
         const text = this.text("运行中", "Running");
         row.dataset.status = "running";

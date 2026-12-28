@@ -259,8 +259,8 @@ func TestBundledPiLocalModelRemoteFilesAndBuildKeepKeysLocal(t *testing.T) {
 		if strings.Contains(string(messages), "https://go.dev/doc/") {
 			sawSearchResult.Store(true)
 		}
-		if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"web_search"`) {
-			t.Error("web search missing from SSH tool schema")
+		if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"web_search"`) || !strings.Contains(string(schema), `"name":"web_fetch"`) {
+			t.Error("web search or fetch missing from SSH tool schema")
 		}
 		if schema, _ := json.Marshal(body["tools"]); !strings.Contains(string(schema), `"name":"tool_search"`) {
 			t.Error("tool_search missing from default SSH deferred tool schema")
@@ -343,7 +343,7 @@ func TestBundledPiLocalModelRemoteFilesAndBuildKeepKeysLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.webSearchHTTP = newWebSearchHTTP()
-	srv.webSearchHTTP.Transport = duckFixtureTransport(func(r *http.Request) (*http.Response, error) {
+	srv.webSearchHTTP.Transport = searchFixtureTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "https" || r.URL.Host != "api.search.brave.com" || r.URL.Path != "/res/v1/web/search" || r.URL.Query().Get("q") != "Go documentation" || r.Header.Get("X-Subscription-Token") != searchKey {
 			t.Error("unexpected host-side Brave Search request")
 		}

@@ -196,3 +196,86 @@ func TestRunLogToolEventNeverExportsHandleOrSearch(t *testing.T) {
 		t.Fatal(payload)
 	}
 }
+
+func TestBrowserToolResultFailsClosed(t *testing.T) {
+	for _, tc := range []struct{ name, text string }{
+		{"Browser", "private"}, {"BrowserPreview", "private"}, {"headless_browser", "private"}, {"antigravity", "private"}, {"call_mcp_tool", "private"}, {"mcp_custom_read", "private"},
+		{"bash", `{"action": "evaluate", "value": "private"}`}, {"bash", `{"action":"navigate","url":"private`}, {"other", `{"snapshot":"private"}`}, {"unknown", `{"text":"{\"value\": \"private\"}"}`},
+	} {
+		raw, _ := json.Marshal(map[string]any{"type": "tool_execution_end", "toolName": tc.name, "toolCallId": "b1", "result": map[string]any{"content": []map[string]string{{"type": "text", "text": tc.text}}}})
+		if got := toolEventPayload(raw); strings.Contains(got, "private") || !strings.Contains(got, `"summary":""`) || !strings.Contains(got, `"toolCallId":"b1"`) {
+			t.Errorf("%s: %s", tc.name, got)
+		}
+	}
+}
+
+func TestBrowserActivityProtectsPreviewCapabilities(t *testing.T) {
+	for _, kind := range []string{"tool_execution_start", "tool_execution_end"} {
+		check := func(name string, args map[string]string, want string) {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"type": kind, "toolName": name, "toolCallId": "call", "isError": kind == "tool_execution_end", "args": args, "result": map[string]any{"content": []map[string]string{{"type": "text", "text": "PRIVATE rejected navigation"}}}})
+			payload := toolEventPayload(raw)
+			var event struct {
+				Args     json.RawMessage
+				ToolName string
+				Type     string
+			}
+			if json.Unmarshal([]byte(payload), &event) != nil || event.ToolName != name || event.Type != kind || strings.Contains(payload, "PRIVATE") || string(event.Args) != want {
+				t.Fatalf("%s %s: %s", kind, name, payload)
+			}
+		}
+		for _, path := range []string{"/preview/p/PRIVATE/a", "/preview/wt/p/b/1/2/PRIVATE/file", "/%70review/p/PRIVATE/file", "/%2570review/p/PRIVATE/file"} {
+			for _, name := range []string{"Browser", "headless_browser"} {
+				check(name, map[string]string{"action": "navigate", "url": "http://localhost:9000" + path, "command": "PRIVATE", "path": path}, `{"action":"navigate","url":"http://localhost:9000"}`)
+			}
+		}
+		for _, path := range []string{"http://localhost/preview/p/PRIVATE/file", "preview/wt/p/b/1/2/PRIVATE/file", "/preview/p/PRIVATE/file", `C:\PRIVATE\index.html`, "../PRIVATE", "site/../PRIVATE", "site/%70review/PRIVATE", "site/page?PRIVATE", "site/PRIVATE\n.html", ".git/config", ".env", ".ssh/id_ed25519"} {
+			check("BrowserPreview", map[string]string{"path": path}, `{}`)
+		}
+		check("BrowserPreview", map[string]string{"path": "site/index.html", "command": "PRIVATE"}, `{"path":"site/index.html"}`)
+		check("Browser", map[string]string{"action": "/preview/p/PRIVATE/file", "url": "https://user:PRIVATE@example.org/docs?PRIVATE#PRIVATE"}, `{"url":"https://example.org/docs"}`)
+		check("headless_browser", map[string]string{"action": "unknown_PRIVATE", "url": "https://example.org/docs"}, `{"url":"https://example.org/docs"}`)
+		for _, name := range []string{"antigravity", "mcp_custom_lookup", "call_mcp_tool"} {
+			check(name, map[string]string{"command": "PRIVATE", "path": "PRIVATE", "serverName": "botsteam-host-shell", "toolName": "HostShell"}, `{}`)
+		}
+	}
+}
+
+func TestToolFailureCategoriesAreRedacted(t *testing.T) {
+	for _, tc := range []struct{ tool, text, code string }{
+		{"grep", "Error: invalid_arguments (offset_only_for_logs): offset. PRIVATE", "search_options"},
+		{"read", "ENOENT: PRIVATE", "file_unavailable"},
+		{"edit", "Could not find the exact text PRIVATE", "edit_mismatch"},
+		{"task_result", "only a declared and completed upstream delivery can be read here", "task_scope"},
+		{"task_result", "reply_offset exceeds reply length; PRIVATE", "invalid_offset"},
+		{"memory_save", "invalid_input: revision_pair_required. PRIVATE", "revision_pair_required"},
+		{"codemode", "PRIVATE", "script_failed"},
+		{"codemode", "TypeError: PRIVATE", "script_error"},
+		{"codemode", "ask_user cannot run inside codemode; PRIVATE", "script_restricted"},
+		{"BrowserPreview", "BrowserPreview navigation timed out; completion unknown", "timeout"},
+		{"Browser", "PRIVATE", "unclassified"},
+		{"web_search", "Keenable is rate limiting searches; do not retry automatically. Check quota in Settings > Providers", "rate_limited"},
+		{"web_search", "Brave Search network transport failed", "network"},
+		{"write", "permission denied", "permission_denied"},
+	} {
+		raw, _ := json.Marshal(map[string]any{"type": "tool_execution_end", "toolName": tc.tool, "result": map[string]any{"isError": true, "errorCode": "PRIVATE", "content": []map[string]string{{"type": "text", "text": tc.text}}}})
+		got := toolEventPayload(raw)
+		if !strings.Contains(got, `"errorCode":"`+tc.code+`"`) || strings.Contains(got, "PRIVATE") {
+			t.Errorf("%s: %s", tc.tool, got)
+		}
+	}
+	got := toolEventPayload([]byte(`{"type":"tool_execution_end","toolName":"bash","result":{"structuredContent":{"exit_code":1}}}`))
+	if !strings.Contains(got, `"errorCode":"command_exit"`) || !strings.Contains(got, `"isError":true`) {
+		t.Fatal(got)
+	}
+}
+
+func TestWebFetchActivityDoesNotPersistURLOrPage(t *testing.T) {
+	for _, kind := range []string{"tool_execution_start", "tool_execution_end"} {
+		raw := []byte(`{"type":"` + kind + `","toolName":"web_fetch","args":{"url":"https://go.dev/PRIVATE?token=PRIVATE","query":"PRIVATE"},"result":{"content":[{"type":"text","text":"PRIVATE body"}]}}`)
+		got := toolEventPayload(raw)
+		if strings.Contains(got, "PRIVATE") || !strings.Contains(got, `"summary":""`) || !strings.Contains(got, `"args":{}`) {
+			t.Fatal(got)
+		}
+	}
+}

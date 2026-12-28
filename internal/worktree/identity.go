@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,11 +14,15 @@ import (
 )
 
 var (
-	ErrIdentity = errors.New("workspace_binding_changed")
-	ErrDirty    = errors.New("main_workspace_dirty")
-	ErrUnsafe   = errors.New("unsafe_content_conversion")
-	ErrState    = errors.New("unsupported_git_state")
-	ErrExists   = errors.New("workspace_exists")
+	ErrIdentity    = errors.New("workspace_binding_changed")
+	ErrDirty       = errors.New("main_workspace_dirty")
+	ErrUnsafe      = errors.New("unsafe_content_conversion")
+	ErrState       = errors.New("unsupported_git_state")
+	ErrPaused      = fmt.Errorf("%w: merge_or_rebase_in_progress", ErrState)
+	ErrGitlink     = fmt.Errorf("%w: submodule_gitlink_present", ErrState)
+	ErrObstructed  = fmt.Errorf("%w: obstructing_local_files", ErrDirty)
+	ErrUnavailable = fmt.Errorf("%w: workspace_storage_unavailable", ErrIdentity)
+	ErrExists      = errors.New("workspace_exists")
 )
 
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
@@ -29,8 +34,11 @@ func (m *Manager) projectDir(project string, create bool) (string, error) {
 		return "", ErrBadName
 	}
 	data := filepath.Dir(m.baseDir)
+	if err := checkStorage(data); err != nil {
+		return "", err
+	}
 	if st, err := os.Lstat(data); err != nil || !st.IsDir() {
-		return "", ErrIdentity
+		return "", ErrUnavailable
 	}
 	root, err := filepath.EvalSymlinks(data)
 	if err != nil {
@@ -163,7 +171,10 @@ func inspect(ctx context.Context, repo, path string, main gitref.RestoreState) (
 // Only commands that can read live files or check out blobs require a clean
 // operation state. A staged edit does not invalidate worktree identity.
 func safeConfig(ctx context.Context, root, dir string) error {
-	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "index.lock", "BISECT_START", "AUTO_MERGE"} {
+	if err := checkPaused(dir); err != nil {
+		return err
+	}
+	for _, name := range []string{"CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "index.lock", "BISECT_START"} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 			return ErrState
 		}
@@ -202,7 +213,10 @@ func clean(ctx context.Context, root string, ignored bool) error {
 			continue
 		}
 		header, _, ok := bytes.Cut(item, []byte{'\t'})
-		if !ok || !bytes.HasPrefix(header, []byte("H ")) || !bytes.HasSuffix(header, []byte(" 0")) || bytes.HasPrefix(header, []byte("H 160000 ")) {
+		if bytes.Contains(header, []byte(" 160000 ")) {
+			return ErrGitlink
+		}
+		if !ok || !bytes.HasPrefix(header, []byte("H ")) || !bytes.HasSuffix(header, []byte(" 0")) {
 			return ErrState
 		}
 	}
@@ -216,6 +230,41 @@ func clean(ctx context.Context, root string, ignored bool) error {
 	}
 	if len(out) != 0 {
 		return ErrDirty
+	}
+	return nil
+}
+
+func checkPaused(dir string) error {
+	for _, name := range []string{"MERGE_HEAD", "AUTO_MERGE", "MERGE_AUTOSTASH", "REBASE_HEAD", "rebase-apply", "rebase-merge"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return ErrPaused
+		}
+	}
+	return nil
+}
+
+func removalSafety(ctx context.Context, root string) error {
+	// A staged deletion can hide a gitlink from both the index and status.
+	raw, err := runGit(ctx, root, "ls-tree", "-rz", "HEAD")
+	if err != nil {
+		return err
+	}
+	for len(raw) > 0 {
+		entry, rest, ok := bytes.Cut(raw, []byte{0})
+		if !ok {
+			return ErrState
+		}
+		if bytes.HasPrefix(entry, []byte("160000 ")) {
+			return ErrGitlink
+		}
+		raw = rest
+	}
+	killed, err := runGit(ctx, root, "ls-files", "--killed", "-z")
+	if err != nil {
+		return err
+	}
+	if len(killed) != 0 {
+		return ErrObstructed
 	}
 	return nil
 }

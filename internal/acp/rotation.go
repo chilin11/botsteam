@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
+
+	"botsteam/internal/piruntime"
 )
 
 // Automatic account switching after a quota / rate-limit stop is an explicit,
 // default-off user choice (user-accepted risk: Google's consumer-plan FAQ says
-// automated account rotation is not supported). It is deliberately simple:
-// BotsTeam cannot see quotas or reset times, so it keeps no cooldown. When the
+// automated account rotation is not supported). Only a provider-stated reset
+// temporarily excludes an account from automatic selection, in memory. When the
 // account in use stops, the next signed-in account becomes the account in use
 // and stays so until it stops too (wrapping around the list). Within one task
 // an account is not retried. Requests are never altered.
@@ -61,6 +64,23 @@ type Rotation struct {
 
 var errNoRotation = errors.New("no other signed-in Antigravity account is available")
 
+func (m *Manager) noteLimit(diagnostic string) {
+	if !m.managed() {
+		return
+	}
+	delay := piruntime.ResetDelay(diagnostic)
+	if delay == 0 {
+		return
+	}
+	until := time.Now().Add(delay)
+	r := m.root()
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
+	if until.After(m.rotationAfter) {
+		m.rotationAfter = until
+	}
+}
+
 // RotateAfterLimit switches, if the user enabled it, away from the account the
 // stopped session actually used (recorded at open). Only an unkeyed legacy
 // caller uses the active account. Select the next signed-in account that this
@@ -108,7 +128,7 @@ func (m *Manager) RotateAfterLimit(sessionDir, sessionID string, tried []string)
 	}
 	signedIn := func(id string) (string, bool) {
 		h := r.handleLocked(id)
-		if skip[id] || !h.managed() {
+		if skip[id] || !h.managed() || time.Now().Before(h.rotationAfter) {
 			return "", false
 		}
 		p := h.readProbe()

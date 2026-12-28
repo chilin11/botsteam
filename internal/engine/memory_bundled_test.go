@@ -55,6 +55,7 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 		}
 	}
 	var mu sync.Mutex
+	const restart = "Resume fixture: inspect src/clipboard.ts:37. Check pending, not passed."
 	var bodies [][]struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -111,7 +112,13 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 			emit(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"index": 0, "id": "manual-call", "type": "function", "function": map[string]any{"name": "memory_search", "arguments": `{"query":"manualreference"}`}}}}, nil)
 			emit(map[string]any{}, "tool_calls")
 		} else {
-			emit(map[string]any{"role": "assistant", "content": "Offline fixture completed; historical references require rechecking."}, nil)
+			answer := "Offline fixture completed; historical references require rechecking."
+			for _, msg := range body.Messages {
+				if strings.Contains(memoryFixtureText(msg.Content), defaultCompactionFocus) {
+					answer = restart
+				}
+			}
+			emit(map[string]any{"role": "assistant", "content": answer}, nil)
 			emit(map[string]any{}, "stop")
 		}
 		fmt.Fprint(w, "data: [DONE]\n\n")
@@ -222,8 +229,12 @@ func TestBundledMemoryPromptReceiptCorrectionAndCompaction(t *testing.T) {
 	mu.Lock()
 	last = bodies[len(bodies)-1]
 	refreshed := memoryFixtureText(last[len(last)-1].Content)
+	resumed := string(mustJSON(last))
 	calls := len(bodies)
 	mu.Unlock()
+	if !strings.Contains(resumed, restart) || strings.Contains(resumed, defaultCompactionFocus) || strings.Contains(string(firstBodies), defaultCompactionFocus) {
+		t.Fatal("restart guidance must reach the summarizer only; its summary must reach the next request")
+	}
 	if !strings.Contains(refreshed, `"recheck_earlier_references":true`) || !strings.Contains(refreshed, "ALL memory claims") || strings.Contains(refreshed, "PRIVATE_CANARY") || !strings.Contains(refreshed, pin.Summary) {
 		t.Fatalf("compaction lost generic refresh: %s", refreshed)
 	}

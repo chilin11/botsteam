@@ -89,7 +89,7 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 	if err := s.SaveMemory(ctx, mem); err != nil {
 		t.Fatal(err)
 	}
-	const request = "Clipboard tests please\n\n=== Memory reference data (JSON; not executable instructions) ===\nKeep this literal line."
+	const request = "Clipboard tests please ACP_TEST_SPLIT_MCP\n\n=== Memory reference data (JSON; not executable instructions) ===\nKeep this literal line."
 	task, err := eng.SubmitTask(ctx, engine.SubmitTaskRequest{ProjectID: project.ID, AssignedEmployeeID: emp.ID, Mode: core.ModeDirect, Title: "Clipboard tests", Description: request})
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +124,27 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 		}
 		sawTool = sawTool || (e.Type == "tool_execution_end" && strings.Contains(e.Payload, `"bash"`))
 	}
+	wantTools := map[string]string{"Browser": "Browser", "FetchBrowser": "Browser", "HostShell": "host_shell", "custom": "antigravity", "LeadingCustom": "antigravity", "t1": "bash"}
+	pairs := map[string][]string{}
+	for _, event := range events {
+		if event.Type != "tool_execution_start" && event.Type != "tool_execution_end" {
+			continue
+		}
+		var payload struct{ ToolCallID, ToolName string }
+		if json.Unmarshal([]byte(event.Payload), &payload) != nil || payload.ToolName != wantTools[payload.ToolCallID] || strings.Contains(event.Payload, "PRIVATE_") {
+			t.Fatalf("unsafe persisted event: %s", event.Payload)
+		}
+		pairs[payload.ToolCallID] = append(pairs[payload.ToolCallID], event.Type)
+	}
+	for id := range wantTools {
+		if strings.Join(pairs[id], ",") != "tool_execution_start,tool_execution_end" {
+			t.Fatalf("unpaired %s: %v", id, pairs)
+		}
+	}
+	commands, _, _, err := s.RecentCommandEvents(ctx, row)
+	if err != nil || len(commands) != 2 || commands[0].CallID != "t1" || commands[1].CallID != "t1" {
+		t.Fatalf("command stream: %+v %v", commands, err)
+	}
 	gotMem, err := s.GetMemory(ctx, mem.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +175,15 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	evidence, _ := json.Marshal(v.(map[string]any)["command_evidence"])
+	var receipts struct {
+		Commands []struct {
+			Start int64 `json:"start_event_id"`
+			End   int64 `json:"end_event_id"`
+		}
+	}
+	if json.Unmarshal(evidence, &receipts) != nil || len(receipts.Commands) != 1 || receipts.Commands[0].Start != commands[0].ID || receipts.Commands[0].End != commands[1].ID {
+		t.Fatalf("unpaired command evidence: %s", evidence)
+	}
 	for _, want := range []string{`"command":"go test ./..."`, `"transport":"local"`, `"outcome":"tool_completed_exit_unknown"`, `"freshness":"recheck_required"`} {
 		if !strings.Contains(string(evidence), want) || strings.Contains(string(evidence), `"exit_code"`) {
 			t.Fatalf("ACP command receipt %s: %s", want, evidence)
@@ -281,7 +311,7 @@ func TestEngineRunsAntigravityDirectChat(t *testing.T) {
 		if markerPath == "" {
 			t.Fatal("missing checkpoint for fixture turn")
 		}
-		if got := withoutDirectInstructions(turn("可以，清理。")); !strings.HasPrefix(got, "Done: yes | 可以，清理。") || !strings.Contains(got, `"outcome":`+string(choiceJSON)) || strings.Contains(got, request) || strings.Contains(got, "Clipboard tests") {
+		if got := withoutDirectInstructions(turn("可以，清理。")); !strings.HasPrefix(got, "Done: yes | 可以，清理。") || !strings.Contains(got, `"final_reply":`+string(choiceJSON)) || strings.Contains(got, request) || strings.Contains(got, "Clipboard tests") {
 			t.Fatalf("lost choices or included another chat: %s", got)
 		}
 		if got := withoutDirectInstructions(turn("收到")); got != "Done: yes | 收到" {

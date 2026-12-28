@@ -83,9 +83,45 @@ resources/extensions/control.ts ── Pi 工具与 Go 权限/执行 API 之间�
 - `/api/events?project_id=P&conversation_id=C&after_id=N`：只回放 C 的事件；`stream_ready` 把历史和实时分开。可加 `project_updates=1` 接收其他会话的实时状态变动提示：`event: project_update`，`data: {}`，不带任务身份或正文。`stream_ready.after_id` 是本次读取已追平的水位，即便其他会话有更高事件号也不会一直等待。游标只能配合**相同项目、相同会话的已有投影**复用；不能跨会话取最大值。
 - SSE 每页最多 200 条是传输分批，不是丢弃较早事件或按轮懒加载。桌面冷进入所选普通会话不依赖归档列表成功；12 秒是慢提示，不是请求失败或数据库超时。Android 任务正文、权限、待回答问题独立刷新，审批写请求不因读取恢复而重放。
 
+### 只读旁问：独立于正式任务
+
+- `web/side-chat.js` 通过 `POST /api/side-chat` 接收单次 SSE，不接入主会话事件流。`internal/api/side_chat.go` 按调用者、会话范围和 `request_id` 处理 `GET /api/side-chat/status`（远程请求也用它续租）与 `POST /api/side-chat/cancel`。终态不明时只查状态，不重发问题。
+- `internal/engine/side_chat.go` 的 `Engine.SideChat` 每个会话范围只允许一个在途请求，尝试获取普通工作槽，不排队。`internal/store/side_chat_snapshot.go` 按记忆策略只读提取同范围根轮次，进行中内容标为未确认。独立短命 Pi Run 使用临时工作目录和 `--no-session`，不写主任务、Run、事件或会话记录，不继承主会话缓存键，也不预热缓存。清理未确认时保留范围和槽位；不支持 ACP 或 Loop 会话。
+- 只读靠工具闭集，不靠提示词。`resources/extensions/control-side-chat.ts` 回报实际激活工具，`internal/piruntime/side_chat.go` 校验 Run ID、一次性挑战和工具集（空或仅桥接 `read`），通过后才允许发送问题。`serveRuntime` 对旁问身份只开放启动证明和限量文本读取；每次读取复核 Bot 能力、工作区绑定与项目常设 `file_read` 权限，不发起审批。
+
+### 审批焦点与划选引用
+
+- `web/approvals.js` 只在当前会话内持有焦点的审批卡上处理 `Y` / `N`，点击原有的「允许一次」或「拒绝」按钮。`Esc` 只移交焦点。沿用原按钮的过期检查和 `resolve()` 的提交锁、结果对账，不新增写入口。
+- `web/message-selection.js` 只接受同一条 Bot 公开回复内的选区（含成员和旁问回复），不跨消息、不取思考或工具输出。引用以 `>` 纯文本插入当前草稿，不覆盖原文、不自动发送；新任务的 `titleFromDraft` 跳过引用行，正文保留引用。
+
+### macOS 菜单栏与全局运行状态
+
+`web/tray-status.js` 在通知同步后推送待处理动作数和运行中会话数。后者由 `web/sidebar-recent.js` 读取 `GET /api/conversations/recent?include_status=1&running=1`：`internal/store/recent_status.go` 的 `RunningCandidates` 从活跃任务和命令反查根会话，不受最近 50 条限制；`internal/api/recent_status.go` 先叠加待处理状态，再只返回 `running`。
+
+`desktop/tray.cjs` 通过可信主窗 IPC 接收快照，用原生 Tray 和 Menu 展示，不新开渲染窗口或独立轮询。同步失败或快照满 10 秒未刷新时清除计数、显示未知。菜单只唤起主窗并传回导航引用，不能审批、回答或停止任务。
+
+### 本机存储维护
+
+`GET /api/storage` 查询主库、WAL、空闲页和可裁剪估算；`POST /api/storage/prune`（`{}`）手动执行一批；`PUT /api/storage/settings`（`{"auto_prune":true}`）更改 `app_settings` 中的开关。三者仅本机可用。自动维护默认关闭；启用后在启动和任务结算时检查，主库达到 512 MiB 才处理，每小时至多一次，无轮询。`internal/store/storage_outputs.go` 只改已成功结束任务和 Run 的指定大工具输出（普通任务 30 天、子任务 7 天，超过 4 KiB 留末尾 2 KiB 并标记），不删事件、聊天、失败诊断或还原记录。每批最多 32 条，事务内复核后增量回收至多 128 页。载荷减少与回收页估算不等于文件立即缩小。
+
+新库用 `auto_vacuum=INCREMENTAL`；既有 `NONE` 库只复用空闲页，启动不重写。需切换时先关闭应用、备份完整数据库并预留重建空间，在同一维护连接依次执行 `PRAGMA auto_vacuum=INCREMENTAL; VACUUM; PRAGMA integrity_check;`，确认结果为 `ok`。
+
+### Git 快照与工作树
+
+`internal/gitref/index.go` 优先硬链接私有缓存索引到临时索引，失败时校验文件身份后复制并保留时间戳；Git 通过锁文件和重命名更新，不原地写共享 inode。`internal/worktree` 移除前核验仓库、路径、工作树身份与锁，遇到未完成的合并、变基、子模块或路径阻塞就拒绝。移除后再确认目录和注册均已消失；存储离线不算删除成功。
+
 ### 单次 Run 的执行（`attemptRun`）
 
 `Engine.attempt` 创建一个 `attemptRun`，在同一个 goroutine 上按固定顺序执行：组装提示词 `attempt.go` → 宿主准备、引擎配置、启动进程、确认会话、首轮前收尾 `attempt_runtime.go` → 逐轮发送并等待 `attempt_rounds.go`。`attempt_teardown.go` 始终最后执行，是停进程、排空事件和写终态的唯一位置。新增步骤要放进这个顺序，不能另起收尾路径。
+
+- 项目 stdio MCP：确认测试走真实 Pi 探测，工具定义不回传设置 API。`internal/mcpconfig/catalog.go` 只把指纹匹配的私有目录放进不可变 Run 快照，Pi 的 `control-mcp.ts` 与 ACP 的 `mcp-lazy-stdio` 各自处理本 Run 的缓存握手和首次调用。Pi 沿用 Run 进程组，ACP 继承账号沙箱；关闭先拒绝未答请求，不共享进程。详见 [ACP 设计](design/antigravity-acp.md)。
+- AI credits 不足按 `quota` 归一化。仅在模型或代理明确给出有界重置时间且剩余预算允许时，[Loop 调度](design/loop-scheduling.md)才等待续跑，不额外探测余额。
+
+### 跨运行时交接：原生会话优先
+
+`internal/engine/main_handover.go` 核验交接检查点。ACP 未续上匹配的原生会话，或确认从 ACP 切回 Pi 时，`internal/engine/acp_recap.go` 的 `portableChatHandoff` 才为普通根任务补入可移植历史，不叠加 `conversation_recap`，不改热会话前缀。
+
+`internal/engine/handoff_budget.go` 的纯函数 `FitHandoff` 也供旁问复用。已知目标窗口时，扣除当前提示估算和预留量（窗口的四分之一向上取整，至少 16,384 tokens），历史预算为 0–65,536 tokens；窗口未知时按 16,384 tokens 估算。优先保留最新请求、状态和已确认终答，再保留未完成现场与可核实的原始目标。长文本保留首尾，最终按每 token 4 字节核对含前缀和 JSON 转义的总长度，只裁历史，不截当前请求。
 
 ### 手机接口契约
 
@@ -121,13 +157,19 @@ Run 自身不访问外网：Pi 以 `PI_OFFLINE=1` 启动，不查询 `pi.dev`，
 ## 接入检查
 
 - `npm run check`：工具预算、安全 DOM、桌面白名单、前端入口脚本存在/语法/重复/构造器加载顺序、图标名已定义（未定义的名字会静默回落成机器人图标）、`control.cjs` 未过期、流式样式开销及 `exec.CommandContext` 棘轮；手机读取的 JSON 字段后端必须仍在写（`phone-json-keys`）。不限制文件行数和工具目录字符数，只有 `web/app.js` 和 `MainActivity.java` 两个超大文件只减不增：新功能放进自己的模块，确需增长时用 `--update` 改基线并说明原因。入口规则不是完整 JS 依赖分析，真实页面验收仍必要。
-- `node --test scripts/*.test.cjs`：现有 UI/协议回归；编辑器独立用例在 `scripts/file-editor.test.cjs`。
+- `npm run check` 中的 `css-color-literals`：`scripts/checks.cjs` 按文件和规范化颜色值对照 `scripts/checks-baseline.json`，禁止新增裸色或增加次数。组件引用主题变量；仅 `web/style.css` 指定主题根下的自定义属性声明豁免。
+- `npm run test:node`：运行 `scripts/` 和 `desktop/` 的 Node 回归，预加载 `scripts/test-network-guard.cjs`，仅允许回环网络和受限本机 IPC；违规即使被捕获也会使测试失败。这是防误联网检查，不是系统防火墙。单测同样预加载，例如 `node --test --require ./scripts/test-network-guard.cjs scripts/file-editor.test.cjs`。
 - `BOTSTEAM_PI_PATH="$PWD/resources/pi-engine/pi" go test -count=1 -race ./...`、`go vet ./...`；开发时先选最小相关模块，集成负责人再集中做发布检查。
 - `./scripts/mac-check.sh [--full]`：在真实 Mac 上检查当前代码（内置 Pi 能否运行、后端能否启动、防睡眠是否生效等），只用临时数据，不碰已安装的 App 和数据库。
 - `npm run desktop:test`：隔离 Electron/Chromium 宿主验证，不使用正式数据库或付费模型。
 - Android：在 `android/` 使用现有 Gradle 单测/编译入口；instrumentation 编译成功不代表模拟器用例已执行。
 
 网页通过 `main.go` 的 `go:embed web/*` 编入后端。修改 JS 后必须重编后端，不能仅替换 Electron 文件并声称交付生效。构建、签名、Windows 原生与实际发布分别验收，见 README 和 `docs/design/windows-support.md`。
+
+## 设计契约（未上线）
+
+- [自托管端到端加密中继](design/encrypted-relay.md)：R0 评审稿，待 Noise 实现等依赖准入决策，尚未进入跨端实现。
+- [更新后一次性恢复导航](design/update-resume.md)：预留契约，待自动更新器、安装结果和重启路径接线；只恢复导航，不自动续跑任务或重放操作。
 
 ## 保留的后续结构债
 

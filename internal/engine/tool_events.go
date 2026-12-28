@@ -1,10 +1,11 @@
 package engine
 
 import (
+	"botsteam/internal/acp/activity"
 	"botsteam/internal/permissions"
 	"botsteam/internal/store"
 	"encoding/json"
-	"net/url"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,11 +24,7 @@ func browserActivityURL(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &value) != nil {
 		return ""
 	}
-	u, err := url.Parse(value)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" { // userinfo is dropped below
-		return ""
-	}
-	return activityText(u.Scheme+"://"+u.Host+u.EscapedPath(), 512)
+	return activityText(activity.BrowserURL(value), 512)
 }
 
 func activityText(value string, limit int) string {
@@ -47,6 +44,10 @@ func activityPath(value string, limit int) string {
 	}
 	return store.BoundText(value, limit-limit/2) + value[start:]
 }
+
+// ACP bounds text before sending events, so even malformed/truncated JSON
+// and escaped JSON inside MCP content must fail closed.
+var privateBrowserField = regexp.MustCompile(`(?i)"(action|value|snapshot|page_?snapshot|screenshot|accessibility_?tree)\\*"\s*:`)
 
 // Never truncate raw JSON or persist arbitrary tool details. File bodies/patches
 // stay out of events; successful executor-provided numbers are projected alone.
@@ -83,6 +84,13 @@ func toolEventPayload(raw []byte) string {
 	out := map[string]any{"type": activityText(event.Type, 128), "toolName": activityText(event.ToolName, 256), "toolCallId": activityText(event.ToolCallID, 256), "args": args, "isError": event.IsError}
 	if event.Type == "tool_execution_end" && event.OutcomeUnconfirmed {
 		out["outcomeUnconfirmed"] = true
+	}
+	if event.Type == "tool_execution_end" && event.IsError && event.ToolName != "memory_search" {
+		var message string
+		if len(event.Result.Content) == 1 && event.Result.Content[0].Type == "text" {
+			message = strings.TrimPrefix(event.Result.Content[0].Text, "Error: ")
+		}
+		out["errorCode"] = toolFailureCode(event.ToolName, message)
 	}
 	// Memory arguments/results can be private across Bots. Never mirror their
 	// title, query, body or errors into the generic public execution stream.
@@ -122,6 +130,49 @@ func toolEventPayload(raw []byte) string {
 		event.Args = nil
 		event.ChangedPaths = nil
 	}
+	unknownMCP := event.ToolName == "antigravity" || event.ToolName == "call_mcp_tool" || strings.HasPrefix(event.ToolName, "mcp_")
+	if !privateLog && !event.OutcomeUnconfirmed {
+		var result string
+		if event.Type == "tool_execution_end" && !event.IsError && len(event.Result.Content) == 1 && event.Result.Content[0].Type == "text" {
+			result = event.Result.Content[0].Text
+		}
+		toolItems(event.ToolName, event.Args, result, out, args)
+	}
+	switch {
+	case unknownMCP, event.ToolName == "web_fetch", event.ToolName == "read_batch", event.ToolName == "apply_patch", event.ToolName == "git_inspect", event.ToolName == "test_impact":
+		event.Args = nil
+	case event.ToolName == "code_query":
+		var op string
+		if json.Unmarshal(event.Args["operation"], &op) == nil && op != "" {
+			args["operation"] = activityText(op, 64)
+		}
+		event.Args = nil
+	case event.ToolName == "code_context":
+		var p string
+		if json.Unmarshal(event.Args["path"], &p) == nil && p != "" {
+			args["path"] = activityPath(p, 1024)
+		}
+		event.Args = nil
+	case event.ToolName == "BrowserPreview":
+		var path string
+		if json.Unmarshal(event.Args["path"], &path) == nil {
+			if safe := activity.PreviewFile(path); safe != "" {
+				args["path"] = activityPath(safe, 1024)
+			}
+		}
+		event.Args = nil
+	case event.ToolName == "Browser" || event.ToolName == "headless_browser":
+		if address := browserActivityURL(event.Args["url"]); address != "" {
+			args["url"] = address
+		}
+		var action string
+		if json.Unmarshal(event.Args["action"], &action) == nil {
+			if safe := activity.BrowserAction(action); safe != "" {
+				args["action"] = safe
+			}
+		}
+		event.Args = nil
+	}
 	for _, key := range []string{"path", "command", "assigned_employee_id", "title", "plugin_id", "tool", "task_id", "query", "pattern", "glob", "action", "app", "keys"} {
 		var value string
 		if json.Unmarshal(event.Args[key], &value) == nil {
@@ -145,11 +196,6 @@ func toolEventPayload(raw []byte) string {
 			out["fileOutput"] = ok && (json.Unmarshal(path, &value) != nil || strings.TrimSpace(value) != "")
 		}
 	}
-	if event.ToolName == "Browser" {
-		if address := browserActivityURL(event.Args["url"]); address != "" {
-			args["url"] = address
-		}
-	}
 	keys := []string{"offset", "limit"}
 	if event.ToolName == "task_result" {
 		keys = append(keys, "reply_offset", "reply_limit")
@@ -162,12 +208,15 @@ func toolEventPayload(raw []byte) string {
 			}
 		}
 	}
-	fileTool := event.ToolName == "read" || event.ToolName == "write" || event.ToolName == "edit"
+	fileTool := event.ToolName == "read" || event.ToolName == "write" || event.ToolName == "edit" || event.ToolName == "read_batch" || event.ToolName == "apply_patch"
 	// A codemode script's output can carry file bodies or private memory that
 	// its nested calls returned; those calls are recorded on their own rows.
 	privateResult := privateLog || structured["run_log"] != nil || structured["log_ref"] != nil || details["log_ref"] != nil ||
-		event.ToolName == "grep" || event.ToolName == "task_wait" || event.ToolName == "task_stop" || (shell && structured["job_id"] != nil) ||
-		event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "codemode" || event.ToolName == "task_result"
+		event.ToolName == "web_fetch" || event.ToolName == "grep" || event.ToolName == "task_wait" || event.ToolName == "task_stop" || (shell && structured["job_id"] != nil) ||
+		event.ToolName == "Browser" || event.ToolName == "BrowserPreview" || event.ToolName == "headless_browser" ||
+		event.ToolName == "code_query" || event.ToolName == "code_context" || event.ToolName == "git_inspect" || event.ToolName == "test_impact" || event.ToolName == "repo_map" ||
+		unknownMCP ||
+		event.ToolName == "codemode" || event.ToolName == "task_result"
 	summary := ""
 	if !fileTool && !privateResult {
 		var text strings.Builder
@@ -180,13 +229,58 @@ func toolEventPayload(raw []byte) string {
 		if shell {
 			limit = 8192
 		}
-		if !shell || (!strings.Contains(text.String(), `"log_ref"`) && !strings.Contains(text.String(), `"total_lines"`)) {
+		if !privateBrowserField.MatchString(text.String()) && !privateBrowserField.Match(event.Result.RawStructured) &&
+			(!shell || (!strings.Contains(text.String(), `"log_ref"`) && !strings.Contains(text.String(), `"total_lines"`))) {
 			summary = activityText(text.String(), limit)
 		}
 	}
 	out["summary"] = summary
 	ended := event.Type == "tool_execution_end"
-	if ended && !event.IsError && (event.ToolName == "write" || event.ToolName == "edit") {
+	if ended && !event.OutcomeUnconfirmed && len(event.Result.Content) == 1 && event.Result.Content[0].Type == "text" {
+		projectToolMetrics(out, event.ToolName, event.Result.Content[0].Text, structured)
+	}
+	if ended && !event.IsError && !event.OutcomeUnconfirmed && (event.ToolName == "edit" || event.ToolName == "write" || event.ToolName == "apply_patch") && string(details["impactSuggested"]) == "true" {
+		out["impactSuggested"] = true
+	}
+	if ended && event.ToolName == "read_batch" && !event.IsError && !event.OutcomeUnconfirmed && string(details["recheckMatched"]) == "true" && out["resultIncomplete"] != true {
+		out["recheckMatched"] = true
+	}
+	if ended && !event.IsError && !event.OutcomeUnconfirmed {
+		mark := string(details["readConflictV1"])
+		if event.ToolName == "read" && (mark == `"teammate_claim"` || mark == `"teammate_scope"`) || event.ToolName == "read_batch" && mark == `"batch"` {
+			out["readConflict"] = true
+		}
+	}
+	if ended && event.ToolName == "apply_patch" {
+		var status string
+		if json.Unmarshal(structured["status"], &status) == nil {
+			switch status {
+			case "complete", "partial", "rejected", "unknown":
+				out["patchStatus"] = status
+				if status == "rejected" && !event.OutcomeUnconfirmed {
+					var reason string
+					_ = json.Unmarshal(structured["error"], &reason)
+					if reason == "version_mismatch" && string(details["recheckSuggested"]) == "true" {
+						out["recheckSuggested"] = true
+					}
+					switch reason {
+					case "version_mismatch", "invalid_expected_versions", "invalid_patch", "context_not_found", "ambiguous_context", "path_conflict", "invalid_path", "patch_limit", "invalid_text", "snapshot_required":
+						out["patchErrorCode"] = reason
+					}
+				}
+				if status == "partial" || status == "unknown" {
+					out["pathsIncomplete"] = true
+				}
+			}
+		}
+		if len(event.ChangedPaths) == 0 && structured["changed_paths"] != nil {
+			var cp []string
+			if json.Unmarshal(structured["changed_paths"], &cp) == nil {
+				event.ChangedPaths = cp
+			}
+		}
+	}
+	if ended && ((!event.IsError && (event.ToolName == "write" || event.ToolName == "edit")) || (event.ToolName == "apply_patch" && len(event.ChangedPaths) > 0)) {
 		if !event.OutcomeUnconfirmed && len(event.ChangedPaths) <= 8 {
 			paths := make([]string, 0, len(event.ChangedPaths))
 			budget := 2048 // JSON-escaped budget; metadata is not shrunk by the fallback below.
@@ -233,6 +327,7 @@ func toolEventPayload(raw []byte) string {
 					out["exitCode"] = *code
 					if *code != 0 {
 						out["isError"] = true
+						out["errorCode"] = "command_exit"
 					}
 					break
 				}
@@ -246,7 +341,26 @@ func toolEventPayload(raw []byte) string {
 		json.Unmarshal(details["truncation"], &legacy)
 		out["outputTruncated"] = truncated || legacy.Truncated || strings.HasSuffix(summary, "\n[bounded]")
 	}
+	if event.ToolName == "apply_patch" {
+		if paths, ok := out["changedPaths"].([]string); ok && len(paths) > 0 {
+			var applied []ToolItem
+			for _, p := range paths {
+				item := ToolItem{Path: p, Status: "changed"}
+				if item.Safe() {
+					applied = append(applied, item)
+				}
+			}
+			if len(applied) > 0 {
+				out["toolItems"] = applied
+			}
+		}
+	}
 	encoded, _ := json.Marshal(out)
+	if len(encoded) > 8192 && out["toolItems"] != nil {
+		delete(out, "toolItems")
+		out["itemsClipped"] = true
+		encoded, _ = json.Marshal(out)
+	}
 	// JSON escaping can multiply byte sizes. Re-encode with smaller text fields,
 	// retaining call identity, status, numeric metadata and explicit truncation.
 	if shell && len(encoded) > 8192 {

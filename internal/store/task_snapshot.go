@@ -21,7 +21,7 @@ func historyScope(project, conversation string) (string, []any) {
 // fillListedTasks runs under listTasks' read lock with its exact internal WHERE
 // clause. No unbounded IN parameter list and no open rows while starting another
 // query (the database pool intentionally has a single connection).
-func (s *Store) fillListedTasks(ctx context.Context, list []core.Task, where string, args ...any) error {
+func (s taskReader) fillListedTasks(ctx context.Context, list []core.Task, where string, args ...any) error {
 	byID := make(map[string]*core.Task, len(list))
 	for i := range list {
 		t := &list[i]

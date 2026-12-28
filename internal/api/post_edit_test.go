@@ -36,10 +36,14 @@ func TestPostEditDeltaAndSSHBaseline(t *testing.T) {
 			p.respond(t.Context(), s, w, permissions.Run{Root: permissions.RemoteRootKey("host", "root")}, "call")
 			var response struct {
 				OK          bool               `json:"ok"`
+				ImpactPath  string             `json:"impact_path"`
 				Diagnostics diagnostics.Result `json:"diagnostics"`
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != 200 || !response.OK || strings.Contains(w.Body.String(), "hidden") {
 				t.Fatal(w.Code, w.Body.String(), err)
+			}
+			if (tc.reason == "" && response.ImpactPath != tc.path) || (tc.reason != "" && response.ImpactPath != "") {
+				t.Fatalf("unexpected impact path %q", response.ImpactPath)
 			}
 			got := response.Diagnostics
 			if got.Reason != tc.reason || len(got.Errors) != 0 || (tc.reason == "") != (got.Status == "checked") {

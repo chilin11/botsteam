@@ -106,17 +106,18 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
-func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID         string `json:"id"`
-		API        string `json:"api"`
-		BaseURL    string `json:"baseUrl"`
-		APIKey     string `json:"apiKey"`
-		AuthHeader *bool  `json:"authHeader"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BaseURL == "" {
+type providerConnection struct {
+	ID         string `json:"id"`
+	API        string `json:"api"`
+	BaseURL    string `json:"baseUrl"`
+	APIKey     string `json:"apiKey"`
+	AuthHeader *bool  `json:"authHeader"`
+}
+
+func (s *Server) resolveConnection(w http.ResponseWriter, req *providerConnection) bool {
+	if req.BaseURL == "" {
 		writeError(w, http.StatusBadRequest, "baseUrl required")
-		return
+		return false
 	}
 	// Never send a masked key. A blank editor field reuses the saved key only
 	// for the same endpoint; changing hosts must not leak stored credentials.
@@ -125,13 +126,13 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.Contains(req.APIKey, "•") {
 		writeError(w, 400, "masked API keys cannot be sent")
-		return
+		return false
 	}
 	if req.ID != "" {
 		mf, err := piruntime.ReadModelsFile(s.agentDir())
 		if err != nil {
 			writeError(w, 500, "read provider configuration failed")
-			return
+			return false
 		}
 		if saved, ok := mf.Providers[req.ID]; ok && strings.TrimRight(saved.BaseURL, "/") == strings.TrimRight(req.BaseURL, "/") && saved.API == req.API {
 			if req.APIKey == "" {
@@ -141,6 +142,37 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 				req.AuthHeader = saved.AuthHeader
 			}
 		}
+	}
+	return true
+}
+
+func (s *Server) handleTestInference(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		providerConnection
+		Model     string `json:"model"`
+		Confirmed bool   `json:"confirmed"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || !req.Confirmed || req.API == "" || req.ID == "" {
+		writeError(w, 400, "explicit confirmation and provider required")
+		return
+	}
+	if !s.resolveConnection(w, &req.providerConnection) {
+		return
+	}
+	result := piruntime.CheckInference(r.Context(), req.API, req.BaseURL, req.APIKey, req.Model, req.AuthHeader != nil && *req.AuthHeader)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
+	var req providerConnection
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "baseUrl required")
+		return
+	}
+	if !s.resolveConnection(w, &req) {
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()

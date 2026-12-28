@@ -87,7 +87,7 @@ func TestReadOnlyRunBlocksMutationsAndAllowsReadTools(t *testing.T) {
 	if !run.ReadOnly {
 		t.Fatal("ReadOnly flag not preserved by Lookup")
 	}
-	for _, allowed := range []string{"read", "grep", "find", "ls", "code_query", "memory_list", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "todo_write", "ask_user", "web_search", "Browser", "computer_screenshot"} {
+	for _, allowed := range []string{"read", "grep", "find", "ls", "code_query", "memory_list", "memory_search", "task_history", "task_result", "skill_list", "skill_read", "todo_write", "ask_user", "web_search", "web_fetch", "Browser", "computer_screenshot"} {
 		if !run.AllowsTool(allowed) {
 			t.Fatalf("read-only run unexpectedly blocked %q", allowed)
 		}

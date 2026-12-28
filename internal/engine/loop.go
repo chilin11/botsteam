@@ -4,11 +4,119 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
+	"strconv"
 	"strings"
+	"time"
 
 	"botsteam/internal/core"
+	"botsteam/internal/piruntime"
 	"botsteam/internal/store"
 )
+
+type loopResetWait struct {
+	Code         string    `json:"code"`
+	ResetSeconds int       `json:"reset_seconds"`
+	ResumeAt     time.Time `json:"resume_at"`
+	observed     *observedChanges
+}
+
+var errLoopReset = errors.New("waiting for Loop quota reset")
+
+func (e *Engine) loopReset(code string, seconds int, now time.Time) *loopResetWait {
+	const ceiling = 6 * time.Hour
+	limit := e.opts.LoopResetLimit
+	if limit == 0 || limit > ceiling {
+		limit = ceiling
+	}
+	if (code != "quota" && code != "rate_limit") || seconds <= 0 || seconds > int(limit/time.Second) {
+		return nil
+	}
+	delay := time.Duration(seconds) * time.Second
+	jitter := min(limit-delay, time.Duration(1+rand.IntN(5))*time.Second)
+	return &loopResetWait{Code: code, ResetSeconds: seconds, ResumeAt: now.Add(delay + jitter).UTC()}
+}
+
+func (a *attemptRun) resetAfterLimit(ctx context.Context, result error) *loopResetWait {
+	j, t := a.j, a.t
+	var f *piruntime.Failure
+	if t.Loop == nil || !a.prompted || j.ctx.Err() != nil || !errors.As(result, &f) || (f.Source != "model" && f.Source != "agent") {
+		return nil
+	}
+	if t.Loop.JobID == "" {
+		if workflowLoop(t) {
+			// A coordinator prompt isn't a workflow round. Never replay a dispatch
+			// or retry indefinitely while no new workflow round has been recorded.
+			if j.loopReset != nil || max(1, a.workflowRan) >= t.Loop.MaxRounds {
+				return nil
+			}
+		} else if j.loopSubmitted == 0 || j.loopSubmitted >= t.Loop.MaxRounds {
+			return nil
+		}
+	}
+	wait := a.e.loopReset(f.Code, f.ResetSeconds, time.Now())
+	if wait == nil {
+		return nil
+	}
+	control, err := a.e.store.TaskControl(ctx, t.ID)
+	if err != nil || takeoverStopped(control) {
+		return nil
+	}
+	return wait
+}
+
+func (e *Engine) waitLoopReset(j *job) error {
+	e.setPhase(j, "waiting_quota_reset")
+	timer := time.NewTimer(time.Until(j.loopReset.ResumeAt))
+	defer timer.Stop()
+	select {
+	case <-j.ctx.Done():
+		return j.ctx.Err()
+	case <-timer.C:
+	}
+	control, err := e.store.TaskControl(j.ctx, j.taskID)
+	if err != nil {
+		return err
+	}
+	if takeoverStopped(control) {
+		return errors.New("Loop continuation stopped by user")
+	}
+	return j.ctx.Err()
+}
+
+// Scheduled iterations are separate tasks. Only the engine's durable outcome,
+// never a reply or a streaming event, may authorize the next admission.
+func (e *Engine) scheduleLoopReset(job *core.LoopJob, task *core.Task, outcome string, now time.Time) bool {
+	if job.Status != "active" || task.Status != core.TaskFailed || takeoverStopped(task.Control) || job.OverUsage() || job.Mode == "count" && job.Runs >= job.MaxRuns {
+		return false
+	}
+	code, raw, ok := strings.Cut(outcome, ":")
+	seconds, err := strconv.Atoi(raw)
+	if !ok || err != nil {
+		return false
+	}
+	wait := e.loopReset(code, seconds, now)
+	if wait == nil {
+		return false
+	}
+	next := wait.ResumeAt
+	if job.Mode == "interval" {
+		// No extra fires: skip ticks before reset and keep the original cadence.
+		interval := job.Interval()
+		if interval <= 0 {
+			return false
+		}
+		if rem := next.Sub(job.CreatedAt) % interval; rem > 0 {
+			next = next.Add(interval - rem)
+		}
+	}
+	if job.PastEnd(next) {
+		return false
+	}
+	job.NextRunAt, job.LastOutcome = next, code
+	job.LastError = fmt.Sprintf("Waiting for %s reset (%ds); next iteration at %s.", code, seconds, next.Format(time.RFC3339))
+	return true
+}
 
 // Only an exact final line is a status. Missing or malformed markers never
 // count as success and consume the bounded round budget.

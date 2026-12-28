@@ -28,11 +28,13 @@ final class TaskPage {
     private final Map<String, String> rootOf = new HashMap<>();
     private final Map<String, Integer> ordinals = new HashMap<>();
     private final TreeMap<Integer, String> byOrdinal = new TreeMap<>();
+    /** Turns read only because they still have work, wherever they are; paging continues from the others. */
+    private final Set<String> pinned = new HashSet<>();
     String latest = "";
     int total;
     boolean team, loaded;
     List<String> active = new ArrayList<>(), cleanup = new ArrayList<>();
-    /** "idle", "loading" or "error" for the "load earlier" row; an error waits for a manual retry. */
+    /** "idle", "loading", "error" or "large" for the "load earlier" row; an error waits for a manual retry. */
     String earlier = "idle";
 
     /** The page query of a project conversation or a directoryless direct chat; null where paging does not apply. */
@@ -54,7 +56,7 @@ final class TaskPage {
         }
         return out.toString();
     }
-    private static String encode(String value) {
+    static String encode(String value) {
         try { return java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20"); } catch (java.io.UnsupportedEncodingException impossible) { return ""; }
     }
     /** A bounded page answer, as opposed to an older server's full array. */
@@ -64,20 +66,24 @@ final class TaskPage {
         return page.optJSONArray("tasks") != null && info != null && scope != null && info.optInt("first_ordinal", -1) >= 0 && scope.optInt("total_roots", -1) >= 0;
     }
 
+    /** 422: one whole turn, or the turns that must come with it, exceed the computer's answer budget, so reading again cannot help. */
+    static boolean tooLarge(Exception error) { return MobileSyncProtocol.fault(error) == MobileSyncProtocol.Fault.OVERSIZED; }
+
     TaskPage copy() {
         TaskPage out = new TaskPage();
-        out.tasks.putAll(tasks); out.rootOf.putAll(rootOf); out.ordinals.putAll(ordinals); out.byOrdinal.putAll(byOrdinal);
+        out.tasks.putAll(tasks); out.rootOf.putAll(rootOf); out.ordinals.putAll(ordinals); out.byOrdinal.putAll(byOrdinal); out.pinned.addAll(pinned);
         out.latest = latest; out.total = total; out.team = team; out.loaded = loaded;
         out.active = new ArrayList<>(active); out.cleanup = new ArrayList<>(cleanup); out.earlier = earlier;
         return out;
     }
     void clear() {
-        tasks.clear(); rootOf.clear(); ordinals.clear(); byOrdinal.clear();
+        tasks.clear(); rootOf.clear(); ordinals.clear(); byOrdinal.clear(); pinned.clear();
         latest = ""; total = 0; team = false; loaded = false; active = new ArrayList<>(); cleanup = new ArrayList<>(); earlier = "idle";
     }
 
     /** Merges one page; returns the root IDs it refreshed. History rewritten under us starts over from this page. */
-    List<String> apply(JSONObject value) {
+    List<String> apply(JSONObject value) { return apply(value, false); }
+    List<String> apply(JSONObject value, boolean pin) {
         if (!isPage(value)) throw new IllegalArgumentException("Invalid task page");
         JSONArray list = value.optJSONArray("tasks"); JSONObject page = value.optJSONObject("page"), scope = value.optJSONObject("scope");
         int first = page.optInt("first_ordinal"), count = scope.optInt("total_roots");
@@ -97,6 +103,7 @@ final class TaskPage {
         for (JSONObject root : roots) fresh.add(ChatState.string(root, "id"));
         for (Map.Entry<String, String> entry : new ArrayList<>(rootOf.entrySet())) if (fresh.contains(entry.getValue())) { tasks.remove(entry.getKey()); rootOf.remove(entry.getKey()); }
         int index = 0;
+        for (String id : fresh) if (!pin) pinned.remove(id); else if (!ordinals.containsKey(id)) pinned.add(id);
         for (String id : fresh) { ordinals.put(id, first + index); byOrdinal.put(first + index, id); index++; }
         for (JSONObject task : read.values()) {
             String id = ChatState.string(task, "id"), root = rootIn(read, id);
@@ -119,7 +126,7 @@ final class TaskPage {
         return "";
     }
     private void dropRoot(String id) {
-        Integer ordinal = ordinals.remove(id); if (ordinal != null) byOrdinal.remove(ordinal);
+        pinned.remove(id); Integer ordinal = ordinals.remove(id); if (ordinal != null) byOrdinal.remove(ordinal);
         for (Map.Entry<String, String> entry : new ArrayList<>(rootOf.entrySet())) if (entry.getValue().equals(id)) { tasks.remove(entry.getKey()); rootOf.remove(entry.getKey()); }
     }
     private static List<String> strings(JSONArray values) {
@@ -153,8 +160,30 @@ final class TaskPage {
     boolean has(String id) { return tasks.containsKey(id); }
     /** Absolute 1-based turn number of a task's root, 0 when unknown. */
     int ordinal(String id) { String root = rootOf.get(id); Integer value = ordinals.get(root == null ? id : root); return value == null ? 0 : value; }
-    /** Turns before the first loaded one. */
-    int before() { return byOrdinal.isEmpty() ? 0 : byOrdinal.firstKey() - 1; }
+    /** Turns before the first loaded one. None while that is only a far pinned turn: the gap after it is closed first. */
+    int before() {
+        if (byOrdinal.isEmpty()) return 0;
+        int first = byOrdinal.firstKey(), end = first;
+        while (byOrdinal.containsKey(end + 1)) end++;
+        return end < byOrdinal.lastKey() && pins(end) ? 0 : first - 1;
+    }
+    /** The loaded stretch ending here holds pinned turns only. */
+    private boolean pins(int ordinal) {
+        for (int at = ordinal; byOrdinal.containsKey(at); at--) if (!pinned.contains(byOrdinal.get(at))) return false;
+        return true;
+    }
+    /** {anchor, root} that loads the gap before this root: down from the main window, or on from a stretch jumped to. */
+    String[] gapAnchor(String rootId) {
+        Integer previous = byOrdinal.lowerKey(ordinals.get(rootId));
+        return pins(previous) ? new String[]{BEFORE, rootId} : new String[]{AFTER, byOrdinal.get(previous)};
+    }
+    List<String> roots() { return new ArrayList<>(byOrdinal.values()); }
+    boolean pinned(String rootId) { return pinned.contains(rootId); }
+    List<JSONObject> turn(String rootId) {
+        List<JSONObject> out = new ArrayList<>();
+        for (Map.Entry<String, JSONObject> task : tasks.entrySet()) if (rootId.equals(rootOf.get(task.getKey()))) out.add(task.getValue());
+        return out;
+    }
     String firstRoot() { return byOrdinal.isEmpty() ? "" : byOrdinal.firstEntry().getValue(); }
     /**
      * Unloaded turns right before this root when an earlier range is loaded (a jump far back left a

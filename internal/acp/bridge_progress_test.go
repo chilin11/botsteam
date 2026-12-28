@@ -118,3 +118,18 @@ func TestUnclosedToolDoesNotMaskLaterStall(t *testing.T) {
 		t.Fatal("SSH-denied tool masked stall detection")
 	}
 }
+
+func TestDefaultProgressTimeoutAllowsLargeToolCallGeneration(t *testing.T) {
+	m := NewManager(t.TempDir())
+	if m.progressTimeout != defaultProgressTimeout || m.progressTimeout < 3*time.Minute {
+		t.Fatalf("unexpected default progressTimeout: %v", m.progressTimeout)
+	}
+	b := &bridge{lastProgress: time.Now().Add(-90 * time.Second)}
+	if wait := b.progressWaitLocked(m.progressTimeout); wait <= 0 {
+		t.Fatalf("90s silent tool-call generation should not trigger stall under default timeout %v (wait=%v)", m.progressTimeout, wait)
+	}
+	b.lastProgress = time.Now().Add(-m.progressTimeout - time.Second)
+	if wait := b.progressWaitLocked(m.progressTimeout); wait > 0 {
+		t.Fatalf("turn idle past default timeout %v must still trigger stall (wait=%v)", m.progressTimeout, wait)
+	}
+}

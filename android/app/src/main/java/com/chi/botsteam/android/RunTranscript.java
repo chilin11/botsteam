@@ -82,7 +82,7 @@ final class RunTranscript {
         }
         if (out.size() == first) {
             // Silent members belong in the task sheet. Keep failures, stops and retry/fallback notices.
-            if (source.member && source.text.trim().isEmpty() && !stopped && !source.status.equals("failed")
+            if (source.member && source.text.trim().isEmpty() && (run == null || run.images.isEmpty()) && !stopped && !source.status.equals("failed")
                     && (run == null || run.retry == null && run.fallback == null && !run.unconfirmed)) return;
             out.add(source);
         }

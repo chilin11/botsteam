@@ -48,8 +48,8 @@
     cfgModel: ["模型", "Model"],
     cfgThinking: ["思考深度", "Thinking depth"],
     cfgAutoCompact: ["自动压缩上下文", "Auto-compact context"],
-    cfgAutoCompactTip: ["达到阈值后自动整理对话，保留任务所需信息。", "Automatically compact context at the threshold, retaining essential task context."],
-    cfgCompactThreshold: ["压缩阈值", "Compaction threshold"],
+    cfgAutoCompactTip: ["将早期对话整理为摘要，为后续工作留出空间。", "Summarize older messages to make room for the next steps."],
+    cfgCompactThreshold: ["触发用量", "Usage threshold"],
     cfgInstructions: ["角色指令", "Role instructions"],
     presetInstructionsHint: ["默认指令按界面语言显示。只改其他设置会保留中文原文；编辑此栏则按输入内容保存。", "Default instructions are shown in your language. Changing other settings keeps the Chinese original. Edit this field to save your own wording."],
     done: ["完成", "Done"],
@@ -80,6 +80,8 @@
     settingsSkills: ["技能与记忆", "Skills & memory"],
     workflowsNav: ["工作流", "Workflows"],
     settingsAppearance: ["外观", "Appearance"],
+    settingsStorage: ["存储维护", "Storage"],
+    storageDescription: ["查看本机数据库占用，裁剪不再需要的旧工具输出。", "See how much space the local database uses and trim old tool output."],
     appVersion: ["版本", "Version"],
     providersDescription: ["连接模型服务，再为团队分配可用模型。", "Connect a model service, then assign models to your team."],
     providersSaved: ["已保存", "Saved"],
@@ -210,6 +212,7 @@
     phase_workspace_queue: ["工作区排队", "Workspace queue"],
     phase_run_slot_queue: ["等待执行位", "Waiting for a run slot"],
     phase_waiting_children: ["等待成员", "Waiting for members"],
+    phase_waiting_quota_reset: ["等待额度重置后继续", "Waiting for quota reset"],
     phase_running: ["执行中", "Working"],
     phase_saving_attachments: ["正在把附件保存到工程", "Saving attachments to the project"],
     phase_compacting: ["正在压缩上下文，完成后自动继续", "Compacting context; continues automatically"],
@@ -222,6 +225,8 @@
     phase_cleanup_unknown: ["已中断 · 清理待核验", "Interrupted · cleanup unconfirmed"],
     phase_waiting_cleanup: ["等待远端清理", "Waiting for remote cleanup"],
     loopTasks: ["Loop 计划", "Loop plans"],
+    sideChat: ["旁问", "Side chat"],
+    sideChatSend: ["旁问 · 不影响当前任务", "Side chat · current task unaffected"],
   };
   const table = index => Object.freeze(Object.fromEntries(Object.entries(copy).map(([key, pair]) => [key, pair[index]])));
   window.BotsTeamI18n = Object.freeze({ zh: table(0), en: table(1) });

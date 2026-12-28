@@ -23,7 +23,7 @@ func (s *Store) migrateV2() error {
 	// employees.service_tier stores per-Bot GPT Fast mode ("fast" = on;
 	// "auto" / "default" = off). Existing column, no schema bump required.
 	columns := map[string][]string{
-		"tasks":    {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "read_only INTEGER NOT NULL DEFAULT 0", "persist INTEGER NOT NULL DEFAULT 0"},
+		"tasks":    {"input_handoff_json TEXT NOT NULL DEFAULT 'null'", "input_version INTEGER NOT NULL DEFAULT 1", "dependency_ids_json TEXT NOT NULL DEFAULT '[]'", "channel TEXT NOT NULL DEFAULT 'project'", "kind TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "read_only INTEGER NOT NULL DEFAULT 0", "persist INTEGER NOT NULL DEFAULT 0", "activity_at TEXT NOT NULL DEFAULT ''"},
 		"handoffs": {"headline TEXT NOT NULL DEFAULT ''"},
 		"memories": {"task_id TEXT NOT NULL DEFAULT ''", "source TEXT NOT NULL DEFAULT ''", "source_task_id TEXT NOT NULL DEFAULT ''", "evidence TEXT NOT NULL DEFAULT ''", "replaces_id TEXT NOT NULL DEFAULT ''", "content_key TEXT NOT NULL DEFAULT ''", "search_text TEXT NOT NULL DEFAULT ''", "conversation_id TEXT NOT NULL DEFAULT ''", "access_count INTEGER NOT NULL DEFAULT 0", "last_accessed_at DATETIME", "aliases_json TEXT NOT NULL DEFAULT '[]'", "source_environment TEXT NOT NULL DEFAULT ''", "helpful_count INTEGER NOT NULL DEFAULT 0",
 			`summary TEXT NOT NULL DEFAULT '' CHECK(length(summary)<=120)`,
@@ -86,9 +86,16 @@ func (s *Store) migrateV2() error {
  CREATE INDEX IF NOT EXISTS ix_steer_recipients_root ON steer_recipients(root_steer_id);
  CREATE INDEX IF NOT EXISTS ix_steer_task_status ON steer_messages(task_id,status,created_at);
  CREATE INDEX IF NOT EXISTS ix_tasks_conversation ON tasks(conversation_id, created_at);
+ CREATE INDEX IF NOT EXISTS ix_tasks_active ON tasks(id) WHERE status IN ('pending','running');
  CREATE INDEX IF NOT EXISTS ix_tasks_root_page ON tasks(project_id,conversation_id,channel,created_at,id) WHERE parent_id='';
  `)
 	if err != nil {
+		return err
+	}
+	if err = migrateTaskActivity(tx); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(verificationSchema); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(attachmentSchema); err != nil {

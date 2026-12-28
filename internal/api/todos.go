@@ -102,6 +102,8 @@ func (s *Server) serveTodoWrite(ctx context.Context, w http.ResponseWriter, run 
 	}
 	if len(todos) == 0 {
 		text = "Checklist cleared"
+	} else if completed > 0 && completed+cancelled == len(todos) {
+		warnings = append(warnings, s.engine.ChecklistWarnings(ctx, run.TaskID)...)
 	}
 	if warnings == nil {
 		warnings = []string{}

@@ -19,7 +19,7 @@ type RPCError struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-func (e *RPCError) Error() string { return fmt.Sprintf("ACP error %d: %s", e.Code, e.Message) }
+func (e *RPCError) Error() string { return fmt.Sprintf("ACP error %d", e.Code) }
 
 type wireMessage struct {
 	JSONRPC string          `json:"jsonrpc"`

@@ -132,5 +132,5 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visible := listProjectBindings(projects, revisions)
-	writeJSON(w, http.StatusOK, visible)
+	writeNegotiatedJSON(w, r, http.StatusOK, visible)
 }

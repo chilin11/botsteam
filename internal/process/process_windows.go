@@ -29,7 +29,11 @@ func (n *nativeSupervisor) start(cmd *exec.Cmd, startedAt *time.Time) error {
 		n.close()
 		return err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW}
+	var line string
+	if cmd.SysProcAttr != nil {
+		line = cmd.SysProcAttr.CmdLine
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line, HideWindow: true, CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = time.Second
 	if err = cmd.Start(); err != nil {
 		n.close()
@@ -75,7 +79,7 @@ func (n *nativeSupervisor) exited() (bool, error) {
 	r, e := windows.WaitForSingleObject(n.process, 0)
 	return r == windows.WAIT_OBJECT_0, e
 }
-func (n *nativeSupervisor) terminate() error { return windows.TerminateJobObject(n.job, 1) }
+func (n *nativeSupervisor) terminate(bool) error { return windows.TerminateJobObject(n.job, 1) }
 func (n *nativeSupervisor) empty() (bool, error) {
 	var a struct {
 		TotalUser, TotalKernel, PeriodUser, PeriodKernel int64

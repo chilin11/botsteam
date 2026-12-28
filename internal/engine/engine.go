@@ -19,6 +19,7 @@ import (
 type ReviewProbe func(ctx context.Context, task *core.Task, root string, visit func() error) error
 
 type Options struct {
+	SideChat          *SideChatHost
 	OnRunCleanup      func(runID string)
 	ReviewProbe       ReviewProbe
 	ReviewChecks      bool // opt-in trusted, built-in read-only checks
@@ -26,6 +27,7 @@ type Options struct {
 	PrepareManagedRun ManagedRunSetup
 	PreviewActive     func(string, int64) bool
 	MaxConcurrentRuns int
+	LoopResetLimit    time.Duration // zero defaults to 6h; negative disables automatic reset waits
 	PiPath            string
 	AgentDir          string // read-only template; each Pi client owns a private snapshot
 	PrepareRun        func(context.Context, *core.Task, *core.Project, *core.Employee, string) (RunSetup, error)
@@ -69,8 +71,10 @@ type job struct {
 	yield                           chan struct{}
 	err                             error
 	runID, phase                    string
-	runProvider                     string         // effective provider (chat override/fallback); guarded by Engine.mu
+	runProvider                     string // effective provider (chat override/fallback); guarded by Engine.mu
+	loopReset                       *loopResetWait
 	loopSubmitted                   int            // ordinary Loop prompts sent across attempts; owned by execute
+	checklistRechecked              bool           // once per job, including delegation yields and model switches
 	questionsClosed                 bool           // guarded by Engine.mu; closed before attempt teardown
 	loopAdmission                   *loopAdmission // interval's non-blocking first execution reservation
 	stuck                           *StuckDetector // active Pi attempt; guarded by Engine.mu
@@ -86,6 +90,7 @@ type job struct {
 	acpTried                        []string       // Antigravity accounts this task already left
 }
 type Engine struct {
+	thresholdTimeout       time.Duration // zero uses the production compaction RPC deadline
 	performance            performanceWindow
 	runFences              sync.Map                              // run ID -> *runEventFence
 	taskWaiters            map[string]map[chan struct{}]struct{} // guarded by mu
@@ -98,6 +103,7 @@ type Engine struct {
 	jobs                   map[string]*job // registered before dispatch, including queued tasks
 	activeRuns             map[string]*piruntime.Client
 	compactions            map[string]*chatCompaction // chat-scoped maintenance, guarded by mu
+	sideChats              map[string]*sideChatEntry  // live requests and short-lived receipts, guarded by mu
 	stopping               map[string]bool
 	roots                  map[string]*rootLease
 	remoteReservations     map[string]func() // unknown executions retain slots until verified cleanup
@@ -276,6 +282,13 @@ func (e *Engine) Close(ctx context.Context) error {
 			j.cancel()
 			jobs = append(jobs, j)
 		}
+		var sideChats []*sideChatEntry
+		for _, r := range e.sideChats {
+			if r.done != nil {
+				r.cancel()
+				sideChats = append(sideChats, r)
+			}
+		}
 		compactions := make([]*chatCompaction, 0, len(e.compactions))
 		for _, c := range e.compactions {
 			c.cancel()
@@ -291,6 +304,12 @@ func (e *Engine) Close(ctx context.Context) error {
 				<-c.done // includes Pi teardown and host cleanup
 				if errors.Is(c.err, piruntime.ErrCleanupUnknown) {
 					err = errors.Join(err, c.err)
+				}
+			}
+			for _, r := range sideChats {
+				<-r.done
+				if r.receipt.State == "unknown" {
+					err = errors.Join(err, piruntime.ErrCleanupUnknown)
 				}
 			}
 			err = errors.Join(err, e.CommandJobs().Close(context.Background()), e.store.Close())

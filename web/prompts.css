@@ -14,4 +14,11 @@
 .question-dialog [hidden] { display:none !important; }
 /* Approvals remain directly above the composer, with their original controls. */
 .composer-approvals .approval-reason { display:block; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-muted); }
+/* Keyboard hints. The Y / N keycaps sit on the button corner: showing them must not resize a
+   button between mouse down and up. No motion, so reduced-motion needs no override. */
+.composer-approvals .approval-locate-hint { margin-left:auto; color:var(--text-dim); font-size:11px; white-space:nowrap; }
+.composer-approvals:has(.approval-card:focus-within) .approval-locate-hint { visibility:hidden; }
+.composer-approvals .approval-action-btns button[data-key] { position:relative; }
+.composer-approvals .approval-card:focus-within button[data-key]:not(:disabled)::after { content:attr(data-key); content:attr(data-key) / ""; position:absolute; top:-9px; right:-5px; box-sizing:border-box; min-width:16px; height:14px; padding:0 4px; border:1px solid var(--border-medium); border-radius:4px; background:var(--bg-input); color:var(--text-main); font:600 10px/12px var(--font-sans); text-align:center; pointer-events:none; }
+@media(hover:none) { .composer-approvals .approval-locate-hint { display:none; } .composer-approvals .approval-card:focus-within button[data-key]:not(:disabled)::after { content:none; } }
 @media(max-height:650px) { .question-dialog { max-height:calc(100dvh - 16px); padding:12px; } }

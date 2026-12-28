@@ -45,6 +45,13 @@ func acpModelFailure(raw string) *Failure { return ACPModelFailure(raw) }
 // expose consistent codes and fallback eligibility.
 func ACPModelFailure(raw string) *Failure {
 	f := providerFailure(raw, "agent", "Pi RPC set_model failed")
+	if f.Code == "quota" {
+		f.text = "429 QUOTA_EXHAUSTED: Antigravity quota for this period is used up."
+		if f.ResetSeconds > 0 {
+			f.text += fmt.Sprintf(" Resets in %ds.", f.ResetSeconds)
+		}
+		return f
+	}
 	switch raw {
 	case ACPModelProvider, ACPModelMissing, ACPModelMismatch:
 		f.Code, f.text = "invalid_request", raw
@@ -63,7 +70,7 @@ func ACPModelFailure(raw string) *Failure {
 }
 
 func (f *Failure) Unwrap() error { return f.cause }
-func (f *Failure) Error() string { return f.text }
+func (f *Failure) Error() string { return RedactDiagnostic(f.text) }
 
 var statusPrefix = regexp.MustCompile(`(?i)^(?:HTTP(?:/\d(?:\.\d)?)?\s+|status(?: code)?[ :]+)?(400|401|403|404|408|429|500|502|503|504)(?:\s|:|$)`)
 var apiStatusPrefix = regexp.MustCompile(`(?i)^[a-z][a-z0-9_-]{0,31} API error \(([0-9]{3})\):`)
@@ -150,7 +157,7 @@ func providerFailure(raw, source, text string) *Failure {
 	case strings.Contains(lower, "tos_violation"):
 		// Antigravity ToS suspension: terminal, never retried (see internal/acp).
 		f.Code, f.Detail = "account_suspended", "tos_violation"
-	case strings.Contains(lower, "quota_exhausted"):
+	case strings.Contains(lower, "quota_exhausted"), strings.Contains(lower, LowAICredits):
 		f.Code = "quota"
 	case f.Status == 503 && strings.Contains(lower, "auth_unavailable: no auth available"):
 		f.Code, f.Detail = "unavailable", "upstream_auth_unavailable"
@@ -189,7 +196,7 @@ func providerFailure(raw, source, text string) *Failure {
 
 // Providers state a reset as "Resets in 4m42s", a quotaResetDelay field or a
 // google.rpc.RetryInfo retryDelay; all are Go-style durations.
-var resetDelayPattern = regexp.MustCompile(`(?i)(?:\bresets in |\bquotaResetDelay"?\s*:\s*"?|\bretryDelay"?\s*:\s*"?)((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s))+)`)
+var resetDelayPattern = regexp.MustCompile(`(?i)(?:\bresets in |\bquotaResetDelay"?\s*:\s*"?|\bretryDelay"?\s*:\s*"?)((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s))+)(?:$|[\s,;"'}\])]|\.(?:$|\s))`)
 
 // ResetDelay returns a bounded (1 s – 7 days) reset delay stated in text, or 0.
 func ResetDelay(text string) time.Duration {

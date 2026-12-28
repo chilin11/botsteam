@@ -179,6 +179,9 @@ func (m *Manager) PlanFinish(ctx context.Context, b core.ExecutionBinding, actio
 	if err = safeConfig(ctx, root, dir); err != nil {
 		return p, err
 	}
+	if err = removalSafety(ctx, root); err != nil {
+		return p, err
+	}
 	p.Head = st.Head[:40]
 	if _, err = runGit(ctx, root, "merge-base", "--is-ancestor", p.Base, p.Head); err != nil {
 		return p, ErrState
@@ -309,8 +312,21 @@ func checkSource(ctx context.Context, m *Manager, b core.ExecutionBinding, p Fin
 	if err != nil || info.WorktreeIdentity != b.WorktreeIdentity || info.RepositoryIdentity != b.RepositoryIdentity || info.CanonicalRoot != b.CanonicalRoot || info.HeadSHA != p.Head {
 		return ErrIdentity
 	}
+	_, dir, err := checkout(ctx, b.CanonicalRoot)
+	if err != nil {
+		return err
+	}
+	if err = checkPaused(dir); err != nil {
+		return err
+	}
+	if err = removalSafety(ctx, b.CanonicalRoot); err != nil {
+		return err
+	}
 	index, err := indexWitness(ctx, b.CanonicalRoot)
-	if err != nil || index != p.Index {
+	if err != nil {
+		return err
+	}
+	if index != p.Index {
 		return ErrStale
 	}
 	files, _, err := manifest(ctx, b.CanonicalRoot)

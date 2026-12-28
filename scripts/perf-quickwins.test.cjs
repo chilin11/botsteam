@@ -122,7 +122,7 @@ test('last-activity time uses the cached formatter and keeps the exact toLocaleT
     ui.update(ref, {kind: 'reply', task: {id: 't', phase: ''}, runID: 'r', images: [], status: 'running', text: '', activity: {kind: 'tool'}, lastActivity: {at, tool: 'edit', ended: true, error: false}}, english);
     const clock = new Date(at).toLocaleTimeString(english ? 'en-GB' : 'zh-CN', {hour12: false});
     assert.equal(ref.lastActivityLabel.textContent, `${english ? 'Last observed' : '最近活动'}：Edit · done · ${clock}`);
-    assert.equal(ref.presenceTime.textContent, `· ${clock}`); assert.equal(ref.presenceTime.dateTime, new Date(at).toISOString());
+    assert.equal(ref.presenceTime.textContent, `· ${clock}`); assert.equal(ref.presenceTime.title, ref.lastActivityLabel.textContent);
   }
 });
 

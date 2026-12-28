@@ -265,3 +265,18 @@ func TestRuntimeSkillListIsScopedActiveBoundedMetadata(t *testing.T) {
 func budgetMemories(mems []core.MemoryEntry, budget int, run *core.Task) ([]recalledMemory, []core.InputReference) {
 	return packMemories(mems, budget, run, memoryPacking{})
 }
+
+func TestMemorySaveOptionalRevisionPair(t *testing.T) {
+	e, _, task := memoryFixture(t)
+	for _, args := range []string{`{"title":"new","content":"text","replaces_id":"","expected_revision":1}`, `{"title":"edit","content":"text","replaces_id":"mem_missing","expected_revision":0}`} {
+		_, err := e.RuntimeTool(t.Context(), task.ID, "memory_save", json.RawMessage(args))
+		var input *store.MemoryInputError
+		if !errors.As(err, &input) || input.Reason != "revision_pair_required" {
+			t.Fatal(err)
+		}
+	}
+	_, err := e.RuntimeTool(t.Context(), task.ID, "memory_save", json.RawMessage(`{"title":"create","content":"new record","replaces_id":"","expected_revision":0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+}

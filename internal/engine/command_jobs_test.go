@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,66 @@ func commandJobFixture(t *testing.T) (*CommandJobs, CommandBash) {
 	}
 	return m, CommandBash{Owner: store.CommandJobOwner{ProjectID: "cmd-project", SessionKey: "cmd-session", EmployeeID: employeeID},
 		TaskID: "cmd-task", RunID: "cmd-run", ToolCallID: "cmd-call", Root: root}
+}
+
+func TestCommandJobProcessOnlyEvidenceDoesNotSkipReruns(t *testing.T) {
+	m, bash := commandJobFixture(t)
+	ctx := t.Context()
+	if err := m.store.UpdateTaskStatus(ctx, bash.TaskID, core.TaskRunning); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"go.mod": "module example.com/receipt\n\ngo 1.24\n",
+		".env":   "private fixture",
+		"run_test.go": `package receipt
+import ("os"; "testing")
+func TestRun(t *testing.T) {
+ f, err := os.OpenFile("runs", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+ if err != nil { t.Fatal(err) }
+ defer f.Close()
+ if _, err := f.WriteString("x"); err != nil { t.Fatal(err) }
+}`,
+	} {
+		if err := os.WriteFile(filepath.Join(bash.Root, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := make(map[string]string)
+	for _, call := range []string{"first", "call_again|fc_2", "failed"} {
+		bash.ToolCallID, bash.Command = call, "go test -count=1 ."
+		if call == "failed" {
+			bash.Command = "go test ./missing"
+		}
+		got, err := m.RunBash(ctx, bash)
+		if err != nil || got.ExitCode == nil || (*got.ExitCode != 0) != (call == "failed") {
+			t.Fatal(got, err)
+		}
+		jobs[got.JobID] = call
+	}
+	if data, err := os.ReadFile(filepath.Join(bash.Root, "runs")); err != nil || string(data) != "xx" {
+		t.Fatalf("expected two real executions: %q, %v", data, err)
+	}
+	h := BuildHandoff(bash.TaskID, bash.Owner.EmployeeID, "", "done", "", nil, "", "", 1)
+	if err := m.store.FinalizeDelivery(ctx, bash.TaskID, bash.RunID, core.TaskCompleted, core.RunSettled, "done", "", h, "done", nil, store.DeliveryVersion{}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := m.store.VerificationEvidence(ctx, bash.Owner.ProjectID, []string{bash.TaskID}, false)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("process receipts: %d, %v", len(items), err)
+	}
+	for _, item := range items {
+		want := "external_state"
+		if jobs[item.CommandJobID] == "failed" {
+			want = "process_failed"
+		}
+		if item.CallID != "" || jobs[item.CommandJobID] == "" {
+			t.Fatal("missing or unsafe job binding")
+		}
+		delete(jobs, item.CommandJobID)
+		if item.Reusable || item.InvalidationReason != want || item.ScopeDigest != "" || item.PostInputDigest != "" || !item.CleanupConfirmed {
+			t.Fatal(item)
+		}
+	}
 }
 
 func TestCommandJobDetachesAfterTenSecondsAndStopIsIdempotent(t *testing.T) {

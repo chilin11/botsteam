@@ -44,15 +44,15 @@ final class SteerState {
     }
     final Map<String, Entry> entries = new LinkedHashMap<>();
     /** Status events may race publication with newer ordinary SSE events; deduplicate per receipt. */
-    boolean event(JSONObject event) {
-        String type = ChatState.string(event, "type"); JSONObject data = ChatState.json(ChatState.string(event, "payload"));
+    boolean event(StreamEvent event) {
+        String type = event.type; JSONObject data = event.data;
         if (!(type.equals("steer_queued") || type.equals("steer_delivered") || type.equals("steer_failed")
                 || type.equals("steer_recipient_queued") || type.equals("steer_recipient_delivered") || type.equals("steer_recipient_failed"))) return false;
-        String id = ChatState.string(data, "id"), task = ChatState.string(event, "task_id");
+        String id = ChatState.string(data, "id"), task = event.task;
         if (id.isEmpty() || task.isEmpty()) return false;
         Entry entry = entries.get(id); if (entry == null) { entry = new Entry(id); entries.put(id, entry); }
         if (!entry.task.isEmpty() && !entry.task.equals(task)) return false;
-        entry.task = task; long seq = event.optLong("id");
+        entry.task = task; long seq = event.id;
         String status = type.endsWith("_delivered") ? "delivered" : type.endsWith("_failed") ? "failed" : "queued";
         if (type.startsWith("steer_recipient_")) {
             String recipientTask = ChatState.string(data, "recipient_task_id"); if (recipientTask.isEmpty()) return false;
@@ -60,12 +60,12 @@ final class SteerState {
             if (recipient == null) { recipient = new Recipient(); entry.recipients.put(recipientTask, recipient); }
             if (seq > recipient.version) {
                 recipient.version = seq; recipient.status = status; recipient.employee = ChatState.string(data, "employee_id");
-                recipient.task = recipientTask; recipient.copy = ChatState.string(data, "recipient_steer_id"); recipient.run = ChatState.string(event, "run_id");
+                recipient.task = recipientTask; recipient.copy = ChatState.string(data, "recipient_steer_id"); recipient.run = event.run;
             }
             return false;
         }
         boolean fresh = type.equals("steer_queued") && entry.order == 0;
-        if (type.equals("steer_queued")) { entry.order = seq; entry.time = ChatState.string(event, "created_at"); entry.text = ChatState.string(data, "message"); }
+        if (type.equals("steer_queued")) { entry.order = seq; entry.time = event.time; entry.text = ChatState.string(data, "message"); }
         if (seq > entry.version) { entry.version = seq; entry.status = status; }
         return fresh;
     }

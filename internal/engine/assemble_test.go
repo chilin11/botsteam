@@ -78,3 +78,35 @@ func TestProjectInstructionsRejectUnboundedOrLinkedFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestAssignmentGoalDeduplicatesOnlyExactCopies(t *testing.T) {
+	const goal = "保留原文件🙂\n  不上传"
+	task := &core.Task{ID: "child", ParentID: "parent", Title: goal, Description: goal}
+	sources := []dependencyOutcome{{TaskID: "previous", Reply: strings.Repeat("证据", 300), Revision: 2, ReplyMode: dependencyInline}}
+	brief := assignmentBrief(task, sources)
+	if strings.Count(brief, goal) != 1 || !strings.HasPrefix(brief[deliveryOffset(task, sources):], `{"dependency_deliveries":`) {
+		t.Fatal("duplicate goal or shifted upstream delivery offset")
+	}
+	task.Description += "，只运行测试"
+	if !strings.Contains(assignmentBrief(task, sources), task.Title+"\n"+task.Description) {
+		t.Fatal("distinct scope or formatting lost")
+	}
+}
+
+func TestHandoffOnlyReplacesColdRecap(t *testing.T) {
+	e, p, emp, _, next := handoverFixture(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	ordinary, _, _, err := e.assemble(ctx, next, p, emp, root)
+	if err != nil || !strings.Contains(ordinary.full, `"conversation_recap"`) {
+		t.Fatal(err, ordinary.full)
+	}
+	portable, err := e.prepareAttemptPrompt(ctx, "", next, p, emp, root, sessionPlan{kind: sessionFresh, reason: portablePiReason}, false, false, false)
+	if err != nil || ordinary.system != portable.prompt.system || strings.Contains(portable.prompt.full, `"conversation_recap"`) || strings.Count(portable.prompt.full, "confirmed choice") != 1 {
+		t.Fatal(err, portable.prompt.full)
+	}
+	warm, err := e.prepareAttemptPrompt(ctx, "", next, p, emp, root, sessionPlan{kind: sessionNewTurn}, false, false, false)
+	if err != nil || ordinary.full != warm.prompt.full || ordinary.system != warm.prompt.system {
+		t.Fatal("native prompt changed", err)
+	}
+}

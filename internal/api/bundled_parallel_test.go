@@ -33,10 +33,15 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 	root := filepath.Join(dir, "workspace")
 	agent := filepath.Join(dir, "private/agent")
 	os.MkdirAll(root, 0700)
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	os.MkdirAll(agent, 0700)
 
 	var frontendCalls, backendCalls, requests atomic.Int32
 	var sawConflict, leaderDone, contestedWritten atomic.Bool
+	var sawReadWarning, sawBatchWarning atomic.Bool
 	bothStarted := make(chan struct{})
 	var startOnce sync.Once
 	var started sync.WaitGroup
@@ -140,6 +145,26 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 				call("be-contested", "write", map[string]any{"path": "contested.txt", "content": "backend"})
 			case 3:
 				contestedWritten.Store(!strings.Contains(tool.String(), "owned by member"))
+				call("be-read", "read", map[string]any{"path": "shared.txt"})
+			case 4:
+				sawReadWarning.Store(strings.Contains(tool.String(), "[teammate_claim]") && strings.Contains(tool.String(), "Do not edit") && strings.Contains(tool.String(), "checked"))
+				call("be-batch", "read_batch", map[string]any{"files": []any{map[string]string{"path": "shared.txt"}, map[string]string{"path": "api.txt"}}})
+			case 5:
+				var result struct {
+					Items []struct {
+						Path     string
+						Conflict string `json:"write_conflict"`
+					}
+					Notice string `json:"write_notice"`
+				}
+				var text string
+				last := body.Messages[len(body.Messages)-1]
+				if last.Role == "tool" && json.Unmarshal(last.Content, &text) == nil && json.Unmarshal([]byte(text), &result) == nil && len(result.Items) == 2 && result.Items[0].Path == "shared.txt" && result.Items[0].Conflict == "teammate_claim" && result.Items[1].Path == "api.txt" && result.Items[1].Conflict == "" && strings.Contains(result.Notice, "Do not edit") {
+					sawBatchWarning.Store(true)
+				} else {
+					t.Errorf("unexpected batch warning: %.600s", last.Content)
+				}
+				// Intentionally ignore the advisory to verify enforcement is independent.
 				call("be-shared", "write", map[string]any{"path": "shared.txt", "content": "backend overwrite"})
 			default:
 				if strings.Contains(tool.String(), "owned by member") {
@@ -215,6 +240,9 @@ func TestBundledPiParallelMembersWithFileOwnership(t *testing.T) {
 		if child.Status != core.TaskCompleted || strings.Contains(child.ResultSummary, "did not run in parallel") {
 			t.Fatalf("member was not parallel or failed: %+v", child)
 		}
+	}
+	if !sawReadWarning.Load() || !sawBatchWarning.Load() {
+		t.Fatalf("warnings not received before write: native=%t batch=%t", sawReadWarning.Load(), sawBatchWarning.Load())
 	}
 	shared, _ := os.ReadFile(filepath.Join(root, "shared.txt"))
 	own, _ := os.ReadFile(filepath.Join(root, "api.txt"))

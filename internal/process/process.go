@@ -27,15 +27,21 @@ type Supervisor struct {
 	cleanupErr       error
 }
 
-func Start(cmd *exec.Cmd) (*Supervisor, error) {
+func Start(cmd *exec.Cmd) (*Supervisor, error) { return start(cmd, false) }
+
+// StartNested is for stdio helpers themselves inside a supervised Run. Their
+// children must be killed within the outer supervisor's TERM grace period.
+func StartNested(cmd *exec.Cmd) (*Supervisor, error) { return start(cmd, true) }
+
+func start(cmd *exec.Cmd, nested bool) (*Supervisor, error) {
 	s := &Supervisor{cmd: cmd, stop: make(chan struct{}), done: make(chan struct{})}
 	if err := s.native.start(cmd, &s.startedAt); err != nil {
 		return nil, err
 	}
-	go s.monitor()
+	go s.monitor(nested)
 	return s, nil
 }
-func (s *Supervisor) monitor() {
+func (s *Supervisor) monitor(nested bool) {
 	defer close(s.done)
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
@@ -65,7 +71,7 @@ stopping:
 	s.probeMu.Unlock()
 	// Leader remains unreaped through the final group signal on Unix. Windows
 	// created it suspended and assigned its kill-on-close Job before resuming.
-	_ = s.native.terminate()
+	_ = s.native.terminate(nested)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		empty, err := s.native.empty()

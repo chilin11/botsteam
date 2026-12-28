@@ -17,7 +17,27 @@ const (
 	shellLog  = "shell_log_v1"
 )
 
-type capabilities struct{ files, lines, wait, logs bool }
+type capabilities struct {
+	files, lines, wait, logs                              bool
+	readBatch, codeContext, testImpact, gitInspect, patch bool
+}
+
+func (c capabilities) has(name string) bool {
+	switch name {
+	case readBatchV1:
+		return c.readBatch
+	case codeContextV1:
+		return c.codeContext
+	case testImpactV1:
+		return c.testImpact
+	case gitInspectV1:
+		return c.gitInspect
+	case applyPatchV1:
+		return c.patch
+	default:
+		return false
+	}
+}
 
 func negotiate(names []string) (c capabilities) {
 	for _, name := range names {
@@ -30,6 +50,16 @@ func negotiate(names []string) (c capabilities) {
 			c.wait = true
 		case shellLog:
 			c.logs = true
+		case readBatchV1:
+			c.readBatch = true
+		case codeContextV1:
+			c.codeContext = true
+		case testImpactV1:
+			c.testImpact = true
+		case gitInspectV1:
+			c.gitInspect = true
+		case applyPatchV1:
+			c.patch = true
 		}
 	}
 	return c

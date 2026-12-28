@@ -198,13 +198,6 @@ func (s *Server) pendingNotificationActions(ctx context.Context) ([]notification
 			add("p:", "permission_pending", p.ID, p.TaskID, p.RunID)
 		}
 	}
-	drafts, err := s.store.PendingPlans(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	for draft, task := range drafts {
-		add("q:", "question_pending", draft, task, "")
-	}
 	questions, err := s.engine.PendingQuestionReferences()
 	if err != nil {
 		return nil, nil, err
@@ -217,19 +210,22 @@ func (s *Server) pendingNotificationActions(ctx context.Context) ([]notification
 			add("c:", "credential_pending", p.ID, p.TaskID, p.RunID)
 		}
 	}
-	targets, waiting, err := s.store.NotificationTargets(ctx, taskIDs)
+	refs, err := s.store.PendingNotificationReferences(ctx, taskIDs)
 	if err != nil {
 		return nil, nil, err
+	}
+	for draft, task := range refs.Drafts {
+		add("q:", "question_pending", draft, task, "")
 	}
 	concreteLoops := map[string]bool{}
 	for i := range out {
 		item := &out[i]
-		item.NotificationTarget = targets[item.TaskID]
+		item.NotificationTarget = refs.Targets[item.TaskID]
 		if item.LoopID != "" {
 			concreteLoops[item.LoopID] = true
 		}
 	}
-	for _, t := range waiting {
+	for _, t := range refs.Waiting {
 		if !concreteLoops[t.LoopID] {
 			out = append(out, notificationAction{ID: "l:" + t.LoopID + ":" + t.TaskID,
 				Kind: "loop_waiting", SourceID: t.LoopID, NotificationTarget: t})
@@ -249,15 +245,25 @@ func (s *Server) handleNotificationReceipt(w http.ResponseWriter, r *http.Reques
 	var actions []string
 	ok := decodeNotificationObject(w, r, map[string]any{
 		"server_id": &receipt.ServerID, "id": &id, "through_cursor": &through,
-		"action_ids": &actions, "state": &receipt.State,
+		"action_ids": &actions, "result_ids": &receipt.ResultIDs, "state": &receipt.State,
 	})
-	if !ok || !notificationHexID(receipt.ServerID) || (id == nil) == (through == nil) ||
+	batch := receipt.ResultIDs != nil
+	if !ok || !notificationHexID(receipt.ServerID) ||
 		(receipt.State != "read" && receipt.State != "ignored") ||
-		(id != nil && actions != nil) || (through != nil && receipt.State != "read") {
+		(id != nil && actions != nil) || (id == nil && receipt.State != "read") ||
+		(batch && (id != nil || through != nil || len(receipt.ResultIDs) > store.TaskNotificationRetention || len(receipt.ResultIDs)+len(actions) == 0)) ||
+		(!batch && (id == nil) == (through == nil)) {
 		writeError(w, 400, "invalid notification receipt")
 		return
 	}
-	if through != nil {
+	if batch {
+		for _, resultID := range receipt.ResultIDs {
+			if _, seq, err := store.ParseTaskNotificationCursor(resultID); err != nil || seq == 0 {
+				writeError(w, 400, "invalid notification result id")
+				return
+			}
+		}
+	} else if through != nil {
 		receipt.ThroughCursor = *through
 		if _, _, err := store.ParseTaskNotificationCursor(*through); err != nil {
 			writeError(w, 400, err.Error())

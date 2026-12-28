@@ -146,6 +146,15 @@
   function choiceLabel(choice, english) {
     return choice === false ? (english ? "Deny" : "拒绝") : choice === true ? (english ? "Allow once" : "仅这一次") : choice === "run" ? (english ? "Allow for this run" : "本轮允许") : (english ? "Always allow for project" : "此项目始终允许");
   }
+  // Single keys of a focused approval card: Y allows once, N denies, Esc only leaves the card.
+  // Wider grants have no key. Combinations, repeats, IME input and text fields are never ours.
+  const CHOICE_KEYS = new Map([[true, "Y"], [false, "N"]]);
+  function approvalKey(event) {
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return "";
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || textEntry(event.target)) return "";
+    const key = String(event.key || "").toLowerCase();
+    return key === "y" ? "allow" : key === "n" ? "deny" : key === "escape" ? "leave" : "";
+  }
   // Server clock from response Date headers. Each sample bounds the offset to
   // [Date - received, Date + 1s - sent]; intersecting samples narrows it to about one
   // round trip without jitter. A clock jump (empty intersection) restarts from the newest sample.
@@ -187,7 +196,10 @@
     ref.choices = approvalChoices(request);
     ref.buttons = ref.choices.map(choice => {
       const button = make("button", choice === false ? "approval-btn-deny" : choice === "project" ? "approval-btn-deny approval-btn-secondary" : choice === "run" ? "approval-btn-allow approval-btn-run" : "approval-btn-allow");
-      button.type = "button"; button.dataset.choice = String(choice); button.addEventListener("click", () => choose(choice)); actions.appendChild(button); return button;
+      button.type = "button"; button.dataset.choice = String(choice); button.addEventListener("click", () => choose(choice));
+      // The keycap is CSS generated from data-key, so labels stay plain text.
+      const key = CHOICE_KEYS.get(choice); if (key) { button.dataset.key = key; button.setAttribute("aria-keyshortcuts", key); }
+      actions.appendChild(button); return button;
     });
     if (ref.choices.includes("run")) actions.appendChild(scope);
     head.append(attribution, countdown);
@@ -259,5 +271,5 @@
   function otherApprovalsLabel(count, english) {
     return english ? `${count} more waiting in other chats →` : `另有 ${count} 项在其他会话等你 →`;
   }
-  window.BotsTeamPrompts = Object.freeze({QuestionDialog, describeApproval, createApproval, approvalChoices, choiceLabel, ClockSkew, secondsLeft, countdownView, paintCountdown, otherApprovals, otherApprovalsLabel, TYPING_MS, HOLD_MAX_MS});
+  window.BotsTeamPrompts = Object.freeze({QuestionDialog, describeApproval, createApproval, approvalChoices, choiceLabel, approvalKey, ClockSkew, secondsLeft, countdownView, paintCountdown, otherApprovals, otherApprovalsLabel, TYPING_MS, HOLD_MAX_MS});
 })();

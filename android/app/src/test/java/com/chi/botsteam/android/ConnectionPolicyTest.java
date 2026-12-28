@@ -68,4 +68,9 @@ public class ConnectionPolicyTest {
     private static void assertProblem(ConnectionPolicy.Problem expected, Exception error) {
         assertEquals(error.getClass().getSimpleName() + ": " + error.getMessage(), expected, ConnectionPolicy.classify(error));
     }
+    @Test public void failedRequestsAreExplained() {
+        assertTrue(ConnectionPolicy.message(new ApiClient.Failure(404, "x", "{\"code\":\"scope_not_found\"}"), false, false, false).contains("no longer exists")); assertEquals("Server rejected the request (HTTP 502)", ConnectionPolicy.message(new ApiClient.Failure(502, "x"), false, false, false));
+        assertTrue(ConnectionPolicy.message(new ApiClient.Failure(403, "x"), false, true, false).startsWith("操作被拒绝")); assertTrue(ConnectionPolicy.message(new ApiClient.Failure(422, "x", "{\"code\":\"turn_too_large\"}"), false, false, false).contains("8 MB"));
+        assertTrue(ConnectionPolicy.message(new java.io.IOException("reset"), false, false, false).contains("syncs again")); assertTrue(ConnectionPolicy.message(new java.io.IOException("reset"), true, false, false).endsWith("before retrying."));
+    }
 }

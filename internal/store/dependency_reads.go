@@ -109,7 +109,10 @@ func (s *Store) DependencyDeliveries(ctx context.Context, t *core.Task, includeR
 		for i, id := range chunk {
 			args[i] = id
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT e.task_id,e.id,e.run_id,e.payload FROM events e JOIN
+		rows, err := s.db.QueryContext(ctx, `SELECT e.task_id,e.id,e.run_id,e.payload,
+ (SELECT CASE WHEN instr(v.payload,'"cited_reads":')>0 THEN v.payload END FROM events v
+  WHERE v.task_id=e.task_id AND v.type='delivery_version' AND v.run_id=e.run_id AND v.id<e.id ORDER BY v.id DESC LIMIT 1)
+ FROM events e JOIN
  (SELECT task_id,max(id) AS latest FROM events WHERE task_id IN (?`+strings.Repeat(",?", len(chunk)-1)+`) AND type IN ('task_completed','task_failed','task_cancelled','task_interrupted') GROUP BY task_id) last ON e.id=last.latest WHERE e.type='task_completed'`, args...)
 		if err != nil {
 			return nil, nil, err
@@ -117,11 +120,11 @@ func (s *Store) DependencyDeliveries(ctx context.Context, t *core.Task, includeR
 		for rows.Next() {
 			var id string
 			var r TaskFinalReply
-			var raw []byte
+			var raw, version []byte
 			var data struct {
 				Reply string `json:"reply"`
 			}
-			if err := rows.Scan(&id, &r.EventID, &r.RunID, &raw); err != nil {
+			if err := rows.Scan(&id, &r.EventID, &r.RunID, &raw, &version); err != nil {
 				rows.Close()
 				return nil, nil, err
 			}
@@ -130,6 +133,12 @@ func (s *Store) DependencyDeliveries(ctx context.Context, t *core.Task, includeR
 				return nil, nil, err
 			}
 			r.Text = data.Reply
+			if h := handoffs[id]; h != nil && h.Revision > 0 && r.RunID != "" && len(version) > 0 && len(version) <= 64<<10 {
+				var v DeliveryVersion
+				if json.Unmarshal(version, &v) == nil && v.HandoffRevision == h.Revision && len(v.CitedReads) > 0 {
+					r.ReadSource = &v
+				}
+			}
 			replies[id] = r
 		}
 		rows.Close()
@@ -152,7 +161,7 @@ func (s *Store) ResumeChildren(ctx context.Context, parentID string, cursor map[
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.assigned_employee_id,t.status,t.title,t.kind,t.read_only,
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id,t.assigned_employee_id,t.status,t.title,t.kind,t.read_only,t.updated_at,
  CASE WHEN seen.key IS NOT NULL AND t.status='completed' AND t.kind='' THEN '' ELSE t.result_summary END,
  CASE WHEN t.status='failed' THEN t.description ELSE '' END,t.dependency_ids_json,
  coalesce(c.revision,0),coalesce(c.user_interrupted,0),coalesce(c.dispatch_paused,0),coalesce(c.reason,''),coalesce(c.blocked_by,''),coalesce(c.retry_of,''),coalesce(c.replacement_task_id,''),
@@ -172,7 +181,7 @@ func (s *Store) ResumeChildren(ctx context.Context, parentID string, cursor map[
 		var deps, files string
 		var h core.HandoffContract
 		var created *time.Time
-		if err := rows.Scan(&t.ID, &t.AssignedEmployeeID, &t.Status, &t.Title, &t.Kind, &t.ReadOnly, &t.ResultSummary, &t.Description, &deps,
+		if err := rows.Scan(&t.ID, &t.AssignedEmployeeID, &t.Status, &t.Title, &t.Kind, &t.ReadOnly, &t.UpdatedAt, &t.ResultSummary, &t.Description, &deps,
 			&c.Revision, &c.UserInterrupted, &c.DispatchPaused, &c.Reason, &c.BlockedBy, &c.RetryOf, &c.ReplacementID,
 			&h.Revision, &created, &files, &h.UnresolvedIssues, &h.TestEvidence); err != nil {
 			return nil, err

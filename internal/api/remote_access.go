@@ -197,7 +197,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	}
 	// Internal engine/host identities and local Token management never cross the
 	// public boundary, including cleaned-path aliases that ServeMux redirects.
-	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access", "/api/computer-use", "/api/antigravity", "/api/web-search", "/api/workbuddy"} {
+	for _, prefix := range []string{"/api/runtime", "/api/browser-host", "/api/credential-host", "/api/remote-access", "/api/computer-use", "/api/antigravity", "/api/web-search", "/api/workbuddy", "/api/storage"} {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
 			writeError(w, 403, "local-only endpoint")
 			return
@@ -228,7 +228,7 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 	if clean == "/api/session" && (r.Method == "GET" || r.Method == "POST") {
 		// This only reads an already authenticated identity, never creates a
 		// remote session through the local no-Token bootstrap.
-		writeJSON(w, 200, map[string]any{"csrf": identity.CSRF, "remote": true})
+		s.writeSession(w, r, identity.CSRF, true)
 		return
 	}
 	if lan && lanSecretWrite(r.Method, clean) {
@@ -256,7 +256,14 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r.WithContext(context.WithValue(r.Context(), notificationAuthKey{}, remoteNotificationAuth(identity, lanOff)))
 	}
-	if clean == "/api/events" {
+	if clean == "/api/side-chat" || strings.HasPrefix(clean, "/api/side-chat/") {
+		principal := remoteNotificationAuth(identity, nil).principal
+		if identity.Bearer {
+			principal += ":" + fileVersion([]byte(bearer))
+		}
+		r = r.WithContext(context.WithValue(r.Context(), sideChatRemoteKey{}, principal))
+	}
+	if clean == "/api/events" || clean == "/api/mobile/events" || clean == "/api/side-chat" && r.Method == http.MethodPost {
 		// Revoke already-open SSE connections on disable/reset, not just their
 		// next reconnect. Cookie sessions also stop at their signed expiry.
 		ctx, cancel := context.WithCancel(r.Context())
@@ -264,6 +271,10 @@ func (s *Server) serveRemote(w http.ResponseWriter, r *http.Request) {
 		var lanOff <-chan struct{}
 		if lan {
 			lanOff = m.LANChanged() // switching LAN access ends cleartext streams at once
+			if !m.View().LANEnabled {
+				writeError(w, 403, "LAN access disabled")
+				return
+			}
 		}
 		go func() {
 			var expired <-chan time.Time

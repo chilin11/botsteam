@@ -15,6 +15,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -341,5 +343,59 @@ func TestBrowserScreenshotsAndSensitiveInputsNeverEnterEvents(t *testing.T) {
 		if strings.Contains(string(data), secret) {
 			t.Fatalf("Browser activity leaked %q", secret)
 		}
+	}
+}
+
+func TestBrowserPreviewNavigationOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, result, hostError string
+		status                  int
+		want                    string
+	}{
+		{"host", "", "PRIVATE", 502, "host could not complete"},
+		{"unconfirmed", `{"ok":false,"url":"PRIVATE"}`, "", 502, "navigation unconfirmed"},
+		{"timeout", "", "", 504, "navigation timed out"},
+		{"confirmed", `{"ok":true,"action":"navigate","title":"PRIVATE"}`, "", 200, "browser_navigated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBrowserFixture(t)
+			f.srv.ConfigureServices(api.Services{Permissions: f.broker, Browser: f.host, AppBaseURL: "http://127.0.0.1:9234"})
+			p, err := f.db.GetProject(t.Context(), f.task.ProjectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(p.RootPath, "index.html"), []byte("ok"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.grant(t, "browser_control")
+			f.host.Heartbeat()
+			timeout := 3 * time.Second
+			if tc.name == "timeout" {
+				timeout = 500 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				done <- f.request(ctx, "POST", "/api/runtime/tool", f.token, `{"name":"BrowserPreview","args":{"path":"index.html"}}`)
+			}()
+			cmd, err := f.host.Poll(ctx)
+			if err != nil || cmd == nil || cmd.Action != "navigate" {
+				t.Fatalf("dispatch: %+v %v", cmd, err)
+			}
+			if !strings.HasPrefix(cmd.URL, "http://127.0.0.1:9234/preview/") {
+				t.Fatal("used runtime request host instead of desktop preview origin")
+			}
+			if tc.name != "timeout" {
+				if err := f.host.Complete(cmd.ID, json.RawMessage(tc.result), tc.hostError); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := <-done
+			body := w.Body.String()
+			if w.Code != tc.status || !strings.Contains(body, tc.want) || strings.Contains(body, "PRIVATE") || strings.Contains(body, "/preview/") {
+				t.Fatalf("%d %s", w.Code, body)
+			}
+		})
 	}
 }

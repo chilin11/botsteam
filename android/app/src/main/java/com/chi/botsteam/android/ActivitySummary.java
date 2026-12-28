@@ -51,9 +51,10 @@ final class ActivitySummary {
 
     static String category(String name) {
         switch (name) {
-            case "bash": case "shell": case "exec": case "run_command": case "terminal": return "command";
-            case "read": case "read_file": case "view": return "read";
-            case "edit": case "write": case "multiedit": case "multi_edit": case "apply_patch": case "write_file": return "edit";
+            case "bash": case "powershell": case "shell": case "exec": case "run_command": case "terminal": case "ssh_command": return "command";
+            case "read": case "read_file": case "view": case "ssh_read": return "read";
+            case "edit": case "write": case "multiedit": case "multi_edit": case "apply_patch": case "write_file": case "ssh_edit": case "ssh_write": return "edit";
+            case "code_context": case "test_impact": case "git_inspect":
             case "grep": case "find": case "ls": case "glob": case "search": case "web_search": case "code_query": return "search";
             default: return "other";
         }
@@ -63,6 +64,8 @@ final class ActivitySummary {
     private static final java.util.Map<String, String[]> LABELS = new java.util.HashMap<>();
     static {
         String[][] rows = {
+            {"read_batch", "批量读取", "Batch read"}, {"test_impact", "测试影响", "Test impact"},
+            {"git_inspect", "Git 状态", "Git inspect"}, {"code_context", "代码上下文", "Code context"},
             {"code_query", "代码查询", "Code query"}, {"web_search", "网页搜索", "Web search"}, {"web_fetch", "读取网页", "Read web page"},
             {"headless_browser", "无界面浏览器", "Headless browser"}, {"Browser", "操作浏览器", "Browser"}, {"BrowserPreview", "浏览器打开文件", "Browser preview"},
             {"preview_file", "请求页面预览", "Request preview"}, {"read", "读取", "Read"}, {"write", "写入", "Write"}, {"edit", "修改", "Edit"},
@@ -72,6 +75,12 @@ final class ActivitySummary {
             {"memory_search", "检索记忆", "Search memory"}, {"memory_save", "保存记忆", "Save memory"}, {"memory_forget", "移除记忆", "Forget memory"},
             {"skill_list", "查找技能", "Find skills"}, {"skill_read", "读取技能", "Read skill"}, {"skill_save", "保存技能", "Save skill"},
             {"plugin_list", "查看可用插件", "List plugins"}, {"plugin_call", "执行插件工具", "Run plugin tool"}, {"todo_write", "更新清单", "Update checklist"},
+            {"get_task_result", "查看子任务结果", "Check task result"}, {"task_status", "查看任务状态", "Check task status"}, {"task_wait", "等待后台命令", "Wait for command"}, {"task_stop", "停止后台命令", "Stop command"},
+            {"memory_list", "浏览记忆目录", "List memory"}, {"memory_update", "更新记忆", "Update memory"}, {"skill_search", "检索技能", "Search skills"},
+            {"plugin_execute", "执行插件", "Run plugin"}, {"tool_search", "查找工具", "Find tools"}, {"loop_create", "创建 Loop 计划", "Create Loop plan"},
+            {"loop_list", "查看 Loop 计划", "List Loop plans"}, {"loop_stop", "停止 Loop 计划", "Stop Loop plan"}, {"preview_service", "启动预览服务", "Preview service"},
+            {"shell", "命令", "Shell"}, {"run_command", "命令", "Run command"}, {"read_file", "读取", "Read file"}, {"write_file", "写入", "Write file"},
+            {"apply_patch", "修改", "Apply patch"}, {"glob", "查找", "Glob"}, {"ssh_command", "远端命令", "Remote command"}, {"ssh_read", "读取远端文件", "Read remote file"}, {"ssh_edit", "修改远端文件", "Edit remote file"}, {"ssh_write", "写入远端文件", "Write remote file"},
             {"computer_screenshot", "截取屏幕", "Take screenshot"}, {"computer_action", "操作桌面", "Desktop action"}, {"ask_user", "询问用户", "Ask user"},
             {"context_compact", "压缩上下文", "Compact context"}, {"codemode", "脚本批量调用", "Scripted tool batch"},
         };
@@ -81,6 +90,19 @@ final class ActivitySummary {
         String[] label = LABELS.get(name);
         if (label != null) return zh ? label[0] : label[1];
         return name.isEmpty() ? (zh ? "工具" : "Tool") : name;
+    }
+
+    static String itemStatus(String status, boolean zh) {
+        switch (status) {
+            case "requested": return zh ? "请求" : "Requested";
+            case "ok": return zh ? "已读取" : "Read";
+            case "error": return zh ? "读取失败" : "Failed";
+            case "partial": return zh ? "已截断" : "Truncated";
+            case "test": return zh ? "相关测试" : "Related test";
+            case "changed": return zh ? "已修改" : "Changed";
+            case "match": return zh ? "匹配" : "Match";
+            default: return "";
+        }
     }
 
     int total() { return commands + reads + edits + searches + others; }

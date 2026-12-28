@@ -6,9 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"botsteam/internal/process"
 )
+
+var errStorageClosing = errors.New("Antigravity account storage has not closed yet; BotsTeam keeps retrying, and new sessions and account switching resume once it closes")
 
 // Separate the slow attach/detach from the registry lock. Settings and
 // reservations stay responsive while a disk image is opening or closing.
@@ -251,7 +254,8 @@ func (h *Manager) retireTemp(path string) {
 
 func (h *Manager) detachVault() {
 	h.vault.cleanupWG.Wait()
-	err := h.vault.detach()
+	detach := h.vault.detach
+	err := detach()
 	h.vault.detach = nil
 	h.mu.Lock()
 	h.mounted = ""
@@ -259,7 +263,25 @@ func (h *Manager) detachVault() {
 	if err != nil {
 		r := h.root()
 		r.pool.mu.Lock()
-		r.pool.storageErr = errors.New("Antigravity account storage did not close; switching and new sessions are blocked until recovery")
+		r.pool.storageErr = errStorageClosing
+		r.pool.detachRetries++
 		r.pool.mu.Unlock()
+		go r.retryDetach(detach)
+	}
+}
+
+// retryDetach keeps admission blocked until the vault is confirmed closed, then
+// lifts the block without a restart.
+func (r *Manager) retryDetach(detach func() error) {
+	for delay := 2 * time.Second; ; delay = min(2*delay, time.Minute) {
+		time.Sleep(delay)
+		if detach() == nil {
+			break
+		}
+	}
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
+	if r.pool.detachRetries--; r.pool.detachRetries == 0 {
+		r.pool.storageErr = nil
 	}
 }

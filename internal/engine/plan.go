@@ -296,8 +296,12 @@ func (e *Engine) delegatePlanLocked(ctx context.Context, parentID string, build 
 		return e.replayDispatchLocked(ctx, parentID, existing, receipt.Hash, prepared.assessments, false)
 	}
 	jobs := make([]*job, 0, len(tasks))
+	childCtx := parentJob.ctx
+	if workflow == nil {
+		childCtx = e.dispatchContext(parentJob, parent)
+	}
 	for _, task := range tasks {
-		child := e.newJobLocked(acpChildContext(parentJob.ctx, task, acpGrants[task.ID]), task)
+		child := e.newJobLocked(acpChildContext(childCtx, task, acpGrants[task.ID]), task)
 		child.submittedAt = submittedAt
 		child.admitted = members[task.AssignedEmployeeID]
 		if parentJob.approved && !child.admitted.IsACPEmployee() {

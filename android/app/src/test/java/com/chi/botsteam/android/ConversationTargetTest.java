@@ -33,6 +33,21 @@ public class ConversationTargetTest {
                 new ConversationTarget.Round("", "direct", "", "2026-12-07T14:00:00Z", "direct", "bot_other")), "c1"));
     }
 
+    @Test public void continuationHonoursAChangedBotButNeverMovesPrivateChats() {
+        assertEquals("new", ConversationTarget.continuation("old", "new", false, ""));
+        assertEquals("old", ConversationTarget.continuation("old", "new", true, ""));
+        assertEquals("old", ConversationTarget.continuation("old", "new", false, "old"));
+        assertEquals("old", ConversationTarget.continuation("old", "team", false, ""));
+        assertEquals("old", ConversationTarget.continuation("old", null, false, ""));
+    }
+
+    @Test public void newerRootReleasesStaleChoiceUnlessThereIsADraft() {
+        assertEquals(true, ConversationTarget.stillSelected("a", "a", false));
+        assertEquals(false, ConversationTarget.stillSelected("a", "b", false));
+        assertEquals(true, ConversationTarget.stillSelected("a", "b", true));
+        assertEquals(true, ConversationTarget.stillSelected(null, "a", false));
+    }
+
     @Test public void unknownHistoryHasNoDefault() {
         assertNull(ConversationTarget.latest(Collections.emptyList(), "c1"));
         assertEquals(ConversationTarget.TEAM, ConversationTarget.latest(Collections.singletonList(root("c1", "2026-12-07T10:00:00Z", "direct", "")), "c1"));
